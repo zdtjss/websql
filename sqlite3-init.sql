@@ -1,3 +1,13 @@
+-- 基线迁移：管理库初始 schema + 种子数据
+-- 等价于原 sqlite3-init.sql，新增 t_schema_migration 版本记录表。
+-- 仅在全新库（无任何业务表）时执行；存量库首次接入迁移系统时自动标记为已执行，跳过本脚本。
+
+CREATE TABLE IF NOT EXISTS t_schema_migration (
+    version      TEXT PRIMARY KEY,
+    description  TEXT,
+    checksum     TEXT,
+    applied_at   DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 
 CREATE TABLE IF NOT EXISTS t_conn (
 	id BIGINT PRIMARY KEY,
@@ -10,7 +20,7 @@ CREATE TABLE IF NOT EXISTS t_conn (
 	db_schema TEXT,
 	db_version TEXT
 );
-		
+
 CREATE TABLE IF NOT EXISTS t_power (
 	id TEXT PRIMARY KEY,
 	role_id TEXT,
@@ -28,7 +38,7 @@ CREATE TABLE IF NOT EXISTS t_role (
 	allow_modify INTEGER DEFAULT 1
 );
 
-insert into t_role (id, name, view_classic, allow_modify) values ('825683877266722816', 'admin', 1, 1);
+insert or ignore into t_role (id, name, view_classic, allow_modify) values ('825683877266722816', 'admin', 1, 1);
 
 CREATE TABLE IF NOT EXISTS t_tree (
 	id TEXT PRIMARY KEY,
@@ -45,10 +55,10 @@ CREATE TABLE IF NOT EXISTS t_user (
 );
 
 -- 管理员id一定是 825683877312860160 密码是 1
-INSERT INTO "t_user" ("id", "login_name", "name", "pwd","bio") VALUES ('825683877312860160', 'admin', '管理员', '7e2e1f2e1eb71a6f7915a96201237ff0','');
+INSERT OR IGNORE INTO "t_user" ("id", "login_name", "name", "pwd","bio") VALUES ('825683877312860160', 'admin', '管理员', '7e2e1f2e1eb71a6f7915a96201237ff0','');
 
 -- local 用户，用于本地/桌面模式自动登录，密码是 1，属于 admin 角色
-INSERT INTO "t_user" ("id", "login_name", "name", "pwd","bio") VALUES ('825683877312860161', 'local', 'local', '7e2e1f2e1eb71a6f7915a96201237ff0','');
+INSERT OR IGNORE INTO "t_user" ("id", "login_name", "name", "pwd","bio") VALUES ('825683877312860161', 'local', 'local', '7e2e1f2e1eb71a6f7915a96201237ff0','');
 
 CREATE TABLE IF NOT EXISTS t_user_role (
 	id TEXT PRIMARY KEY,
@@ -56,10 +66,10 @@ CREATE TABLE IF NOT EXISTS t_user_role (
 	role_id TEXT
 );
 
-INSERT INTO "t_user_role" ("id", "user_id", "role_id") VALUES ('825683877367386112', '825683877312860160', '825683877266722816');
+INSERT OR IGNORE INTO "t_user_role" ("id", "user_id", "role_id") VALUES ('825683877367386112', '825683877312860160', '825683877266722816');
 
 -- local 用户绑定 admin 角色
-INSERT INTO "t_user_role" ("id", "user_id", "role_id") VALUES ('825683877367386113', '825683877312860161', '825683877266722816');
+INSERT OR IGNORE INTO "t_user_role" ("id", "user_id", "role_id") VALUES ('825683877367386113', '825683877312860161', '825683877266722816');
 
 CREATE INDEX IF NOT EXISTS idx_t_user_role_user_id ON t_user_role(user_id);
 CREATE INDEX IF NOT EXISTS idx_t_user_role_role_id ON t_user_role(role_id);
@@ -202,3 +212,16 @@ CREATE TABLE IF NOT EXISTS t_monitor_metric (
 );
 CREATE INDEX IF NOT EXISTS idx_monitor_metric_conn_time ON t_monitor_metric(conn_id, collected_at);
 CREATE INDEX IF NOT EXISTS idx_monitor_metric_name_time ON t_monitor_metric(metric_name, collected_at);
+
+-- 用户级 KV 存储：持久化前端 localStorage 数据（主题、侧边栏、SQL 草稿、标签页等），
+-- 解决桌面模式动态端口导致 localStorage origin 变化数据丢失的问题。按 user_id 隔离。
+CREATE TABLE IF NOT EXISTS t_user_storage (
+	id TEXT PRIMARY KEY,
+	user_id TEXT NOT NULL,
+	storage_key TEXT NOT NULL,
+	storage_value TEXT,
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_storage_user_key ON t_user_storage(user_id, storage_key);
+CREATE INDEX IF NOT EXISTS idx_user_storage_user_id ON t_user_storage(user_id);
