@@ -659,7 +659,7 @@ watch(canModify, (can) => {
 
 <style>
 .sql-editor-panel {
-    height: calc(100vh - 38px);
+    height: calc(100vh - 32px);
 }
 
 .sql-area {
@@ -674,6 +674,10 @@ watch(canModify, (can) => {
     width: 100%;
     font-size: 15px;
     font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+}
+
+.cm-editor .cm-content {
+    padding: 2px 0;
 }
 
 .codemirror {

@@ -1,7 +1,7 @@
 <template>
   <div class="classical-layout">
     <el-splitter style="height: 100vh;">
-      <el-splitter-panel :collapsible="true" size="300px" :min="300" :max="500">
+      <el-splitter-panel :collapsible="true" size="280px" :min="280" :max="500">
         <div class="sidebar-panel">
           <!-- 交互模式切换：常驻展示当前模式，并提供切到 AI 对话的入口 -->
           <div class="sidebar-mode-bar">
@@ -1338,7 +1338,7 @@ function onSearchSelect(obj) {
 .sidebar-mode-bar {
   display: flex;
   align-items: center;
-  padding: 8px 12px 0;
+  padding: 5px 8px 0;
   background: var(--bg-sidebar);
 }
 
@@ -1349,14 +1349,14 @@ function onSearchSelect(obj) {
 .sidebar-mode-bar :deep(.view-mode-switch__item) {
   flex: 1;
   justify-content: center;
-  padding: 7px 10px;
+  padding: 4px 8px;
 }
 
 .sidebar-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 14px 8px;
+  padding: 5px 10px 4px;
   border-bottom: 1px solid var(--border-secondary);
 }
 
@@ -1416,13 +1416,13 @@ function onSearchSelect(obj) {
   width: 100%;
   padding-right: 4px;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.4;
   min-width: 0;
 }
 
 .tree-node-icon {
   font-size: 14px;
-  margin-right: 6px;
+  margin-right: 5px;
   flex-shrink: 0;
 }
 
@@ -1495,21 +1495,22 @@ function onSearchSelect(obj) {
   height: 100%;
   display: flex;
   flex-direction: column;
+  --el-tabs-header-height: 30px !important;
 }
 
 .main-tabs :deep(.el-tabs__header) {
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-primary);
-  padding: 0 8px;
+  padding: 0 6px;
   margin-bottom: 0;
 }
 
 .main-tabs :deep(.el-tabs__item) {
   font-size: 13px;
-  padding: 0 16px;
-  height: 36px;
-  line-height: 36px;
-  border-radius: 6px 6px 0 0;
+  padding: 0 12px;
+  height: 30px;
+  line-height: 30px;
+  border-radius: 5px 5px 0 0;
   transition: all 0.2s ease;
 }
 
@@ -1613,7 +1614,7 @@ function onSearchSelect(obj) {
 
 <style lang="less" scoped>
 :deep(.el-tree-node__content) {
-  height: 32px;
+  height: 26px;
 }
 :deep(.el-tree-node__content:hover) {
   background-color: var(--tree-node-hover);

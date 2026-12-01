@@ -54,7 +54,7 @@
             </el-tooltip>
             <el-divider direction="vertical" />
             <span class="max-rows-label">行数上限</span>
-            <el-input :model-value="maxLine" style="width: 56px;" size="small"
+            <el-input :model-value="maxLine" style="width: 48px;" size="small"
                 @update:model-value="(v: string) => emit('update:maxLine', v)" />
         </div>
     </div>
@@ -107,7 +107,7 @@ function handleExecFile(opts: any): Promise<void> {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 12px;
+    padding: 3px 8px;
     background: var(--bg-toolbar);
     border-bottom: 1px solid var(--border-primary);
     gap: 4px;
@@ -116,25 +116,25 @@ function handleExecFile(opts: any): Promise<void> {
 .sql-toolbar .toolbar-left {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 4px;
 }
 
 .sql-toolbar .toolbar-right {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
 }
 
 .sql-toolbar .el-button {
-    height: 28px;
-    padding: 0 10px;
+    height: 24px;
+    padding: 0 8px;
     font-size: 13px;
-    border-radius: 6px;
+    border-radius: 4px;
 }
 
 .sql-toolbar .el-divider--vertical {
     margin: 0;
-    height: 16px;
+    height: 12px;
 }
 
 .modify-toggle {
