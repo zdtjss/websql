@@ -24,7 +24,7 @@
                         @mouseup="onTableMouseUp2" @mouseleave="onTableMouseUp2">
                         <el-table-v2 :columns="displayColumns" :data="result"
                             :width="Math.max(totalColumnWidth, autoWidth)" :height="autoHeight"
-                            scrollbar-always-on />
+                            :row-height="30" :header-height="28" scrollbar-always-on />
                     </div>
                 </template>
             </el-auto-resizer>
@@ -1033,7 +1033,17 @@ watch([() => props.result, totalColumnWidth], () => {
 
 .el-table-v2__header-row,
 .el-table-v2__header-wrapper {
-    height: 35px !important;
+    height: 28px !important;
+}
+
+/* 空状态占位图缩小，避免默认 160px 插图占用过多高度 */
+.el-table-v2__empty {
+    --el-empty-image-width: 72px;
+    --el-empty-description-margin-top: 8px;
+}
+
+.el-table-v2__empty .el-empty {
+    padding: 8px 0;
 }
 
 .header-box {
@@ -1054,7 +1064,7 @@ watch([() => props.result, totalColumnWidth], () => {
     white-space: nowrap;
     user-select: text;
     box-sizing: border-box;
-    line-height: 35px;
+    line-height: 28px;
     font-weight: 600;
     font-size: 13px;
     color: var(--text-secondary);
@@ -1093,7 +1103,7 @@ watch([() => props.result, totalColumnWidth], () => {
 }
 
 .el-table-v2__row-cell > span {
-    padding: 3px;
+    padding: 2px;
     border-radius: 3px;
 }
 
