@@ -9,6 +9,7 @@ package export
 import (
 	"archive/zip"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,9 +34,9 @@ type WorkbookOutline struct {
 
 var sheetDimensionRe = regexp.MustCompile(`^([A-Z]+)(\d+)$`)
 
-// buildWorkbookOutline 读取 xlsx 产物，返回 Sheet/行列/图表概要（只读）。
-func buildWorkbookOutline(fileName string) (*WorkbookOutline, error) {
-	path := Path(fileName)
+// buildWorkbookOutline 读取 xlsx 产物（relPath 相对导出根），返回 Sheet/行列/图表概要（只读）。
+func buildWorkbookOutline(relPath string) (*WorkbookOutline, error) {
+	path := Path(filepath.FromSlash(relPath))
 	f, err := excelize.OpenFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("读取 Excel 产物失败：%w", err)
@@ -93,12 +94,12 @@ func parseSheetDimension(dim string) (rows, cols int) {
 	return rows, cols
 }
 
-// applyWorkbookOperations 在当前 xlsx 产物的副本上应用工作簿操作，返回新文件字节。
-func applyWorkbookOperations(fileName string, ops []EditOperation, mask func(string) string) ([]byte, *EditDiff, []OperationRecord, error) {
+// applyWorkbookOperations 在当前 xlsx 产物（relPath 相对导出根）的副本上应用工作簿操作，返回新文件字节。
+func applyWorkbookOperations(relPath string, ops []EditOperation, mask func(string) string) ([]byte, *EditDiff, []OperationRecord, error) {
 	if len(ops) == 0 {
 		return nil, nil, nil, fmt.Errorf("operations 不能为空")
 	}
-	path := Path(fileName)
+	path := Path(filepath.FromSlash(relPath))
 	f, err := excelize.OpenFile(path)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("读取 Excel 产物失败：%w", err)

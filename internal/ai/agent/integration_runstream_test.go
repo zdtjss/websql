@@ -537,11 +537,19 @@ func TestRunStream_ExportHTMLMasksSensitiveContentAndArtifactIsPaged(t *testing.
 		t.Logf("会话消息=%d 含不可溯源摘要=%v", len(messages), summaryMarked)
 	}
 
-	produced, err := filepath.Glob(filepath.Join(export.Root(), "*.html"))
+	// 导出按「用户/日期」归档，先找 users/<用户段>/<YYYYMMDD>/，再兼容扁平目录产物。
+	produced, err := filepath.Glob(filepath.Join(export.Root(), "users", "*", "*", "*.html"))
+	if err == nil && len(produced) == 0 {
+		produced, err = filepath.Glob(filepath.Join(export.Root(), "*.html"))
+	}
 	if err != nil || len(produced) == 0 {
 		t.Fatalf("未在导出根下找到产物（root=%s）：%v", export.Root(), err)
 	}
-	downloadURL := "/exports/" + filepath.Base(produced[0])
+	relProduced, relErr := filepath.Rel(export.Root(), produced[0])
+	if relErr != nil {
+		t.Fatalf("解析产物相对路径失败：%v", relErr)
+	}
+	downloadURL := "/exports/" + filepath.ToSlash(relProduced)
 	data, err := os.ReadFile(produced[0])
 	if err != nil {
 		t.Fatalf("读取导出产物失败：%v", err)

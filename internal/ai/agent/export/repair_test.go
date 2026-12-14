@@ -91,7 +91,7 @@ func TestRepairExport_HTMLMinimalFix(t *testing.T) {
 	if !strings.Contains(string(data), "880万") {
 		t.Error("修复文件应包含修改后的内容")
 	}
-	meta, err := loadArtifactMetaByFileName(newFile)
+	meta, err := loadArtifactMetaByFileName(normalizeArtifactRef(repaired.DownloadURL))
 	if err != nil {
 		t.Fatalf("读取修复元数据失败：%v", err)
 	}
@@ -112,7 +112,7 @@ func TestWriteExportFile_ResolvesRunSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("写入导出文件失败：%v", err)
 	}
-	meta, err := loadArtifactMetaByFileName(strings.TrimPrefix(url, "/exports/"))
+	meta, err := loadArtifactMetaByFileName(normalizeArtifactRef(url))
 	if err != nil {
 		t.Fatalf("读取元数据失败：%v", err)
 	}
@@ -259,14 +259,15 @@ func TestCleanupOrphanArtifacts(t *testing.T) {
 		t.Fatalf("HTML 导出失败：%v", err)
 	}
 	fileName := strings.TrimPrefix(out.DownloadURL, "/exports/")
-	if _, err := os.Stat(artifactFilePath(fileName)); err != nil {
+	metaFileName := normalizeArtifactRef(out.DownloadURL)
+	if _, err := os.Stat(artifactFilePath(metaFileName)); err != nil {
 		t.Fatalf("元数据应存在：%v", err)
 	}
 	if err := os.Remove(filepath.Join("exports", fileName)); err != nil {
 		t.Fatalf("删除导出文件失败：%v", err)
 	}
 	CleanupOrphanArtifacts()
-	if _, err := os.Stat(artifactFilePath(fileName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(artifactFilePath(metaFileName)); !os.IsNotExist(err) {
 		t.Error("导出文件已删除，元数据应被清理")
 	}
 }

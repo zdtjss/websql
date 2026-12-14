@@ -84,7 +84,7 @@ func NewExportSkillFunc(auditCtx *AuditCtx) func(ctx context.Context, input *Exp
 			return nil, fmt.Errorf("技能产物校验未通过：%w", valErr)
 		}
 		url, writeErr := writeExportFile(ctx, fileName, ext, data, auditCtx, &ArtifactMeta{
-			Tool: "export_skill", Skill: skill, SkillPayload: normalizeSkillPayload(input.Payload, fileName, ext),
+			Tool: "export_skill", Skill: skill, SkillPayload: normalizeSkillPayload(input.Payload, userExportRelPath(ownerOf(auditCtx), fileName+"."+ext)),
 			SourceKind: "skill", Validation: &ArtifactValidation{OK: true, Checks: []string{"artifact_integrity", ext}},
 		})
 		if writeErr != nil {
@@ -118,7 +118,11 @@ func runSkillExport(ctx context.Context, auditCtx *AuditCtx, skill, payload, fil
 	if python == "" {
 		return nil, "", fmt.Errorf("技能导出不可用：未检测到 Python 运行环境；请改用 Go 原生导出")
 	}
-	payloadJSON, err := prepareSkillPayload(payload, fileName, ext)
+	relPath := userExportRelPath(ownerOf(auditCtx), fileName+"."+ext)
+	if err := os.MkdirAll(filepath.Dir(Path(relPath)), 0o755); err != nil {
+		return nil, "", fmt.Errorf("创建导出目录失败：%w", err)
+	}
+	payloadJSON, err := prepareSkillPayload(payload, relPath)
 	if err != nil {
 		return nil, "", err
 	}
@@ -184,7 +188,7 @@ func runSkillExport(ctx context.Context, auditCtx *AuditCtx, skill, payload, fil
 		}
 	}
 
-	outPath := Path(fileName + "." + ext)
+	outPath := Path(relPath)
 	data, readErr := os.ReadFile(outPath)
 	if readErr != nil {
 		_ = os.Remove(outPath)
@@ -194,7 +198,7 @@ func runSkillExport(ctx context.Context, auditCtx *AuditCtx, skill, payload, fil
 }
 
 // prepareSkillPayload 校验并规范化 payload：覆盖 outputPath、限制外部资源路径。
-func prepareSkillPayload(payload, fileName, ext string) (string, error) {
+func prepareSkillPayload(payload, relPath string) (string, error) {
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(payload), &raw); err != nil {
 		return "", fmt.Errorf("payload 不是合法 JSON 对象：%w", err)
@@ -203,7 +207,7 @@ func prepareSkillPayload(payload, fileName, ext string) (string, error) {
 		return "", fmt.Errorf("payload 必须是 JSON 对象")
 	}
 	// outputPath 由服务端控制，忽略模型传入值。
-	raw["outputPath"] = skillOutputPath(fileName, ext)
+	raw["outputPath"] = skillOutputPath(relPath)
 	if err := validateSkillAssetPaths(raw["chartPaths"]); err != nil {
 		return "", err
 	}
@@ -214,21 +218,20 @@ func prepareSkillPayload(payload, fileName, ext string) (string, error) {
 	return string(data), nil
 }
 
-// skillOutputPath 技能脚本的输出路径。
+// skillOutputPath 技能脚本的输出路径（relPath 相对导出根，形如 users/u1/20261214/x.docx）。
 //
 // 默认导出根就是「进程目录/exports」时保持相对路径（可回放、不绑定安装位置）；
 // 配置了自定义导出根时必须给绝对路径，因为脚本 Cwd 仍是项目目录。
-func skillOutputPath(fileName, ext string) string {
-	target := Path(fileName + "." + ext)
+func skillOutputPath(relPath string) string {
 	if defaultAbs, err := filepath.Abs("exports"); err == nil && filepath.Clean(defaultAbs) == filepath.Clean(Root()) {
-		return filepath.ToSlash(filepath.Join("exports", fileName+"."+ext))
+		return filepath.ToSlash(filepath.Join("exports", relPath))
 	}
-	return filepath.ToSlash(target)
+	return filepath.ToSlash(Path(relPath))
 }
 
 // normalizeSkillPayload 保存可重放的 payload（含服务端确定的 outputPath）。
-func normalizeSkillPayload(payload, fileName, ext string) string {
-	normalized, err := prepareSkillPayload(payload, fileName, ext)
+func normalizeSkillPayload(payload, relPath string) string {
+	normalized, err := prepareSkillPayload(payload, relPath)
 	if err != nil {
 		return payload
 	}

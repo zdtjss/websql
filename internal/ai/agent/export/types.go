@@ -233,6 +233,20 @@ func EnsureExportsDir() {
 	_ = os.MkdirAll(Root(), 0755)
 }
 
+// exportDateLayout 导出归档的日期目录格式（按天）。
+const exportDateLayout = "20060102"
+
+// userExportRelDir 返回用户当天的导出相对目录：users/<用户段>/<YYYYMMDD>。
+// 用户段与沙箱一致（SandboxUserSegment），无用户上下文归入 _anon。
+func userExportRelDir(userID string) string {
+	return filepath.Join("users", SandboxUserSegment(userID), time.Now().Format(exportDateLayout))
+}
+
+// userExportRelPath 返回用户当天导出文件的相对路径（相对导出根）。
+func userExportRelPath(userID, fileName string) string {
+	return filepath.Join(userExportRelDir(userID), fileName)
+}
+
 // exportsDirAbs 返回导出目录的绝对路径（供子进程环境变量 WEBSQL_EXPORT_DIR 使用）。
 func exportsDirAbs() string { return Root() }
 

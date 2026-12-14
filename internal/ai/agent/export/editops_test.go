@@ -147,8 +147,7 @@ func TestRepairExport_OperationsEndToEnd(t *testing.T) {
 	if repaired.Version != 2 || repaired.Diff == "" {
 		t.Errorf("回执异常：%+v", repaired)
 	}
-	file := strings.TrimPrefix(repaired.DownloadURL, "/exports/")
-	meta, err := loadArtifactMetaByFileName(file)
+	meta, err := loadArtifactMetaByFileName(normalizeArtifactRef(repaired.DownloadURL))
 	if err != nil {
 		t.Fatalf("读取新版本元数据失败：%v", err)
 	}

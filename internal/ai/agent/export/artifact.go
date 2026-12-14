@@ -58,6 +58,9 @@ type ArtifactMeta struct {
 	Version  int    `json:"version"`
 	URL      string `json:"url"`
 	FileName string `json:"fileName"` // 含扩展名的最终文件名
+	// RelPath 相对导出根的路径（users/<用户段>/<YYYYMMDD>/<文件名>）。
+	// 旧元数据为空时退回纯文件名（扁平目录）。
+	RelPath string `json:"relPath,omitempty"`
 	// BaseName 逻辑文件名主干（不含时间戳/随机后缀/版本号），用于跨版本稳定编号。
 	BaseName string `json:"baseName,omitempty"`
 	FileType string `json:"fileType"`
@@ -310,6 +313,22 @@ func normalizeArtifactRef(ref string) string {
 	return strings.TrimSpace(ref)
 }
 
+// artifactRelPath 返回产物相对导出根的路径；旧元数据没有 RelPath 时退回纯文件名。
+func artifactRelPath(meta *ArtifactMeta) string {
+	if meta == nil {
+		return ""
+	}
+	if rel := strings.TrimSpace(meta.RelPath); rel != "" && ValidExportRelPath(rel) {
+		return rel
+	}
+	return meta.FileName
+}
+
+// artifactAbsPath 返回产物绝对路径（经导出根拼接）。
+func artifactAbsPath(meta *ArtifactMeta) string {
+	return Path(filepath.FromSlash(artifactRelPath(meta)))
+}
+
 // authorizeArtifact 校验元数据归属当前用户与当前会话，并确认原文件仍存在。
 func authorizeArtifact(meta *ArtifactMeta, userID, sessionID string) (*ArtifactMeta, error) {
 	userID = strings.TrimSpace(userID)
@@ -324,10 +343,10 @@ func authorizeArtifact(meta *ArtifactMeta, userID, sessionID string) (*ArtifactM
 	if !safeArtifactFileName(meta.FileName) {
 		return nil, fmt.Errorf("导出文件名非法")
 	}
-	if _, err := os.Stat(Path(meta.FileName)); err != nil {
+	if _, err := os.Stat(artifactAbsPath(meta)); err != nil {
 		return nil, fmt.Errorf("原导出文件已过期或不存在，无法增量修复；请重新导出后再修复")
 	}
-	if allowed, known := CheckExportAccess(meta.FileName, userID); known && !allowed {
+	if allowed, known := CheckExportAccess(artifactRelPath(meta), userID); known && !allowed {
 		return nil, fmt.Errorf("无权访问该导出文件")
 	}
 	return meta, nil
@@ -458,11 +477,12 @@ func CleanupOrphanArtifacts() {
 			continue
 		}
 		fileName := strings.TrimSuffix(entry.Name(), ".json")
-		if !safeArtifactFileName(fileName) {
+		meta, loadErr := loadArtifactMetaByFileName(fileName)
+		if loadErr != nil {
 			_ = os.Remove(filepath.Join(artifactsDir(), entry.Name()))
 			continue
 		}
-		if _, err := os.Stat(Path(fileName)); os.IsNotExist(err) {
+		if _, err := os.Stat(artifactAbsPath(meta)); os.IsNotExist(err) {
 			_ = os.Remove(filepath.Join(artifactsDir(), entry.Name()))
 		}
 	}
@@ -516,11 +536,11 @@ func defaultArtifactSourceField(meta *ArtifactMeta) string {
 
 // artifactTextPreview 读取文本类产物本体（仅当前会话已定位文件），用于诊断渲染问题。
 // 非文本格式返回 ok=false（不读取二进制）。
-func artifactTextPreview(fileName string) (text string, truncated bool, ok bool, err error) {
-	if !isTextArtifact(fileName) {
+func artifactTextPreview(meta *ArtifactMeta) (text string, truncated bool, ok bool, err error) {
+	if meta == nil || !isTextArtifact(meta.FileName) {
 		return "", false, false, nil
 	}
-	data, err := os.ReadFile(Path(fileName))
+	data, err := os.ReadFile(artifactAbsPath(meta))
 	if err != nil {
 		return "", false, true, fmt.Errorf("读取产物预览失败：%w", err)
 	}

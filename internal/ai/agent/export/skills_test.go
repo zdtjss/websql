@@ -12,21 +12,23 @@ import (
 // chartPaths 只能引用 exports 内资源。
 func TestPrepareSkillPayload_OverridesOutputAndRejectsEscape(t *testing.T) {
 	t.Chdir(t.TempDir())
-	payload, err := prepareSkillPayload(`{"mode":"content","markdown":"# T","outputPath":"/etc/passwd"}`, "skill_test", "docx")
+	relPath := userExportRelPath("u1", "skill_test.docx")
+	payload, err := prepareSkillPayload(`{"mode":"content","markdown":"# T","outputPath":"/etc/passwd"}`, relPath)
 	if err != nil {
 		t.Fatalf("合法 payload 不应失败：%v", err)
 	}
-	if !strings.Contains(payload, `"outputPath":"exports/skill_test.docx"`) {
-		t.Errorf("outputPath 未被服务端覆盖：%s", payload)
+	want := `"outputPath":"exports/` + filepath.ToSlash(relPath) + `"`
+	if !strings.Contains(payload, want) {
+		t.Errorf("outputPath 未被服务端覆盖为 %s：%s", want, payload)
 	}
 
-	if _, err := prepareSkillPayload(`{"chartPaths":["/etc/passwd"]}`, "x", "docx"); err == nil {
+	if _, err := prepareSkillPayload(`{"chartPaths":["/etc/passwd"]}`, relPath); err == nil {
 		t.Fatal("越出 exports 的资源路径必须拒绝")
 	}
-	if _, err := prepareSkillPayload(`{"chartPaths":["/exports/a.png"]}`, "x", "docx"); err != nil {
+	if _, err := prepareSkillPayload(`{"chartPaths":["/exports/a.png"]}`, relPath); err != nil {
 		t.Fatalf("exports 内资源应允许：%v", err)
 	}
-	if _, err := prepareSkillPayload(`not-json`, "x", "docx"); err == nil {
+	if _, err := prepareSkillPayload(`not-json`, relPath); err == nil {
 		t.Fatal("非法 JSON 必须拒绝")
 	}
 }

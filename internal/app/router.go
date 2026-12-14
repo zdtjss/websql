@@ -2,6 +2,7 @@ package app
 
 import (
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -229,9 +230,10 @@ func MainRegister(router *gin.Engine) {
 		// 安全指标快照：仅聚合计数，不含用户/连接/表/列/会话标识
 		routerGroup.GET("/ai/securityMetrics", agent.GetAISecurityMetrics)
 	}
-	routerGroup.GET("/exports/:filename", handleExportDownload)
+	// 导出文件下载：路径为 /exports/users/<用户段>/<YYYYMMDD>/<文件名>（旧扁平文件仍按 /exports/<文件名> 可达）
+	routerGroup.GET("/exports/*file", handleExportDownload)
 	// 同时注册不带 /api 前缀的路由，兼容前端未拼接 apiBase 的导出链接
-	router.GET("/exports/:filename", handleExportDownload)
+	router.GET("/exports/*file", handleExportDownload)
 
 	// 审计日志 API
 	routerGroup.GET("/audit/logs", audit.HandleGetAuditLogs)
@@ -374,18 +376,19 @@ func MainRegister(router *gin.Engine) {
 }
 
 func handleExportDownload(c *gin.Context) {
-	fileName := c.Param("filename")
-	if fileName == "" {
+	// 通配路径：/exports/users/u1/20261214/report.docx → users/u1/20261214/report.docx
+	relPath := strings.TrimPrefix(c.Param("file"), "/")
+	if relPath == "" {
 		response.WriteErr(c, http.StatusBadRequest, 400, "文件名不能为空")
 		return
 	}
-
-	if strings.Contains(fileName, "..") || strings.Contains(fileName, "/") || strings.Contains(fileName, "\\") {
+	if !export.ValidExportRelPath(relPath) {
 		response.WriteErr(c, http.StatusBadRequest, 400, "非法文件名")
 		return
 	}
+	fileName := filepath.Base(relPath)
 
-	cleanPath := filepath.Clean(export.Path(fileName))
+	cleanPath := filepath.Clean(export.Path(filepath.FromSlash(relPath)))
 	if rel, err := filepath.Rel(export.Root(), cleanPath); err != nil || strings.HasPrefix(rel, "..") {
 		response.WriteErr(c, http.StatusBadRequest, 400, "非法文件路径")
 		return
@@ -396,7 +399,7 @@ func handleExportDownload(c *gin.Context) {
 	// 不符时返回与「文件不存在」一致的 404，避免文件名探测。
 	currentUserID, _ := c.Get("userId")
 	uid, _ := currentUserID.(string)
-	if allowed, known := export.CheckExportAccess(fileName, uid); known && !allowed {
+	if allowed, known := export.CheckExportAccess(relPath, uid); known && !allowed {
 		response.WriteErr(c, http.StatusNotFound, 404, "文件不存在")
 		return
 	}
@@ -472,10 +475,12 @@ func StartCleanupScheduler() {
 	log.Println("[Cleanup] 导出文件清理任务已启动（每1小时清理超过7天的文件）")
 }
 
+// cleanExpiredExports 递归清理导出目录中超过 7 天的文件，并回收空目录。
+// 导出按「用户/日期」归档（exports/users/<用户段>/<YYYYMMDD>/），因此必须递归遍历；
+// .meta/.owners 记录随所属文件一起由孤儿清理回收，不按 mtime 淘汰。
 func cleanExpiredExports() {
-	dir := "exports"
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	root := export.Root()
+	if _, err := os.Stat(root); err != nil {
 		if !os.IsNotExist(err) {
 			log.Printf("[Cleanup] 读取导出目录失败: %v\n", err)
 		}
@@ -484,23 +489,40 @@ func cleanExpiredExports() {
 
 	cutoff := time.Now().Add(-7 * 24 * time.Hour)
 	deleted := 0
+	var dirs []string
 
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		info, err := entry.Info()
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			continue
+			return nil
+		}
+		if d.IsDir() {
+			if path == root {
+				return nil
+			}
+			switch d.Name() {
+			case ".meta", ".owners":
+				return filepath.SkipDir
+			}
+			dirs = append(dirs, path)
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return nil
 		}
 		if info.ModTime().Before(cutoff) {
-			path := filepath.Join(dir, entry.Name())
-			if err := os.Remove(path); err != nil {
-				log.Printf("[Cleanup] 删除失败 %s: %v\n", path, err)
+			if removeErr := os.Remove(path); removeErr != nil {
+				log.Printf("[Cleanup] 删除失败 %s: %v\n", path, removeErr)
 			} else {
 				deleted++
 			}
 		}
+		return nil
+	})
+
+	// 自底向上回收空目录（非空目录 Remove 失败，忽略即可）。
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i])
 	}
 
 	if deleted > 0 {

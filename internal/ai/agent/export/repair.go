@@ -302,7 +302,7 @@ func NewGetExportArtifactFunc(auditCtx *AuditCtx) func(ctx context.Context, inpu
 			}
 		}
 		if input.IncludeFile {
-			preview, truncated, ok, previewErr := artifactTextPreview(meta.FileName)
+			preview, truncated, ok, previewErr := artifactTextPreview(meta)
 			if previewErr != nil {
 				return nil, previewErr
 			}
@@ -472,7 +472,7 @@ func NewRepairExportFunc(conn *sqlx.DB, auditCtx *AuditCtx, ds DataSource, runne
 				if strings.TrimSpace(input.SQL) != "" || strings.TrimSpace(input.Summary) != "" || len(input.Charts) > 0 {
 					return nil, fmt.Errorf("Excel 结构化编辑（operations）不能与 sql/summary/charts 同时使用：请只传其中一种修改方式")
 				}
-				data, diff, recs, opErr := applyWorkbookOperations(meta.FileName, input.Operations, func(s string) string {
+				data, diff, recs, opErr := applyWorkbookOperations(artifactRelPath(meta), input.Operations, func(s string) string {
 					return maskArtifactText(ctx, auditCtx, s)
 				})
 				if opErr != nil {
@@ -636,7 +636,7 @@ func NewRepairExportFunc(conn *sqlx.DB, auditCtx *AuditCtx, ds DataSource, runne
 			}
 			diff := &EditDiff{Changed: 1}
 			url, writeErr := writeExportFile(ctx, skillFileName, ext, data, auditCtx, &ArtifactMeta{
-				Tool: "export_skill", Skill: meta.Skill, SkillPayload: normalizeSkillPayload(payload, skillFileName, ext),
+				Tool: "export_skill", Skill: meta.Skill, SkillPayload: normalizeSkillPayload(payload, userExportRelPath(ownerOf(auditCtx), skillFileName+"."+ext)),
 				Version: version, ParentURL: meta.URL, Issue: input.Issue, Changes: input.Changes,
 				ArtifactID: meta.ArtifactID, SourceKind: "skill", Operations: []OperationRecord{{Op: "patch", Kind: "payload", Detail: "Skill payload 修改"}},
 				Validation: &ArtifactValidation{OK: true, Checks: []string{"artifact_integrity", ext}},

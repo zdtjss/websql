@@ -63,7 +63,7 @@ func buildArtifactOutline(ctx context.Context, auditCtx *AuditCtx, meta *Artifac
 		}
 		return outline, nil
 	case "export_excel", "export_excel_with_chart":
-		wo, err := buildWorkbookOutline(meta.FileName)
+		wo, err := buildWorkbookOutline(artifactRelPath(meta))
 		if err != nil {
 			// outline 是诊断辅助，读取失败不应阻断 get_export_artifact。
 			return map[string]any{"mode": "workbook", "warning": err.Error()}, nil

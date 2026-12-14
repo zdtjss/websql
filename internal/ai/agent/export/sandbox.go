@@ -346,11 +346,15 @@ func fileExists(p string) bool {
 
 // sharedExportOwner 返回共享 exports 文件的登记归属（无记录返回空串）。
 func sharedExportOwner(absPath string) string {
-	name := filepath.Base(absPath)
-	if name == "" || name == "." || name == ".." {
+	rel, err := filepath.Rel(Root(), absPath)
+	if err != nil {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(ownersDir(), name+".owner"))
+	rel = filepath.ToSlash(rel)
+	if !ValidExportRelPath(rel) {
+		return ""
+	}
+	data, err := os.ReadFile(ownerFilePath(rel))
 	if err != nil {
 		return ""
 	}
@@ -358,7 +362,7 @@ func sharedExportOwner(absPath string) string {
 }
 
 // sharedExportOwnedBy 判断共享 exports 中的文件是否登记在当前用户名下。
-// 归属记录由 writeExportFile / 技能输出预登记写入 .owners/<file>.owner。
+// 归属记录由 writeExportFile / 技能输出预登记写入 .owners/<相对路径>.owner。
 func sharedExportOwnedBy(absPath, userID string) bool {
 	userID = strings.TrimSpace(userID)
 	if userID == "" || !pathWithinRoot(absPath, Root()) {
@@ -374,15 +378,19 @@ func recordSharedExportOwner(absPath, userID string) {
 	if userID == "" {
 		return
 	}
-	name := filepath.Base(absPath)
-	if name == "" || name == "." || name == ".." {
+	rel, err := filepath.Rel(Root(), absPath)
+	if err != nil {
 		return
 	}
-	dir := ownersDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	rel = filepath.ToSlash(rel)
+	if !ValidExportRelPath(rel) {
 		return
 	}
-	_ = os.WriteFile(filepath.Join(dir, name+".owner"), []byte(userID), 0o644)
+	target := ownerFilePath(rel)
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return
+	}
+	_ = os.WriteFile(target, []byte(userID), 0o644)
 }
 
 // sandboxProcessEnv 构造子进程白名单环境变量。

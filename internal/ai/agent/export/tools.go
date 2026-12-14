@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -109,22 +110,27 @@ func ownerOf(auditCtx *AuditCtx) string {
 	return auditCtx.UserID
 }
 
-// writeExportFile 把渲染产物写入 exports 目录并登记归属，返回下载 URL。
+// writeExportFile 把渲染产物写入「用户/当天」导出目录并登记归属，返回下载 URL。
 // 可选传入 ArtifactMeta：记录原导出参数/源内容，供后续对话式修复做增量重渲染。
 func writeExportFile(ctx context.Context, fileName, ext string, data []byte, auditCtx *AuditCtx, metas ...*ArtifactMeta) (string, error) {
 	auditCtx = auditCtx.forRun(ctx)
-	EnsureExportsDir()
-	filePath := Path(fileName + "." + ext)
+	owner := ownerOf(auditCtx)
+	relPath := userExportRelPath(owner, fileName+"."+ext)
+	filePath := Path(relPath)
+	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
+		return "", fmt.Errorf("创建导出目录失败：%w", err)
+	}
 	if err := os.WriteFile(filePath, data, 0644); err != nil {
 		return "", fmt.Errorf("保存导出文件失败：%w", err)
 	}
-	url := "/exports/" + fileName + "." + ext
-	RecordExportOwnerByURL(url, ownerOf(auditCtx))
+	url := exportsURLPrefix + filepath.ToSlash(relPath)
+	RecordExportOwnerByURL(url, owner)
 
 	if len(metas) > 0 && metas[0] != nil {
 		meta := metas[0]
 		meta.URL = url
 		meta.FileName = fileName + "." + ext
+		meta.RelPath = filepath.ToSlash(relPath)
 		if meta.BaseName == "" {
 			meta.BaseName = artifactBaseNameOf(meta.FileName)
 		}
