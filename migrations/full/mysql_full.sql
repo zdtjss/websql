@@ -11,7 +11,8 @@ create table if not exists t_conn (
 	pwd varchar(256),
 	url varchar(512),
 	db_schema varchar(128),
-	db_version varchar(64)
+	db_version varchar(64),
+	key idx_t_conn_parent_id (parent_id)
 );
 
 create table if not exists t_power (
@@ -21,7 +22,8 @@ create table if not exists t_power (
 	schema_name varchar(128),
 	table_name varchar(128),
 	column_name varchar(128),
-	power_level varchar(32)
+	power_level varchar(32),
+	key idx_t_power_role_id (role_id)
 );
 
 create table if not exists t_role (
@@ -52,26 +54,23 @@ create table if not exists t_user (
 );
 
 -- 管理员id一定是 825683877312860160 密码是 Nway@12345
-INSERT IGNORE INTO "t_user" ("id", "login_name", "name", "pwd","bio") VALUES ('825683877312860160', 'admin', '管理员', '9c122652077a13080ab640b549cc64d0','');
+INSERT IGNORE INTO t_user (id, login_name, name, pwd, bio) VALUES ('825683877312860160', 'admin', '管理员', '9c122652077a13080ab640b549cc64d0','');
 
 -- local 用户，用于本地/桌面模式自动登录，密码是 1，属于 admin 角色
-INSERT IGNORE INTO "t_user" ("id", "login_name", "name", "pwd","bio") VALUES ('825683877312860161', 'local', 'local', '7e2e1f2e1eb71a6f7915a96201237ff0','');
+INSERT IGNORE INTO t_user (id, login_name, name, pwd, bio) VALUES ('825683877312860161', 'local', 'local', '7e2e1f2e1eb71a6f7915a96201237ff0','');
 
 create table if not exists t_user_role (
 	id varchar(36) primary key,
 	user_id varchar(36),
-	role_id varchar(36)
+	role_id varchar(36),
+	key idx_t_user_role_user_id (user_id),
+	key idx_t_user_role_role_id (role_id)
 );
 
-INSERT IGNORE INTO "t_user_role" ("id", "user_id", "role_id") VALUES ('825683877367386112', '825683877312860160', '825683877266722816');
+INSERT IGNORE INTO t_user_role (id, user_id, role_id) VALUES ('825683877367386112', '825683877312860160', '825683877266722816');
 
 -- local 用户绑定 admin 角色
-INSERT IGNORE INTO "t_user_role" ("id", "user_id", "role_id") VALUES ('825683877367386113', '825683877312860161', '825683877266722816');
-
-create index if not exists idx_t_user_role_user_id on t_user_role(user_id);
-create index if not exists idx_t_user_role_role_id on t_user_role(role_id);
-create index if not exists idx_t_power_role_id on t_power(role_id);
-create index if not exists idx_t_conn_parent_id on t_conn(parent_id);
+INSERT IGNORE INTO t_user_role (id, user_id, role_id) VALUES ('825683877367386113', '825683877312860161', '825683877266722816');
 
 create table if not exists t_backup (
 	id varchar(36) primary key,
@@ -235,6 +234,12 @@ CREATE TABLE IF NOT EXISTS t_schema_migration (
     checksum     VARCHAR(64),
     applied_at   DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 全量脚本已包含以下增量变更，登记版本避免管理员重复执行导致「列/表已存在」
+INSERT IGNORE INTO t_schema_migration (version, description, checksum) VALUES
+('0002_ai_allow_modify', 'applied via full init', ''),
+('0003_permission_revision', 'applied via full init', ''),
+('0004_data_mask_rule', 'applied via full init', '');
 
 -- 全局权限修订号（单行表）：角色/权限变更与 Revision 同事务提交
 CREATE TABLE IF NOT EXISTS t_permission_revision (

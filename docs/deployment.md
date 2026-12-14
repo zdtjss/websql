@@ -239,20 +239,51 @@ mysql -u root -p websql < migrations/full/mysql_full.sql
 
 ## 六、Docker 容器化部署（Web 版）
 
-项目根目录提供 `Dockerfile`，基于 Ubuntu 22.04，构建时自动安装 Go 与 Node.js、克隆源码、编译前后端并打入镜像，同时预装 Python 3 与 `python-docx` / `pdfplumber` 供 AI 文档解析使用，产出可直接运行的镜像，容器内默认以 HTTP 80 端口启动。
+Docker 镜像**不在容器内编译源码**：前端与 Linux 后端由 `build.py` 在本机构建，`Dockerfile` 只负责把产物复制进基于 `python:3.15-slim` 的运行镜像（预装 Skill 导出与 docx/pdf 解析所需 Python 依赖），构建快且可复用本机工具链。
 
 ```bash
-# 构建镜像
-docker build -t websql .
-
-# 运行容器（容器内监听 80，映射为宿主 8080 端口）
-docker run -d -p 8080:80 -v websql-logs:/app/logs websql
-
-# 启用 HTTPS（端口 443）
-docker run -d -p 443:443 websql /app/WebSql -https -port 443
+python build.py      # 交互式：构建前端/后端 + 可选建 MySQL 管理库 + 构建镜像 + 重启容器
 ```
 
-> 持久化说明：容器内管理库默认位于 `/app/nway.sqlite3.db`、日志位于 `/app/logs`。如需持久化 SQLite 管理库，请在构建前把 `config.json` 的 `db.dsn` 改为 `./data/nway.sqlite3.db`（`Dockerfile` 会将该文件复制进镜像），再挂载 `-v websql-data:/app/data`；如需使用 MySQL 管理库，同样在构建前修改 `config.json` 即可。
+脚本会依次询问镜像标签、是否构建前端/后端、是否创建 MySQL 管理库、是否使用 `--no-cache`、是否重启容器与宿主机端口，直接回车使用默认值。关键产物与约定：
+
+- 本机交叉编译 `CGO_ENABLED=0 GOOS=linux` 的后端到根目录 `WebSql`，前端 `web-src/dist` 同步为根目录 `static/`；
+- 可选创建 MySQL 管理库与专用账号并导入 `migrations/full/mysql_full.sql`，同时生成 `config.docker.json`（含密码，已加入 `.gitignore`）；
+- 实际送入镜像的配置为 `.docker-config.json`，SQLite 默认落 `/app/data/nway.sqlite3.db`；
+- 容器挂载 `websql-data`、`websql-exports`、`websql-logs` 三个命名卷，启动后用 `/api/healthCheck` 做健康检查。
+
+如需手动执行，等价命令为：
+
+```bash
+python build.py                  # 已生成 WebSql、static/、.docker-config.json
+docker build -t websql .
+docker run -d --name websql -p 8080:80 \
+  -v websql-data:/app/data -v websql-exports:/app/exports -v websql-logs:/app/logs websql
+```
+
+> 持久化说明：管理库、上传文件、导出文件与日志分别位于 `/app/data`、`/app/exports`、`/app/logs`，挂载上述命名卷即可持久化；使用 MySQL 管理库时由 `config.docker.json` 中的 DSN 决定，容器通过 `host.docker.internal` 访问宿主机数据库。
+
+### 数据库与 Redis（配置文件指定）
+
+`build.py` 不会自动安装或拉取 MySQL / MariaDB / Redis。连接信息全部由 `config.docker.json`（或 `config.json`）的 `db`、`redis` 段决定；推荐的依赖版本为 **mariadb:12** 与 **redis:8**，容器由使用者自行启动：
+
+```bash
+docker run -d --name mariadb -e MARIADB_ROOT_PASSWORD=<密码> -p 3306:3306 \
+  -v mariadb-data:/var/lib/mysql mariadb:12
+docker run -d --name redis -p 6379:6379 -v redis-data:/data redis:8
+```
+
+```json
+{
+  "db": {
+    "type": "mysql",
+    "dsn": "websql:<密码>@tcp(host.docker.internal:3306)/websql?charset=utf8mb4&parseTime=true"
+  },
+  "redis": { "addr": "host.docker.internal:6379", "password": "", "db": 0 }
+}
+```
+
+若本机既没有 MySQL/MariaDB 客户端、也没有正在运行的 `mysql`/`mariadb` 容器，脚本会在初始化管理库前提示安装客户端或自行启动 `mariadb:12` 容器后退出，不会代为安装。
 
 ***
 

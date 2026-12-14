@@ -112,11 +112,21 @@ func RecordAppVersion(db *sqlx.DB, ver string) error {
 	if ver == "" || ver == "dev" {
 		return nil // dev 版本不持久化，避免污染生产库
 	}
+	id := fmt.Sprintf("app_version_%s", ver)
+	if db.DriverName() == "mysql" || db.DriverName() == "mariadb" {
+		_, err := db.Exec(`
+			INSERT INTO t_system_config (id, config_key, config_value, config_type, remark)
+			VALUES (?, ?, ?, 'system', '上次启动的程序版本')
+			ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), update_time = CURRENT_TIMESTAMP`,
+			id, appVersionKey, ver,
+		)
+		return err
+	}
 	_, err := db.Exec(`
 		INSERT INTO t_system_config (id, config_key, config_value, config_type, remark)
 		VALUES (?, ?, ?, 'system', '上次启动的程序版本')
 		ON CONFLICT(config_key) DO UPDATE SET config_value = ?, update_time = CURRENT_TIMESTAMP`,
-		fmt.Sprintf("app_version_%s", ver), appVersionKey, ver, ver,
+		id, appVersionKey, ver, ver,
 	)
 	return err
 }

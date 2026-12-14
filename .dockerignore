@@ -1,0 +1,17 @@
+# 根目录即构建上下文，仅发送运行时必需文件，避免 node_modules、
+# 管理库、上传文件、导出文件和 Git 数据进入 Docker daemon。
+*
+
+!WebSql
+!static/
+!static/**
+!skills/
+!skills/**
+!migrations/
+!migrations/**
+!AGENTS.md
+!.docker-config.json
+!Dockerfile
+
+**/__pycache__
+**/*.pyc
