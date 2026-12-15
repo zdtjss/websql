@@ -42,7 +42,7 @@ func SaveConn(c *gin.Context) {
 	saved, err := getDefaultConn().SaveConn(cfg)
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrConnNameEmpty), errors.Is(err, ErrConnNameDuplicate):
+		case errors.Is(err, ErrConnNameEmpty), errors.Is(err, ErrConnNameDuplicate), errors.Is(err, ErrConnParentNotFound):
 			response.WriteErr(c, 200, 400, err.Error())
 		case errors.Is(err, ErrConnOpenFailed):
 			response.WriteErr(c, 200, 500, err.Error())

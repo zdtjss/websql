@@ -60,6 +60,9 @@ var (
 	ErrConnPingFailed    = errors.New("连接失败，请检查数据库配置")
 	ErrConnNameEmpty     = errors.New("连接名称不能为空")
 	ErrConnNameDuplicate = errors.New("同目录下已存在同名连接")
+	// ErrConnParentNotFound 所属目录未落库（如前端未保存的临时目录）或被删除。
+	// 必须拒绝保存：否则 t_conn.parent_id 悬空，经典视图按目录匹配时该连接不可见。
+	ErrConnParentNotFound = errors.New("所属目录不存在，请先保存目录后再保存连接")
 )
 
 // connOpenError 保留 errors.Is(err, ErrConnOpenFailed) 语义，
@@ -139,6 +142,18 @@ func (s *connService) SaveConn(cfg *ConnCfg) (*ConnCfg, error) {
 		return nil, ErrConnNameEmpty
 	}
 	cfg.Name = &name
+	// 所属目录必须已落库：连接管理页新增目录时前端先用临时节点（temp_node_*），
+	// 目录未保存就把连接存进去会让 parent_id 悬空，经典视图将看不到该连接。
+	if parentID := strings.TrimSpace(cfg.ParentId.String()); parentID != "" {
+		dirCount, dirErr := s.repo.CountDirById(parentID)
+		if dirErr != nil {
+			log.Printf("[SaveConn] 校验所属目录失败 - err=%v\n", dirErr)
+			return nil, dirErr
+		}
+		if dirCount == 0 {
+			return nil, ErrConnParentNotFound
+		}
+	}
 	count, err := s.repo.CountConnByName(name, cfg.ParentId.String(), cfg.Id)
 	if err != nil {
 		log.Printf("[SaveConn] 校验连接名称失败 - err=%v\n", err)
@@ -155,6 +170,8 @@ func (s *connService) SaveConn(cfg *ConnCfg) (*ConnCfg, error) {
 			dsnChanged = connTargetChanged(&oldList[0], cfg)
 		}
 	}
+	// 回填已存口令必须放在 dsnChanged 判断之后：否则「只改名」会被误判为目标变更而重建连接池
+	s.fillSecretsFromStore(cfg)
 
 	// 保存前用一次性连接校验：不进共享池，避免未保存的连接互相串池，
 	// 也避免保存动作把别人正在使用的连接关掉。
@@ -244,8 +261,44 @@ func (s *connService) SaveConn(cfg *ConnCfg) (*ConnCfg, error) {
 	return nil, nil
 }
 
+// fillSecretsFromStore 用管理库中已保存的口令补齐请求里缺省的口令字段。
+//
+// 口令永不下发前端（ListConn2 返回前已把 Pwd 置空），编辑已有连接时前端「留空」的语义是
+// 不修改口令。若测试/保存直接拿空口令建连接，数据库必然拒绝（表现为「用户名或口令错误」），
+// 因此按 id 回查库内密文并解密回填；请求自带口令（用户重新输入）时以请求为准。
+func (s *connService) fillSecretsFromStore(cfg *ConnCfg) {
+	if cfg == nil || cfg.Id == "" {
+		return
+	}
+	cfgList, err := s.repo.FindConnById(cfg.Id)
+	if err != nil || len(cfgList) == 0 {
+		return
+	}
+	if (cfg.Pwd == nil || *cfg.Pwd == "") && cfgList[0].Pwd != nil && *cfgList[0].Pwd != "" {
+		if plain, decErr := crypto.AESDecode(*cfgList[0].Pwd); decErr == nil {
+			cfg.Pwd = &plain
+		} else {
+			log.Printf("[ConnService] 连接口令解密失败 - id=%s, err=%v\n", cfg.Id, decErr)
+		}
+	}
+	// SSH 口令/私钥口令同样不下发前端，仅在请求未带口令时沿用已存值
+	if cfg.SSH == nil {
+		return
+	}
+	if old := LoadSSHConfig(cfg.Id); old != nil {
+		if cfg.SSH.Password == "" {
+			cfg.SSH.Password = old.Password
+		}
+		if cfg.SSH.KeyPassphrase == "" {
+			cfg.SSH.KeyPassphrase = old.KeyPassphrase
+		}
+	}
+}
+
 // TestDbConn 测试数据库连接，返回版本、schema 和实际数据库类型信息
 func (s *connService) TestDbConn(cfg *ConnCfg) (string, string, string, error) {
+	// 已保存连接的「测试」（树节点按钮/编辑框留空口令）必须用库内口令测试
+	s.fillSecretsFromStore(cfg)
 	// 一次性连接：测试永远不会复用到其他（尤其是其他未保存连接的）连接池，
 	// 也避免测试连接长期占用池与健康检查 goroutine。
 	dbParam := ConvertToDBParam(cfg)

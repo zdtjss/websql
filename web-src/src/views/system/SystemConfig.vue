@@ -678,10 +678,18 @@ onMounted(() => {
 </script>
 
 <style scoped>
+/* 高度跟随父级（tab 面板）实际高度，避免用 vh 估算导致内容超出被父级 overflow:hidden 裁掉 */
 .system-config {
   padding: 20px;
   max-height: calc(100vh - 95px);
+  box-sizing: border-box;
   overflow-y: auto;
+}
+
+/* 保存栏左右满宽，视觉上与卡片区对齐 */
+.sticky-save-bar {
+  margin-left: -20px;
+  margin-right: -20px;
 }
 
 .model-list-section {

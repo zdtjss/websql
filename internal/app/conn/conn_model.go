@@ -23,6 +23,8 @@ type ConnCfg struct {
 	DbSchema   *string `json:"dbSchema" db:"db_schema"`
 	DbVersion  *string `json:"dbVersion" db:"db_version"`
 	Charset    *string `json:"charset" db:"charset"`
+	// SortNo 同目录内的显示顺序（拖动排序结果），仅由目录结构保存接口写入
+	SortNo int `json:"sortNo" db:"sort_no"`
 	// ReadOnly 只读连接：开启后写语句会被拒绝，需临时解锁才能写。
 	// 不落在 t_conn 上（避免加列迁移），存于 t_system_config（见 readonly.go）。
 	ReadOnly bool `json:"readOnly" db:"-"`

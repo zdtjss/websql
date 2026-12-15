@@ -4,10 +4,15 @@
     "aesKey": "ubpU+irdlkRNRSALg0q/yt9bWIsCM+qnSPeIy8mW7RQ="
   },
   "db": {
-    "type": "sqlite",
-    "dsn": "./nway.sqlite3.db",
+    "type": "mysql",
+    "dsn": "websql:WebSQL@123456@tcp(192.168.56.105:3306)/websql?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai",
     "maxOpenConns": 10,
     "maxIdleConns": 3
+  },
+  "redis": {
+    "addr": "192.168.56.105:6379",
+    "password": "",
+    "db": 0
   },
   "https": {
     "enable": true,

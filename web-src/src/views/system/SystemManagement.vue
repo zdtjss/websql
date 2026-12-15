@@ -8,13 +8,22 @@
     </el-tooltip>
     <!-- 主内容区 -->
     <div class="page-content">
-      <!-- 顶部工具栏：导出用户配置 -->
+      <!-- 顶部工具栏：导出用户配置（可选目标方言） -->
       <div class="page-toolbar">
-        <el-tooltip content="导出系统设置、提示词、连接、审计配置、收藏为 SQL 文件" placement="left" :show-after="300">
-          <el-button type="primary" size="small" :loading="exporting" @click="handleExportConfig">
-            <el-icon><Download /></el-icon>
-            导出配置(SQL)
-          </el-button>
+        <el-tooltip content="导出系统设置、提示词、目录、连接、审计配置、收藏为 SQL 文件" placement="left" :show-after="300">
+          <el-dropdown trigger="click" :disabled="exporting" @command="handleExportConfig">
+            <el-button type="primary" size="small" :loading="exporting">
+              <el-icon><Download /></el-icon>
+              导出配置(SQL)
+              <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="sqlite">SQLite 方言（桌面/本地库）</el-dropdown-item>
+                <el-dropdown-item command="mysql">MySQL/MariaDB 方言（跨方言迁移用）</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </el-tooltip>
       </div>
       <el-tabs v-model="activeTab" type="border-card" class="system-tabs">
@@ -60,7 +69,7 @@
 <script setup>
 import { ref, provide, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowLeft, Download } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowDown, Download } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { exportUserConfigSql } from '@/api/system'
 import { getSysMode } from '@/api/auth'
@@ -76,12 +85,13 @@ const router = useRouter()
 const activeTab = ref('system')
 const isRemote = ref(sessionStorage.getItem("isRemote") === "true")
 
-// 导出用户配置（系统设置、提示词、连接、审计配置、收藏）为 SQL 文件
+// 导出用户配置（系统设置、提示词、目录、连接、审计配置、收藏）为 SQL 文件。
+// dialect 决定目标方言：SQLite 或 MySQL/MariaDB，跨方言迁移时必须选对，否则执行会报语法错误。
 const exporting = ref(false)
-async function handleExportConfig() {
+async function handleExportConfig(dialect) {
   exporting.value = true
   try {
-    await exportUserConfigSql()
+    await exportUserConfigSql(dialect)
     ElMessage.success('配置已导出')
   } catch {
     ElMessage.error('导出失败')

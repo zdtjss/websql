@@ -96,7 +96,7 @@ func ListUserConnSchemasStream(c *gin.Context) {
 	sql := bytes.Buffer{}
 	sql.WriteString("select c.id, c.name, c.db_schema, c.db_type, t.label as dir_name from t_conn c left join t_tree t on c.parent_id = t.id where 1 = 1 ")
 	admin.AppendPmsn(&sql, "c.id", &param, userPower)
-	sql.WriteString(" order by t.label, c.name ")
+	sql.WriteString(" order by t.sort_no, t.label, c.sort_no, c.name ")
 
 	type rawRow struct {
 		ConnId   string  `db:"id"`

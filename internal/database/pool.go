@@ -71,7 +71,7 @@ func OpenMngtDB(cfg *config.Config) (*sqlx.DB, error) {
 		// 桌面入口已预加载配置时不会进入此分支，不会覆盖 IsRemote/IsDesktop 标志
 		config.SetActive(cfg)
 	}
-	dsn := config.ResolveDSN(cfg.DB.DataSourceName)
+	dsn := config.ResolveDSN(cfg.DB.DriverName, cfg.DB.DataSourceName)
 	if cfg.DB.DriverName == "sqlite" {
 		dsn = WithSQLitePragmas(dsn, true)
 	}

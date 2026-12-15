@@ -1,9 +1,9 @@
 // Package configexport 提供「用户配置导出」能力：把管理库中的系统设置、提示词、
-// 连接、审计配置与收藏导出为可直接回灌管理库的 SQL 文件。
+// 目录、连接、审计配置与收藏导出为可直接回灌管理库的 SQL 文件。
 //
 // 导出内容为全量配置（管理员操作），连接密码（pwd）与 AI apiKey 按原值（密文/原样）导出，
-// 因此更换 AES 密钥后连接密码需要重新配置。生成的文件同时兼容 SQLite 与 MySQL/MariaDB：
-// 建表语句使用两者均可接受的类型，INSERT 的冲突忽略语义按当前管理库方言选择。
+// 因此更换 AES 密钥后连接密码需要重新配置。生成的文件按当前管理库方言（SQLite / MySQL/MariaDB）
+// 生成对应的建表语句与 INSERT 冲突忽略语义，不保证跨方言回灌。
 package configexport
 
 import (
@@ -28,7 +28,16 @@ const (
 	dialectMySQL
 )
 
-func (d dialect) name() string {
+// label 用于导出文件头与执行说明，明确脚本适用的数据库。
+func (d dialect) label() string {
+	if d == dialectMySQL {
+		return "MySQL/MariaDB"
+	}
+	return "SQLite"
+}
+
+// token 用于导出文件名，区分方言，避免同一次导出混淆。
+func (d dialect) token() string {
 	if d == dialectMySQL {
 		return "mysql"
 	}
@@ -83,10 +92,17 @@ var exportBlocks = []exportBlock{
 		emitDDL: true,
 	},
 	{
+		section: "目录",
+		table:   "t_tree",
+		columns: []string{"id", "label", "parent", "sort_no"},
+		query:   "select `id`,`label`,`parent`,`sort_no` from t_tree order by parent, sort_no, label",
+		emitDDL: true,
+	},
+	{
 		section: "连接",
 		table:   "t_conn",
-		columns: []string{"id", "db_type", "parent_id", "name", "user", "pwd", "url", "db_schema", "db_version"},
-		query:   "select `id`,`db_type`,`parent_id`,`name`,`user`,`pwd`,`url`,`db_schema`,`db_version` from t_conn order by id",
+		columns: []string{"id", "db_type", "parent_id", "name", "user", "pwd", "url", "db_schema", "db_version", "sort_no"},
+		query:   "select `id`,`db_type`,`parent_id`,`name`,`user`,`pwd`,`url`,`db_schema`,`db_version`,`sort_no` from t_conn order by parent_id, sort_no, id",
 		emitDDL: true,
 	},
 	{
@@ -98,10 +114,9 @@ var exportBlocks = []exportBlock{
 	},
 }
 
-// ddlByTable 为可直接在 SQLite 与 MySQL 上执行的建表语句（类型均为两者兼容）。
-// 说明：主键列必须使用带长度的 VARCHAR（MySQL 不允许 TEXT 作为主键）；不使用方言特有的
-// AUTO_INCREMENT/AUTOINCREMENT 与内联 INDEX，二级索引由目标库既有 schema 提供。
-var ddlByTable = map[string]string{
+// ddlSQLiteByTable 为 SQLite 管理库对应的建表语句。
+// SQLite 采用动态类型，VARCHAR/DATETIME 等类型声明均可接受。
+var ddlSQLiteByTable = map[string]string{
 	"t_system_config": "CREATE TABLE IF NOT EXISTS `t_system_config` (\n" +
 		"  `id` VARCHAR(64) PRIMARY KEY,\n" +
 		"  `config_key` VARCHAR(64) NOT NULL,\n" +
@@ -129,6 +144,12 @@ var ddlByTable = map[string]string{
 		"  `shared_by` VARCHAR(64) NOT NULL,\n" +
 		"  `shared_to` VARCHAR(64) NOT NULL\n" +
 		");",
+	"t_tree": "CREATE TABLE IF NOT EXISTS `t_tree` (\n" +
+		"  `id` VARCHAR(64) PRIMARY KEY,\n" +
+		"  `label` VARCHAR(256),\n" +
+		"  `parent` VARCHAR(64),\n" +
+		"  `sort_no` INTEGER NOT NULL DEFAULT 0\n" +
+		");",
 	"t_conn": "CREATE TABLE IF NOT EXISTS `t_conn` (\n" +
 		"  `id` VARCHAR(64) PRIMARY KEY,\n" +
 		"  `db_type` VARCHAR(64),\n" +
@@ -138,7 +159,8 @@ var ddlByTable = map[string]string{
 		"  `pwd` VARCHAR(512),\n" +
 		"  `url` VARCHAR(1024),\n" +
 		"  `db_schema` VARCHAR(256),\n" +
-		"  `db_version` VARCHAR(64)\n" +
+		"  `db_version` VARCHAR(64),\n" +
+		"  `sort_no` INTEGER NOT NULL DEFAULT 0\n" +
 		");",
 	"t_sql_snippet": "CREATE TABLE IF NOT EXISTS `t_sql_snippet` (\n" +
 		"  `id` VARCHAR(64) PRIMARY KEY,\n" +
@@ -156,33 +178,135 @@ var ddlByTable = map[string]string{
 		");",
 }
 
-// ExportUserConfig GET /api/system/config/export
+// ddlMySQLByTable 为 MySQL/MariaDB 管理库对应的建表语句。
+// 列类型、字符集与 migrations/full/mysql_full.sql 保持一致：提示词正文用 MEDIUMTEXT
+// （TEXT 仅 64KB，长提示词会导入失败），时间列使用 TIMESTAMP 默认值，并声明 ENGINE/CHARSET。
+var ddlMySQLByTable = map[string]string{
+	"t_system_config": "CREATE TABLE IF NOT EXISTS `t_system_config` (\n" +
+		"  `id` VARCHAR(36) PRIMARY KEY,\n" +
+		"  `config_key` VARCHAR(64) NOT NULL,\n" +
+		"  `config_value` TEXT,\n" +
+		"  `config_type` VARCHAR(32),\n" +
+		"  `remark` TEXT,\n" +
+		"  `create_time` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,\n" +
+		"  `update_time` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,\n" +
+		"  UNIQUE KEY `uk_t_system_config_key` (`config_key`)\n" +
+		") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+	"t_prompt": "CREATE TABLE IF NOT EXISTS `t_prompt` (\n" +
+		"  `id` VARCHAR(36) PRIMARY KEY,\n" +
+		"  `title` VARCHAR(256) NOT NULL,\n" +
+		"  `content` MEDIUMTEXT NOT NULL,\n" +
+		"  `created_by` VARCHAR(36),\n" +
+		"  `role_id` VARCHAR(36),\n" +
+		"  `schemas` TEXT,\n" +
+		"  `tables` TEXT,\n" +
+		"  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,\n" +
+		"  `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP\n" +
+		") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+	"t_prompt_share": "CREATE TABLE IF NOT EXISTS `t_prompt_share` (\n" +
+		"  `id` VARCHAR(36) PRIMARY KEY,\n" +
+		"  `prompt_id` VARCHAR(36) NOT NULL,\n" +
+		"  `shared_by` VARCHAR(36) NOT NULL,\n" +
+		"  `shared_to` VARCHAR(36) NOT NULL,\n" +
+		"  KEY `idx_t_prompt_share_prompt_id` (`prompt_id`),\n" +
+		"  KEY `idx_t_prompt_share_shared_to` (`shared_to`)\n" +
+		") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+	"t_tree": "CREATE TABLE IF NOT EXISTS `t_tree` (\n" +
+		"  `id` VARCHAR(36) PRIMARY KEY,\n" +
+		"  `label` VARCHAR(64),\n" +
+		"  `parent` VARCHAR(36),\n" +
+		"  `sort_no` INT NOT NULL DEFAULT 0\n" +
+		") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+	"t_conn": "CREATE TABLE IF NOT EXISTS `t_conn` (\n" +
+		"  `id` VARCHAR(36) PRIMARY KEY,\n" +
+		"  `db_type` VARCHAR(64),\n" +
+		"  `parent_id` VARCHAR(36),\n" +
+		"  `name` VARCHAR(64),\n" +
+		"  `user` VARCHAR(64),\n" +
+		"  `pwd` VARCHAR(256),\n" +
+		"  `url` VARCHAR(512),\n" +
+		"  `db_schema` VARCHAR(128),\n" +
+		"  `db_version` VARCHAR(64),\n" +
+		"  `sort_no` INT NOT NULL DEFAULT 0,\n" +
+		"  KEY `idx_t_conn_parent_id` (`parent_id`)\n" +
+		") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+	"t_sql_snippet": "CREATE TABLE IF NOT EXISTS `t_sql_snippet` (\n" +
+		"  `id` VARCHAR(64) PRIMARY KEY,\n" +
+		"  `user_id` VARCHAR(64),\n" +
+		"  `title` VARCHAR(255) NOT NULL,\n" +
+		"  `description` TEXT,\n" +
+		"  `sql_content` TEXT NOT NULL,\n" +
+		"  `category` VARCHAR(100),\n" +
+		"  `tags` VARCHAR(500),\n" +
+		"  `db_type` VARCHAR(50),\n" +
+		"  `conn_id` VARCHAR(64),\n" +
+		"  `schema_name` VARCHAR(100),\n" +
+		"  `created_at` DATETIME,\n" +
+		"  `updated_at` DATETIME,\n" +
+		"  KEY `idx_snippet_user_id` (`user_id`),\n" +
+		"  KEY `idx_snippet_category` (`category`)\n" +
+		") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+}
+
+// ddlFor 按目标方言返回建表语句。
+func ddlFor(table string, d dialect) string {
+	if d == dialectMySQL {
+		return ddlMySQLByTable[table]
+	}
+	return ddlSQLiteByTable[table]
+}
+
+// ExportUserConfig GET /api/system/config/export?dialect=sqlite|mysql
 // 管理员导出全量用户配置为 SQL 文本，前端取 content 后触发浏览器下载。
+// dialect 省略时按当前管理库方言生成；显式指定用于跨方言迁移（如 SQLite 管理库导出给 MySQL/MariaDB 回灌）。
 func ExportUserConfig(c *gin.Context) {
 	if !admin.CheckAdminPower(c) {
 		return
 	}
-	sqlText, err := buildExportSQL(getDB())
+	db := getDB()
+	d, ok := resolveDialect(c.Query("dialect"), detectDialect(db))
+	if !ok {
+		response.WriteErr(c, 200, 400, "不支持的目标方言，仅支持 sqlite / mysql（mariadb）")
+		return
+	}
+	sqlText, err := buildExportSQL(db, d)
 	if err != nil {
 		log.Printf("[ConfigExport] 生成导出 SQL 失败: %v", err)
 		response.WriteErr(c, 200, 500, "导出失败")
 		return
 	}
-	filename := "websql-user-config-" + time.Now().Format("20060102-150405") + ".sql"
+	filename := "websql-user-config-" + d.token() + "-" + time.Now().Format("20060102-150405") + ".sql"
 	response.WriteOK(c, gin.H{"filename": filename, "content": sqlText})
 }
 
+// resolveDialect 解析前端指定的目标方言，空值回退到管理库方言。
+func resolveDialect(requested string, fallback dialect) (dialect, bool) {
+	switch strings.ToLower(strings.TrimSpace(requested)) {
+	case "":
+		return fallback, true
+	case "sqlite", "sqlite3":
+		return dialectSQLite, true
+	case "mysql", "mariadb":
+		return dialectMySQL, true
+	default:
+		return 0, false
+	}
+}
+
 // buildExportSQL 组装完整的导出 SQL 文本。
-func buildExportSQL(db *sqlx.DB) (string, error) {
-	d := detectDialect(db)
+func buildExportSQL(db *sqlx.DB, d dialect) (string, error) {
+	source := detectDialect(db)
 
 	var b strings.Builder
 	b.WriteString("-- WebSQL 用户配置导出\n")
 	b.WriteString("-- 导出时间: " + time.Now().Format("2006-01-02 15:04:05") + "\n")
-	b.WriteString("-- 目标方言: " + d.name() + "\n")
-	b.WriteString("-- 包含内容: 系统设置、提示词、连接、审计配置、收藏\n")
+	b.WriteString("-- 目标方言: " + d.label() + "\n")
+	if d != source {
+		b.WriteString("-- 源管理库方言: " + source.label() + "（跨方言导出，仅建议用于迁移，导入后请核对数据）\n")
+	}
+	b.WriteString("-- 包含内容: 系统设置、提示词、目录、连接、审计配置、收藏\n")
 	b.WriteString("-- 安全说明: 连接密码(pwd)与 AI apiKey 按原值导出；更换 AES 密钥后连接密码需重新配置。\n")
-	b.WriteString("-- 执行说明: 采用 IGNORE 语义保证幂等，重复执行不会覆盖既有配置。\n")
+	b.WriteString("-- 执行说明: 脚本按目标方言 " + d.label() + " 生成，仅适用于该方言；采用 IGNORE 语义保证幂等，重复执行不会覆盖既有配置。\n")
 
 	emittedDDL := map[string]bool{}
 	lastSection := ""
@@ -194,7 +318,7 @@ func buildExportSQL(db *sqlx.DB) (string, error) {
 			lastSection = blk.section
 		}
 		if blk.emitDDL && !emittedDDL[blk.table] {
-			b.WriteString(ddlByTable[blk.table] + "\n")
+			b.WriteString(ddlFor(blk.table, d) + "\n")
 			emittedDDL[blk.table] = true
 		}
 

@@ -110,6 +110,12 @@ export function saveTree(treeData: DirTreeNode[]): Promise<AxiosResponse<ApiResp
   return http.post('/saveTree', treeData)
 }
 
+/** 拖动调整连接所属目录与同目录顺序，对应 POST /saveConnParent
+ *  只改 t_conn.parent_id / sort_no，不校验/重建连接，离线库也能调整。 */
+export function saveConnParent(items: { id: string; parentId: string; sortNo?: number }[]): Promise<AxiosResponse<ApiResponse>> {
+  return http.post('/saveConnParent', items)
+}
+
 /** 浏览数据库对象树，对应 GET /showTree */
 export function showTree(params: ShowTreeParams): Promise<AxiosResponse<ApiResponse<TreeNode[]>>> {
   return http.get('/showTree', { params })

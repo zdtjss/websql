@@ -2,6 +2,7 @@ package admin
 
 import (
 	"crypto/md5"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ type UserService interface {
 	Save(user *User, currentUserId, currentUserName string) error
 	SaveUserBio(userId, bioKey string) error
 	ChangePassword(userId, oldPwd, newPwd string) error
+	ResetPassword(userId, newPwd, currentUserId, currentUserName string) error
 	InitUser() error
 	Delete(id, currentUserId, currentUserName string) error
 }
@@ -258,6 +260,32 @@ func (s *userService) ChangePassword(userId, oldPwd, newPwd string) error {
 		return err
 	}
 	return s.repo.ChangePassword(userId, hashedPwd)
+}
+
+// ResetPassword 管理员重置指定用户密码：无需旧密码，密码策略与新建用户一致。
+func (s *userService) ResetPassword(userId, newPwd, currentUserId, currentUserName string) error {
+	userId = strings.TrimSpace(userId)
+	if userId == "" {
+		return errors.New("缺少用户 ID")
+	}
+	if err := ValidatePassword(newPwd); err != nil {
+		return err
+	}
+	if _, err := s.repo.GetPassword(userId); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		return err
+	}
+	hashedPwd, err := HashPassword(newPwd)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.ChangePassword(userId, hashedPwd); err != nil {
+		return err
+	}
+	recordPermissionAudit("reset_password", fmt.Sprintf("重置用户密码 id=%s", userId), currentUserId, currentUserName)
+	return nil
 }
 
 // InitUser 初始化默认管理员账户

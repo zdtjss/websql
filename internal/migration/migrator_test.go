@@ -2,6 +2,7 @@ package migration
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jmoiron/sqlx"
@@ -122,9 +123,19 @@ func TestRunMigrations_PackagedFreshDB(t *testing.T) {
 	if err := db.Get(&applied, "select count(1) from t_schema_migration"); err != nil {
 		t.Fatalf("读取迁移记录失败：%v", err)
 	}
-	// 0001..0009：baseline + 8 个增量脚本
-	if applied != 9 {
-		t.Fatalf("应登记 9 个迁移版本，实际 %d", applied)
+	// 版本数按脚本目录实际文件数比对，新增增量脚本时无需再改断言
+	entries, err := os.ReadDir("../../migrations/sqlite")
+	if err != nil {
+		t.Fatalf("读取迁移脚本目录失败：%v", err)
+	}
+	wantApplied := 0
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+			wantApplied++
+		}
+	}
+	if applied != wantApplied {
+		t.Fatalf("应登记 %d 个迁移版本，实际 %d", wantApplied, applied)
 	}
 
 	var row struct {

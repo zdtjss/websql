@@ -18,6 +18,13 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
+// schemas、tables 是 MySQL/MariaDB 的保留字，SQL 中必须用反引号包裹列名；
+// 这两个常量用于在反引号原始字符串里拼接，避免直接在模板里写反引号。
+const (
+	promptColumns      = "`schemas`, `tables`"
+	promptColumnsAlias = "p.`schemas`, p.`tables`"
+)
+
 type Prompt struct {
 	Id            string             `json:"id" db:"id"`
 	Title         string             `json:"title" db:"title"`
@@ -192,16 +199,16 @@ func PromptList(c *gin.Context) {
 		rolePlaceholders := strings.Repeat("?,", len(userRoleIds))
 		rolePlaceholders = rolePlaceholders[:len(rolePlaceholders)-1]
 		innerSql = `
-			select p.id, p.title, p.content, p.created_by, p.role_id, p.schemas, p.tables, p.created_at, p.updated_at
+			select p.id, p.title, p.content, p.created_by, p.role_id, ` + promptColumnsAlias + `, p.created_at, p.updated_at
 			from t_prompt p
 			where p.created_by = ?` + keywordCond + `
 			union
-			select p.id, p.title, p.content, p.created_by, p.role_id, p.schemas, p.tables, p.created_at, p.updated_at
+			select p.id, p.title, p.content, p.created_by, p.role_id, ` + promptColumnsAlias + `, p.created_at, p.updated_at
 			from t_prompt p
 			inner join t_prompt_share ps on p.id = ps.prompt_id
 			where ps.shared_to = ?` + keywordCond + `
 			union
-			select p.id, p.title, p.content, p.created_by, p.role_id, p.schemas, p.tables, p.created_at, p.updated_at
+			select p.id, p.title, p.content, p.created_by, p.role_id, ` + promptColumnsAlias + `, p.created_at, p.updated_at
 			from t_prompt p
 			where p.role_id in (` + rolePlaceholders + `)` + keywordCond
 		args = []any{userId}
@@ -226,11 +233,11 @@ func PromptList(c *gin.Context) {
 		}
 	} else {
 		innerSql = `
-			select p.id, p.title, p.content, p.created_by, p.role_id, p.schemas, p.tables, p.created_at, p.updated_at
+			select p.id, p.title, p.content, p.created_by, p.role_id, ` + promptColumnsAlias + `, p.created_at, p.updated_at
 			from t_prompt p
 			where p.created_by = ?` + keywordCond + `
 			union
-			select p.id, p.title, p.content, p.created_by, p.role_id, p.schemas, p.tables, p.created_at, p.updated_at
+			select p.id, p.title, p.content, p.created_by, p.role_id, ` + promptColumnsAlias + `, p.created_at, p.updated_at
 			from t_prompt p
 			inner join t_prompt_share ps on p.id = ps.prompt_id
 			where ps.shared_to = ?` + keywordCond
@@ -315,7 +322,7 @@ func PromptListByRole(c *gin.Context) {
 
 	prompts := []*Prompt{}
 	err := getDB().Select(&prompts,
-		`select id, title, content, created_by, role_id, schemas, tables, created_at, updated_at
+		`select id, title, content, created_by, role_id, `+promptColumns+`, created_at, updated_at
 		from t_prompt
 		where role_id = ?
 		order by updated_at desc`, roleId)
@@ -352,7 +359,7 @@ func PromptDetail(c *gin.Context) {
 	userId := getCurrentUserId(c)
 
 	prompt := &Prompt{}
-	err := getDB().Get(prompt, "select id, title, content, created_by, role_id, schemas, tables, created_at, updated_at from t_prompt where id = ?", id)
+	err := getDB().Get(prompt, "select id, title, content, created_by, role_id, `schemas`, `tables`, created_at, updated_at from t_prompt where id = ?", id)
 	if err != nil {
 		response.WriteErr(c, http.StatusBadRequest, 400, "提示词不存在")
 		return
@@ -549,7 +556,7 @@ func SavePrompt(c *gin.Context) {
 
 	if req.Id == "" {
 		req.Id = idgen.RandomStr()
-		_, err := tx.Exec("insert into t_prompt (id, title, content, created_by, role_id, schemas, tables, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		_, err := tx.Exec("insert into t_prompt (id, title, content, created_by, role_id, `schemas`, `tables`, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			req.Id, title, content, userId, roleId, schemasVal, tablesVal, now, now)
 		if err != nil {
 			log.Printf("保存提示词失败: %v", err)
@@ -557,7 +564,7 @@ func SavePrompt(c *gin.Context) {
 			return
 		}
 	} else {
-		_, err := tx.Exec("update t_prompt set title = ?, content = ?, role_id = ?, schemas = ?, tables = ?, updated_at = ? where id = ?",
+		_, err := tx.Exec("update t_prompt set title = ?, content = ?, role_id = ?, `schemas` = ?, `tables` = ?, updated_at = ? where id = ?",
 			title, content, roleId, schemasVal, tablesVal, now, req.Id)
 		if err != nil {
 			log.Printf("更新提示词失败: %v", err)

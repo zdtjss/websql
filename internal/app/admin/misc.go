@@ -2,6 +2,7 @@ package admin
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -33,6 +34,8 @@ type connCfgLocal struct {
 	DbSchema   *string `json:"dbSchema" db:"db_schema"`
 	DbVersion  *string `json:"dbVersion" db:"db_version"`
 	Charset    *string `json:"charset" db:"charset"`
+	// SortNo 同目录显示顺序：select c.* 会带出 sort_no，缺字段会导致整表扫描失败
+	SortNo int `json:"sortNo" db:"sort_no"`
 }
 
 type PermissionNode struct {
@@ -46,30 +49,76 @@ type PermissionNode struct {
 	Children []*PermissionNode `json:"children"`
 }
 
+// ShowBackupData 查看某条执行历史的备份数据。
+//
+// 不再要求管理员：管理员可看任意记录，普通用户仅能看自己产生的记录；
+// 两种身份都还要保留该记录所属连接的数据权限（授权被收回后不可再回看旧快照）。
 func ShowBackupData(c *gin.Context) {
-	if !CheckAdminPower(c) {
+	user := GetUser(appctx.Ctx.GetAuthorization(c))
+	if user == nil || user.Id == "" {
+		response.WriteAuthErr(c, "登录已过期，请重新登录")
 		return
 	}
+
 	backupId := c.Query("backupId")
-	stmt, err := getDB().Preparex("select data from t_history where id = ?")
-	logger.PrintErr(err)
-	rowsx, err2 := stmt.Query(backupId)
-	logger.PrintErr(err2)
+	if backupId == "" {
+		response.WriteErr(c, 200, 400, "缺少 backupId")
+		return
+	}
+
+	query := "select conn_id, data from t_history where id = ?"
+	args := []any{backupId}
+	if !isUserAdmin(user.Id) {
+		query += " and user = ?"
+		args = append(args, user.LoginName)
+	}
+
+	var connId string
+	var raw []byte
+	err := getDB().QueryRowx(query, args...).Scan(&connId, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		// 统一的 403 提示：不区分“记录不存在”和“属他人记录”，避免探测他人历史。
+		response.WriteErr(c, 200, 403, "备份记录不存在或无权查看")
+		return
+	}
+	if err != nil {
+		logger.PrintErr(err)
+		response.WriteErr(c, 200, 500, "查询失败")
+		return
+	}
+	if !CheckConnAccessByUserId(user.Id, connId) {
+		response.WriteErr(c, 200, 403, "无权访问该连接")
+		return
+	}
+
+	// 驱动返回的是字节，直接以 any 返回会被编码成 base64；这里原样透出 JSON。
 	var backupData any
-	if rowsx.Next() {
-		if err := rowsx.Scan(&backupData); err != nil {
-			log.Printf("扫描行失败: %v", err)
-		}
+	if len(raw) > 0 && json.Valid(raw) {
+		backupData = json.RawMessage(raw)
 	}
 	response.WriteOK(c, backupData)
 }
 
+// ListBackupData 分页查询所选连接下的 SQL 执行历史。
+//
+// 管理员可看该连接下全部用户的记录；普通用户只看自己的记录，
+// 且必须仍拥有该连接的数据权限，避免授权被收回后仍能通过历史读取语句。
 func ListBackupData(c *gin.Context) {
-	if !CheckAdminPower(c) {
+	user := GetUser(appctx.Ctx.GetAuthorization(c))
+	if user == nil || user.Id == "" {
+		response.WriteAuthErr(c, "登录已过期，请重新登录")
 		return
 	}
-	user := GetUser(appctx.Ctx.GetAuthorization(c))
 	connId := appctx.Ctx.GetConnID(c)
+	if connId == "" {
+		response.WriteOK(c, map[string]any{"data": []map[string]any{}, "total": 0})
+		return
+	}
+	if !CheckConnAccessByUserId(user.Id, connId) {
+		response.WriteErr(c, 200, 403, "无权访问该连接")
+		return
+	}
+	admin := isUserAdmin(user.Id)
 
 	var (
 		countSQL  string
@@ -83,7 +132,7 @@ func ListBackupData(c *gin.Context) {
 	baseQuerySQL := "SELECT a.id, a.exec_sql, a.exec_time, a.operation_type FROM t_history a " + baseWhere +
 		" ORDER BY a.exec_time DESC LIMIT ?, ?"
 
-	if !isUserAdmin(user.Id) {
+	if !admin {
 		countSQL = "SELECT COUNT(*) FROM t_history a WHERE a.user = ? AND conn_id = ?"
 		querySQL = "SELECT a.id, a.exec_sql, a.exec_time, a.operation_type FROM t_history a WHERE a.user = ? AND conn_id = ? ORDER BY exec_time DESC LIMIT ?,?"
 		countArgs = []any{user.LoginName, connId}
@@ -116,7 +165,7 @@ func ListBackupData(c *gin.Context) {
 	}
 	offset := (current - 1) * pageSize
 
-	if !isUserAdmin(user.Id) {
+	if !admin {
 		queryArgs = []any{user.LoginName, connId, offset, pageSize}
 	} else {
 		queryArgs = []any{connId, offset, pageSize}
@@ -200,7 +249,7 @@ func getConnTree(roleId string) []*PermissionNode {
 	}
 
 	connList := []*ConnWithDir{}
-	err := getDB().Select(&connList, "select c.*, t.label as parent_name from t_conn c left join t_tree t on c.parent_id = t.id order by t.label, c.name")
+	err := getDB().Select(&connList, "select c.*, t.label as parent_name from t_conn c left join t_tree t on c.parent_id = t.id order by t.label, c.sort_no, c.name")
 	logger.PrintErr(err)
 
 	var roleConnIds map[string]bool

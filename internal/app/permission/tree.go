@@ -10,7 +10,6 @@ import (
 	"websql/internal/app/conn"
 	"websql/internal/config"
 	"websql/internal/dialect"
-	"websql/internal/logger"
 )
 
 // isLocalMode 本地/桌面模式判定，与 middleware 保持一致：
@@ -18,6 +17,11 @@ import (
 func isLocalMode() bool {
 	return config.IsLocalMode()
 }
+
+// noneParentCond 顶级连接判定：无父级，或父级目录已不存在（目录未落库/被删除后的历史脏数据）。
+// 只按 parent_id 为空判定会让这些连接永久从经典视图消失，
+// 而连接管理页与角色权限树（left join t_tree）仍把它们展示在「未指定」下。
+const noneParentCond = " where (parent_id = '' or parent_id is null or parent_id not in (select id from t_tree))"
 
 func FilterConnsWithPermission(parentId string, userPower *admin.UserPower) []*conn.Tree {
 	// 本地/桌面模式：跳过权限过滤，返回所有连接
@@ -33,12 +37,14 @@ func FilterConnsWithPermission(parentId string, userPower *admin.UserPower) []*c
 	sql := bytes.Buffer{}
 	sql.WriteString("select * from t_conn")
 	if strings.EqualFold(parentId, "noneParent") {
-		sql.WriteString(" where (parent_id = '' or parent_id is null)")
+		sql.WriteString(noneParentCond)
 	} else if parentId != "" {
 		param = append(param, parentId)
 		sql.WriteString(" where parent_id = ?")
 	}
 	appendPmsnStrict(&sql, "id", &param, userPower)
+	// 与连接管理页一致的拖动排序结果
+	sql.WriteString(" order by sort_no, id")
 	cfgList := []conn.ConnCfg{}
 	err := getDB().Select(&cfgList, sql.String(), param...)
 	if err != nil {
@@ -63,11 +69,12 @@ func filterConnsAll(parentId string) []*conn.Tree {
 	sql := bytes.Buffer{}
 	sql.WriteString("select * from t_conn")
 	if strings.EqualFold(parentId, "noneParent") {
-		sql.WriteString(" where (parent_id = '' or parent_id is null)")
+		sql.WriteString(noneParentCond)
 	} else if parentId != "" {
 		param = append(param, parentId)
 		sql.WriteString(" where parent_id = ?")
 	}
+	sql.WriteString(" order by sort_no, id")
 	cfgList := []conn.ConnCfg{}
 	err := getDB().Select(&cfgList, sql.String(), param...)
 	if err != nil {
@@ -171,17 +178,26 @@ func FilterSchemasWithPermission(connId, authorization string) []*conn.Tree {
 	return filtered
 }
 
-func FilterTablesWithPermission(key string, schema, authorization string) []*conn.Tree {
+func FilterTablesWithPermission(connId, schema, authorization string) []*conn.Tree {
+	dc := conn.GetConn(connId, authorization)
+	if dc == nil {
+		// 连接不可用（无权限/配置不存在/库连不上）时返回空列表。
+		// 以前直接解引用 nil 会 panic，被恢复中间件转成 500，
+		// 前端刷新表结构只能看到 “runtime error: invalid memory address or nil pointer dereference”。
+		log.Printf("[FilterTablesWithPermission] 连接不可用，跳过表列举 - connId=%s, schema=%s\n", connId, schema)
+		return []*conn.Tree{}
+	}
+	tmpl := dialect.SQL_DIALECT[dc.DriverName()]
+
 	tableName, tableType := "", ""
 	var tableComment sql.NullString
-	dc := conn.GetConn(key, authorization)
 
 	tableName2, columnName := "", ""
 	var columnComment sql.NullString
-	row, err := dc.Query(dialect.SQL_DIALECT[dc.DriverName()]["listAllColumns"], schema)
+	row, err := dc.Query(tmpl["listAllColumns"], schema)
 	if err != nil {
-		log.Printf("[FilterTablesWithPermission] 查询列信息失败: %v", err)
-		return nil
+		log.Printf("[FilterTablesWithPermission] 查询列信息失败: %v\n", err)
+		return []*conn.Tree{}
 	}
 	tableColumns := make([]map[string]string, 0)
 	for row.Next() {
@@ -195,6 +211,7 @@ func FilterTablesWithPermission(key string, schema, authorization string) []*con
 		}
 		tableColumns = append(tableColumns, map[string]string{"tableName": tableName2, "columnName": columnName, "columnComment": cc})
 	}
+	_ = row.Close()
 
 	grouped := make(map[string][]conn.Column)
 
@@ -210,8 +227,13 @@ func FilterTablesWithPermission(key string, schema, authorization string) []*con
 		grouped[tn] = append(grouped[tn], fieldInfo)
 	}
 
-	row, err = dc.Query(dialect.SQL_DIALECT[dc.DriverName()]["listTable"], schema)
-	logger.PrintErr(err)
+	row, err = dc.Query(tmpl["listTable"], schema)
+	if err != nil {
+		// 查询失败时 row 为 nil，继续调用 row.Next() 会触发空指针 panic
+		log.Printf("[FilterTablesWithPermission] 查询表信息失败: %v\n", err)
+		return []*conn.Tree{}
+	}
+	defer row.Close()
 	allTables := make([]*conn.Tree, 0)
 	for row.Next() {
 		if err := row.Scan(&tableName, &tableType, &tableComment); err != nil {
@@ -252,7 +274,7 @@ func FilterTablesWithPermission(key string, schema, authorization string) []*con
 		return []*conn.Tree{}
 	}
 
-	byRole := admin.GroupPowerDetailsByRole(powerDetails, key)
+	byRole := admin.GroupPowerDetailsByRole(powerDetails, connId)
 
 	allowedTables := make(map[string]bool)
 	for _, roleDetails := range byRole {
@@ -352,6 +374,8 @@ type DirTree struct {
 	Label    string     `json:"label" db:"label"`
 	Parent   string     `json:"parent" db:"parent"`
 	Children []*DirTree `json:"children"`
+	// SortNo 同级显示顺序，由保存时的数组下标决定，不接受前端直接赋值
+	SortNo int `json:"-" db:"sort_no"`
 }
 
 func findByParent(parentId string, userPower *admin.UserPower) []*conn.Tree {
@@ -364,6 +388,8 @@ func findByParent(parentId string, userPower *admin.UserPower) []*conn.Tree {
 		param = append(param, parentId)
 		sql.WriteString(" parent = ?")
 	}
+	// 拖动排序结果落 sort_no；未保存过顺序时按 id 保证稳定输出
+	sql.WriteString(" order by sort_no, id")
 	treeList := []*DirTree{}
 	err := getDB().Select(&treeList, sql.String(), param...)
 	if err != nil {

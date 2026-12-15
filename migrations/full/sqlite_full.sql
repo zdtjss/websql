@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS t_conn (
 	pwd TEXT,
 	url TEXT,
 	db_schema TEXT,
-	db_version TEXT
+	db_version TEXT,
+	sort_no INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS t_power (
@@ -46,7 +47,8 @@ insert or ignore into t_role (id, name, view_classic, allow_modify, ai_allow_mod
 CREATE TABLE IF NOT EXISTS t_tree (
 	id TEXT PRIMARY KEY,
 	label TEXT,
-	parent TEXT
+	parent TEXT,
+	sort_no INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS t_user (

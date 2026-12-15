@@ -99,9 +99,11 @@ func (w *asyncHistoryWriter) flushBatch(batch []*historyRecord) {
 		defer stmt.Close()
 
 		for _, r := range batch {
-			dataVal := r.Data
-			if dataVal == "" {
-				dataVal = "NULL"
+			// 空快照写 SQL NULL：MySQL 的 json 列不接受字符串 "NULL"，
+			// 旧写法会让整批插入失败（MySQL/MariaDB 下执行历史恒为空）。
+			var dataVal any
+			if r.Data != "" {
+				dataVal = r.Data
 			}
 			_, err := stmt.Exec(r.Id, r.User, r.ConnId, r.OperationType, r.ExecTime, r.ExecSql, dataVal)
 			if err != nil {

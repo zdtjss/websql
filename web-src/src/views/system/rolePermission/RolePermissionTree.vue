@@ -90,7 +90,7 @@ defineExpose({ setCheckedKeys })
 
 <style scoped>
 .permission-tree-container {
-  height: 100%;
+  height: calc(100% - 135px);
   overflow: auto;
 }
 .tree-node {

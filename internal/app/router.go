@@ -140,6 +140,8 @@ func MainRegister(router *gin.Engine) {
 	routerGroup.POST("/saveTree", permission.SaveTree)
 	routerGroup.GET("/listDirTree", permission.ListDirTree)
 	routerGroup.POST("/delTreeNode", permission.DelTreeNode)
+	// 拖动连接节点调整所属目录（只改 t_conn.parent_id，不建链校验）
+	routerGroup.POST("/saveConnParent", permission.SaveConnParent)
 
 	routerGroup.POST("/login", admin.Login)
 	routerGroup.POST("/logout", admin.Logout)
@@ -173,6 +175,7 @@ func MainRegister(router *gin.Engine) {
 
 	routerGroup.GET("/findUserBase", admin.FindUserBase)
 	routerGroup.POST("/saveUser", admin.SaveUser)
+	routerGroup.POST("/resetUserPassword", admin.ResetUserPassword)
 	routerGroup.POST("/delUser", admin.DelUser)
 
 	routerGroup.POST("/saveUserBio", admin.SaveUserBio)
@@ -199,7 +202,7 @@ func MainRegister(router *gin.Engine) {
 	routerGroup.POST("/system/config/ai/model/delete", system.DeleteAIModelHandler)
 	routerGroup.POST("/system/config/ai/model/select", system.SelectAIModelHandler)
 
-	// 用户配置导出：导出系统设置、提示词、连接、审计配置、收藏为 SQL 文件（管理员）
+	// 用户配置导出：导出系统设置、提示词、目录、连接、审计配置、收藏为 SQL 文件（管理员）
 	routerGroup.GET("/system/config/export", configexport.ExportUserConfig)
 
 	routerGroup.POST("/ai/config/save", ai.HandleSaveConfig)

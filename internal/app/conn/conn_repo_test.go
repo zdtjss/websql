@@ -24,7 +24,7 @@ func setupConnRepoDB(t *testing.T) *sqlx.DB {
 	t.Cleanup(func() { _ = db.Close() })
 	stmts := []string{
 		`create table t_conn (id text primary key, db_type text, parent_id text, name text,
-			user text, pwd text, url text, db_schema text, db_version text)`,
+			user text, pwd text, url text, db_schema text, db_version text, sort_no integer not null default 0)`,
 		`create table t_tree (id text primary key, label text)`,
 		`insert into t_tree (id, label) values ('d1', '目录一')`,
 		// 一行 parent_id 为 NULL，一行挂在 d1 下
@@ -134,6 +134,66 @@ func TestConnRepo_NullParentIdIsReadable(t *testing.T) {
 	}
 	if len(noneParent) != 1 || noneParent[0].Id != "c-null" {
 		t.Fatalf("NULL parent_id 应被归类为无父级连接，实际 %+v", idsOf(noneParent))
+	}
+}
+
+func TestConnRepo_OrphanParentCountsAsTopLevel(t *testing.T) {
+	db := setupConnRepoDB(t)
+	// parent_id 指向不存在的目录（前端未保存的 temp_node_*，或目录已被删除）
+	if _, err := db.Exec(`insert into t_conn (id, db_type, parent_id, name, user, pwd, url, db_schema, db_version)
+		values ('c-orphan', 'sqlite', 'temp_node_1_0', '悬空连接', NULL, NULL, './c.db', 'main', NULL)`); err != nil {
+		t.Fatalf("插入悬空连接失败：%v", err)
+	}
+	repo := NewConnRepo(db)
+
+	original := config.Get()
+	config.SetActive(&config.Config{IsRemote: true})
+	t.Cleanup(func() { config.SetActive(original) })
+
+	power := &admin.UserPower{Power: []string{"c-null", "c-dir", "c-orphan"}}
+	list, err := repo.FindConnList("noneParent", power)
+	if err != nil {
+		t.Fatalf("FindConnList(noneParent) 失败：%v", err)
+	}
+	ids := make(map[string]bool, len(list))
+	for _, cfg := range list {
+		ids[cfg.Id] = true
+	}
+	if !ids["c-null"] || !ids["c-orphan"] {
+		t.Fatalf("父目录缺失的连接应按「未指定」返回，实际 %v", idsOf(list))
+	}
+	if ids["c-dir"] {
+		t.Fatalf("挂在有效目录下的连接不应出现在一级列表，实际 %v", idsOf(list))
+	}
+}
+
+// TestConnRepo_ListOrderedBySortNo 冻结「拖动排序结果决定连接列表顺序」：
+// 同目录内按 sort_no 升序，序号相同时按 id 兜底，保证拖动前（全为 0）也有稳定顺序。
+func TestConnRepo_ListOrderedBySortNo(t *testing.T) {
+	db := setupConnRepoDB(t)
+	repo := NewConnRepo(db)
+	for _, stmt := range []string{
+		`insert into t_conn (id, db_type, parent_id, name, sort_no) values ('c-a', 'sqlite', 'd1', '连接A', 2)`,
+		`insert into t_conn (id, db_type, parent_id, name, sort_no) values ('c-z', 'sqlite', 'd1', '连接Z', 1)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("插入连接失败：%v", err)
+		}
+	}
+
+	list, _, err := repo.FindConnList2("", "d1", 10, 0)
+	if err != nil {
+		t.Fatalf("FindConnList2 失败：%v", err)
+	}
+	got := idsOf(list)
+	want := []string{"c-dir", "c-z", "c-a"} // sort_no: 0 / 1 / 2
+	if len(got) != len(want) {
+		t.Fatalf("应返回 %d 条，实际 %v", len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("第 %d 条应为 %s，实际 %v", i+1, want[i], got)
+		}
 	}
 }
 

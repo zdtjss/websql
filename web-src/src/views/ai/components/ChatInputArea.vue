@@ -101,7 +101,19 @@
 
     <!-- 输入框 + 待发送文件卡片（卡片位于输入框内部上方）+ 操作按钮 -->
     <div class="input-action-row">
-      <div class="textarea-wrapper">
+      <div
+        class="textarea-wrapper"
+        :class="{ 'drop-active': isDraggingFiles }"
+        @dragenter="handleDragEnter"
+        @dragover="handleDragOver"
+        @dragleave="handleDragLeave"
+        @drop="handleDrop"
+      >
+        <!-- 拖放提示遮罩：文件拖到输入框内即视为上传 -->
+        <div v-if="isDraggingFiles" class="drop-mask">
+          <el-icon><Upload /></el-icon>
+          <span>松开鼠标上传文件</span>
+        </div>
         <!-- 待发送文件卡片（上传进度/失败重试/移除；发送后进入聊天历史） -->
         <div v-if="attachments.length > 0" class="attachment-row">
           <ChatFileCard
@@ -152,8 +164,8 @@
  * 包含：工具栏插槽、Schema/表/模型选择器、输入框、发送/停止按钮。
  * 工具栏（文件上传、提示词、历史会话等）由父组件通过具名插槽 "toolbar" 提供。
  */
-import { computed } from 'vue'
-import { Promotion, VideoPause } from '@element-plus/icons-vue'
+import { computed, ref } from 'vue'
+import { Promotion, Upload, VideoPause } from '@element-plus/icons-vue'
 import ChatFileCard from './ChatFileCard.vue'
 import type { FileAttachmentItem } from '../utils/uploadState'
 
@@ -207,11 +219,52 @@ const emit = defineEmits<{
   (e: 'remove-attachment', file: FileAttachmentItem): void
   /** 重试上传失败的文件 */
   (e: 'retry-attachment', file: FileAttachmentItem): void
+  /** 拖放文件到输入框（与「上传文件」按钮同一上传链路） */
+  (e: 'files-dropped', files: File[]): void
 }>()
 
 /** 模型是否具备指定能力（vision/video） */
 function hasCapability(model: { capabilities?: string[] | null }, capability: string): boolean {
   return (model.capabilities || []).includes(capability)
+}
+
+// ── 拖放上传：文件拖到输入框内即视为上传 ──
+/** 是否为文件拖拽（拖选文本框内文字时不触发上传提示） */
+const isDraggingFiles = ref(false)
+/** 进入/离开计数：输入框内子元素会导致 dragenter/dragleave 频繁成对触发 */
+let dragDepth = 0
+
+function hasFilePayload(e: DragEvent): boolean {
+  return Array.from(e.dataTransfer?.types || []).includes('Files')
+}
+
+function handleDragEnter(e: DragEvent): void {
+  if (!hasFilePayload(e)) return
+  // 仅在拖入文件时接管默认行为，保留输入框内拖选文字的正常交互
+  e.preventDefault()
+  dragDepth++
+  isDraggingFiles.value = true
+}
+
+function handleDragOver(e: DragEvent): void {
+  if (!hasFilePayload(e)) return
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+}
+
+function handleDragLeave(): void {
+  if (!isDraggingFiles.value) return
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) isDraggingFiles.value = false
+}
+
+function handleDrop(e: DragEvent): void {
+  const files = Array.from(e.dataTransfer?.files || [])
+  if (files.length === 0) return
+  e.preventDefault()
+  dragDepth = 0
+  isDraggingFiles.value = false
+  emit('files-dropped', files)
 }
 
 const questionRef = computed({
@@ -438,6 +491,33 @@ const modelRef = computed({
   box-shadow: 0 0 0 3px rgba(0, 122, 204, 0.1);
 }
 
+/* 拖放上传：悬停态与提示遮罩 */
+.textarea-wrapper.drop-active {
+  border-style: dashed;
+  border-color: var(--accent-color);
+  background: rgba(0, 122, 204, 0.04);
+}
+
+.drop-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 11px;
+  background: rgba(0, 122, 204, 0.08);
+  color: var(--accent-color);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.drop-mask :deep(.el-icon) {
+  font-size: 16px;
+}
+
 .question-input :deep(.el-textarea__inner) {
   border: none;
   border-radius: 12px;
@@ -579,6 +659,14 @@ const modelRef = computed({
 [data-theme="dark"] .textarea-wrapper:focus-within {
   border-color: var(--accent-color);
   box-shadow: 0 0 0 3px rgba(137, 180, 250, 0.1);
+}
+
+[data-theme="dark"] .textarea-wrapper.drop-active {
+  background: rgba(137, 180, 250, 0.06);
+}
+
+[data-theme="dark"] .drop-mask {
+  background: rgba(137, 180, 250, 0.1);
 }
 
 [data-theme="dark"] .question-input :deep(.el-textarea__inner) {

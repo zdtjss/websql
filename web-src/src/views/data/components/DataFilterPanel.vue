@@ -128,7 +128,7 @@ const currentColumn = ref<DataColumn | null>(null)
 const columnFilterOperator = ref('=')
 const columnFilterValue = ref('')
 const columnFilterPopoverRef = useTemplateRef('columnFilterPopoverRef')
-const filterTriggerRef = ref<HTMLElement | null>(null)
+const filterTriggerRef = ref<HTMLElement>()
 const filterValueInputRef = ref<any>(null)
 
 // Per-column filter conditions: { [colName]: { operator, value } }

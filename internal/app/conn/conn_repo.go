@@ -2,6 +2,7 @@ package conn
 
 import (
 	"bytes"
+	"database/sql"
 	"log"
 	"strings"
 
@@ -18,6 +19,7 @@ type ConnRepo interface {
 	UpdateConn(cfg *ConnCfg, dbSchema, dbVersion string) error
 	UpdateConnWithPwd(cfg *ConnCfg, dbSchema, dbVersion string) error
 	CountConnByName(name, parentId, excludeId string) (int, error)
+	CountDirById(id string) (int, error)
 	FindConnByIdWithParent(id string) ([]ConnCfg, error)
 	DeleteConn(id string) error
 	FindConnList(parentId string, userPower *admin.UserPower) ([]ConnCfg, error)
@@ -49,9 +51,16 @@ func (r *connRepo) CountConnByName(name, parentId, excludeId string) (int, error
 	return count, err
 }
 
+// CountDirById 统计目录树中指定节点数量，用于保存连接时校验所属目录已落库。
+func (r *connRepo) CountDirById(id string) (int, error) {
+	var count int
+	err := r.db.Get(&count, "select count(*) from t_tree where id = ?", id)
+	return count, err
+}
+
 func (r *connRepo) InsertConn(cfg *ConnCfg, dbSchema, dbVersion string) (string, error) {
 	savedId := idgen.RandomStr()
-	stmt, _ := r.db.Prepare("insert into t_conn (id, name, db_type, parent_id, user, pwd, url, db_schema, db_version) values (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+	stmt, _ := r.db.Prepare("insert into t_conn (id, name, db_type, parent_id, user, pwd, url, db_schema, db_version, sort_no) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
 	pwdEncoded := ""
 	if cfg.Pwd != nil && *cfg.Pwd != "" {
 		encoded, encErr := crypto.AESEncode(*cfg.Pwd)
@@ -60,11 +69,26 @@ func (r *connRepo) InsertConn(cfg *ConnCfg, dbSchema, dbVersion string) (string,
 		}
 		pwdEncoded = encoded
 	}
-	_, err := stmt.Exec(savedId, cfg.Name, cfg.DbType, cfg.ParentId.String(), cfg.User, pwdEncoded, cfg.Url, dbSchema, dbVersion)
+	// 新连接排到同目录末尾，与连接管理页「新增即追加」的表现一致
+	_, err := stmt.Exec(savedId, cfg.Name, cfg.DbType, cfg.ParentId.String(), cfg.User, pwdEncoded, cfg.Url, dbSchema, dbVersion, r.nextSortNo(cfg.ParentId.String()))
 	if err != nil {
 		return "", err
 	}
 	return savedId, nil
+}
+
+// nextSortNo 返回指定目录下一个可用的排序号（空目录返回 0）。
+// 并发新增可能取到相同值，读取侧再按 id 兜底排序，不会出现顺序错乱。
+func (r *connRepo) nextSortNo(parentId string) int {
+	maxSort := sql.NullInt64{}
+	if err := r.db.Get(&maxSort, "select max(sort_no) from t_conn where coalesce(parent_id, '') = ?", parentId); err != nil {
+		log.Printf("[nextSortNo] 查询目录内最大排序号失败: %v", err)
+		return 0
+	}
+	if maxSort.Valid {
+		return int(maxSort.Int64) + 1
+	}
+	return 0
 }
 
 func (r *connRepo) UpdateConn(cfg *ConnCfg, dbSchema, dbVersion string) error {
@@ -106,12 +130,15 @@ func (r *connRepo) FindConnList(parentId string, userPower *admin.UserPower) ([]
 	sql := bytes.Buffer{}
 	sql.WriteString("select * from t_conn")
 	if strings.EqualFold(parentId, "noneParent") {
-		sql.WriteString(" where (parent_id = '' or parent_id is null)")
+		// 父目录未落库/已被删除的连接同样归入「未指定」，与连接管理页、角色权限树保持一致
+		sql.WriteString(" where (parent_id = '' or parent_id is null or parent_id not in (select id from t_tree))")
 	} else if parentId != "" {
 		param = append(param, parentId)
 		sql.WriteString(" where parent_id = ?")
 	}
 	admin.AppendPmsn(&sql, "id", &param, userPower)
+	// 连接管理页拖动排序的结果落 sort_no，未保存过顺序时按 id 稳定输出
+	sql.WriteString(" order by sort_no, id")
 	cfgList := []ConnCfg{}
 	err := r.db.Select(&cfgList, sql.String(), param...)
 	if err != nil {
@@ -146,7 +173,7 @@ func (r *connRepo) FindConnList2(name, parentId string, pageSize, offset int) ([
 		return nil, 0, err
 	}
 
-	sql.WriteString(" order by c.id limit ? offset ?")
+	sql.WriteString(" order by c.sort_no, c.id limit ? offset ?")
 	param = append(param, pageSize, offset)
 
 	cfgList := []ConnCfg{}
@@ -160,7 +187,7 @@ func (r *connRepo) FindConnList2(name, parentId string, pageSize, offset int) ([
 
 func (r *connRepo) FindConnBaseList() ([]*ConnCfgBase, error) {
 	cfgList := []*ConnCfgBase{}
-	err := r.db.Select(&cfgList, "select id,name,parent_id from t_conn")
+	err := r.db.Select(&cfgList, "select id,name,parent_id from t_conn order by sort_no, id")
 	if err != nil {
 		log.Printf("[ListConnBase] 查询连接基础列表失败: %v", err)
 		return nil, err
@@ -169,9 +196,13 @@ func (r *connRepo) FindConnBaseList() ([]*ConnCfgBase, error) {
 }
 
 // UserConnDTO 用户连接列表数据传输对象
+//
+// 仅暴露展示所需字段：dbType 供前端解析方言（普通用户无管理员接口 /listConn2 可用），
+// 账号、密码、URL 等敏感信息一律不返回。
 type UserConnDTO struct {
 	ConnId   string  `json:"connId" db:"id"`
 	Name     string  `json:"name" db:"name"`
+	DbType   string  `json:"dbType" db:"db_type"`
 	DbSchema *string `json:"dbSchema" db:"db_schema"`
 	DirName  *string `json:"dirName" db:"dir_name"`
 }
@@ -180,10 +211,11 @@ func (r *connRepo) FindUserConnList(userPower *admin.UserPower) ([]UserConnDTO, 
 	dtoList := []UserConnDTO{}
 	param := []any{}
 	sql := bytes.Buffer{}
-	sql.WriteString("select c.id, c.name, c.db_schema, t.label as dir_name from t_conn c left join t_tree t on c.parent_id = t.id where 1 = 1 ")
+	// db_type 在 t_conn 上可为 NULL，脏数据会拖垮整条列表，统一按空串返回。
+	sql.WriteString("select c.id, c.name, coalesce(c.db_type, '') as db_type, c.db_schema, t.label as dir_name from t_conn c left join t_tree t on c.parent_id = t.id where 1 = 1 ")
 	admin.AppendPmsn(&sql, "c.id", &param, userPower)
 
-	sql.WriteString(" order by t.label,c.name ")
+	sql.WriteString(" order by t.sort_no, t.label, c.sort_no, c.name ")
 	err := r.db.Select(&dtoList, sql.String(), param...)
 	if err != nil {
 		log.Printf("[ListUserConn] 查询用户连接列表失败: %v", err)

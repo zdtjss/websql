@@ -19,7 +19,7 @@
 
 <script setup>
 import { useLogin } from '@/composables/useLogin'
-import { getSystemConfig } from '@/api/system'
+import { getPublicConfig } from '@/api/system'
 import http from '@/api/index'
 import { ElMessage } from 'element-plus'
 import { client, server } from '@passwordless-id/webauthn'
@@ -64,7 +64,9 @@ function handleClose() {
 
 function navigateAfterLogin() {
   resetDefaultHomepageCache()
-  http.get('/system/config/all/get').then(resp => {
+  // 只读默认首页偏好：必须用公开配置接口。管理员专属的 /system/config/all/get
+  // 对普通用户返回 403，登录后会误弹「无权访问」。
+  getPublicConfig().then(resp => {
     if (resp.data && resp.data.data && resp.data.data.defaultHomepage) {
       const homepage = resp.data.data.defaultHomepage
       storage.setItem('defaultHomepage', homepage)

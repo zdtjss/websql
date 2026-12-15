@@ -55,18 +55,37 @@ func (r *userStorageRepo) FindByKey(userId, key string) (*UserStorage, error) {
 	return s, nil
 }
 
-// Upsert 使用单条 INSERT ... ON CONFLICT DO UPDATE（依赖 (user_id, storage_key) 唯一索引）。
+// isMySQLFamily 判断管理库是否为 MySQL/MariaDB 方言（二者都用 ON DUPLICATE KEY UPDATE）。
+func isMySQLFamily(driverName string) bool {
+	return driverName == "mysql" || driverName == "mariadb"
+}
+
+// Upsert 使用单条 upsert 语句（依赖 (user_id, storage_key) 唯一索引）：
+//   - MySQL/MariaDB：INSERT ... ON DUPLICATE KEY UPDATE（远程模式管理库）
+//   - SQLite：INSERT ... ON CONFLICT DO UPDATE（桌面/本地模式管理库）
+//
 // 相比先 INSERT 后回退 UPDATE 的两段式写法，只需一次加锁、一条语句，降低 SQLITE_BUSY 概率。
 // 外层仍用 RetryOnBusy 兜底并发写入时的 SQLITE_BUSY。
 func (r *userStorageRepo) Upsert(userId, key, value string) error {
 	return database.RetryOnBusy(func() error {
-		_, err := r.db.Exec(
-			`insert into t_user_storage (id, user_id, storage_key, storage_value)
-			 values (?, ?, ?, ?)
-			 on conflict(user_id, storage_key) do update set
-			   storage_value = excluded.storage_value,
-			   updated_at = CURRENT_TIMESTAMP`,
-			idgen.RandomStr(), userId, key, value)
+		var err error
+		if isMySQLFamily(r.db.DriverName()) {
+			_, err = r.db.Exec(
+				`insert into t_user_storage (id, user_id, storage_key, storage_value)
+				 values (?, ?, ?, ?)
+				 on duplicate key update
+				   storage_value = ?,
+				   updated_at = CURRENT_TIMESTAMP`,
+				idgen.RandomStr(), userId, key, value, value)
+		} else {
+			_, err = r.db.Exec(
+				`insert into t_user_storage (id, user_id, storage_key, storage_value)
+				 values (?, ?, ?, ?)
+				 on conflict(user_id, storage_key) do update set
+				   storage_value = excluded.storage_value,
+				   updated_at = CURRENT_TIMESTAMP`,
+				idgen.RandomStr(), userId, key, value)
+		}
 		if err != nil {
 			log.Printf("[UserStorage] 保存失败 key=%s: %v", key, err)
 		}

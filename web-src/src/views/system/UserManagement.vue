@@ -56,7 +56,7 @@
           </el-select>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="280" fixed="right">
+      <el-table-column label="操作" width="360" fixed="right">
         <template #default="scope">
           <el-button 
             v-if="!scope.row.editing" 
@@ -83,6 +83,16 @@
             @click="showEffectivePermissions(scope.row)"
           >
             有效权限
+          </el-button>
+          <el-button
+            v-if="scope.row.id"
+            type="warning"
+            link
+            size="small"
+            title="无需原密码，直接设置新密码"
+            @click="openResetPwd(scope.row)"
+          >
+            重置密码
           </el-button>
           <el-popconfirm title="确定要删除这个用户吗？" @confirm="delUserRow(scope.row)">
             <template #reference>
@@ -161,12 +171,41 @@
         <el-button @click="effectiveDialogVisible = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="resetPwdDialogVisible" title="重置密码" width="420px" :close-on-click-modal="false">
+      <el-form label-width="90px" @submit.prevent>
+        <el-form-item label="用户">
+          <span>{{ resetPwdForm.userName }}（{{ resetPwdForm.loginName }}）</span>
+        </el-form-item>
+        <el-form-item label="新密码" required>
+          <el-input
+            v-model="resetPwdForm.password"
+            type="password"
+            show-password
+            placeholder="至少 6 位"
+          />
+        </el-form-item>
+        <el-form-item label="确认密码" required>
+          <el-input
+            v-model="resetPwdForm.confirmPassword"
+            type="password"
+            show-password
+            placeholder="请再次输入新密码"
+            @keyup.enter="submitResetPassword"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="resetPwdDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="resetPwdSubmitting" @click="submitResetPassword">确定</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { getRoleList, findUserPage, saveUser, delUser, getUserEffectivePermissions } from '@/api/system'
+import { getRoleList, findUserPage, saveUser, delUser, resetUserPassword, getUserEffectivePermissions } from '@/api/system'
 import { unwrap } from '@/utils/apiResult'
 import { ElMessage } from 'element-plus'
 
@@ -183,6 +222,10 @@ const total = ref(0)
 const effectiveDialogVisible = ref(false)
 const effectiveLoading = ref(false)
 const effectiveData = ref(null)
+
+const resetPwdDialogVisible = ref(false)
+const resetPwdSubmitting = ref(false)
+const resetPwdForm = ref({ userId: '', userName: '', loginName: '', password: '', confirmPassword: '' })
 
 const loadRoles = () => {
   getRoleList().then((resp) => {
@@ -250,6 +293,44 @@ const delUserRow = async (row) => {
   } else {
     userList.value = userList.value.filter(item => item != row)
     emit('user-deleted', row)
+  }
+}
+
+const openResetPwd = (row) => {
+  if (!row.id) return
+  resetPwdForm.value = {
+    userId: row.id,
+    userName: row.name,
+    loginName: row.loginName,
+    password: '',
+    confirmPassword: '',
+  }
+  resetPwdDialogVisible.value = true
+}
+
+const submitResetPassword = async () => {
+  const { userId, password, confirmPassword } = resetPwdForm.value
+  if (!password) {
+    ElMessage.warning('请输入新密码')
+    return
+  }
+  if (password.length < 6) {
+    ElMessage.warning('密码长度不能少于6位')
+    return
+  }
+  if (password !== confirmPassword) {
+    ElMessage.warning('两次输入的密码不一致')
+    return
+  }
+  resetPwdSubmitting.value = true
+  try {
+    unwrap(await resetUserPassword(userId, password))
+    ElMessage.success('密码重置成功')
+    resetPwdDialogVisible.value = false
+  } catch (e) {
+    ElMessage.error(e?.message || '重置密码失败')
+  } finally {
+    resetPwdSubmitting.value = false
   }
 }
 

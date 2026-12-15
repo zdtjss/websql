@@ -88,6 +88,42 @@ func SaveUser(c *gin.Context) {
 	response.WriteOK(c, "")
 }
 
+// ResetUserPassword 管理员重置指定用户密码（无需旧密码），用于用户忘记密码场景。
+func ResetUserPassword(c *gin.Context) {
+	if !CheckAdminPower(c) {
+		return
+	}
+	param := struct {
+		UserId   string `json:"userId"`
+		Password string `json:"password"`
+	}{}
+	if err := jsonutil.UnmarshalJson(c.Request.Body, &param); err != nil {
+		response.WriteErr(c, 200, 400, "请求参数解析失败")
+		return
+	}
+	currentUser := GetUser(appctx.Ctx.GetAuthorization(c))
+	if currentUser == nil {
+		response.WriteErr(c, 200, 400, "未登录")
+		return
+	}
+	err := getDefaultUserService().ResetPassword(param.UserId, param.Password, currentUser.Id, currentUser.Name)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			response.WriteErr(c, 200, 404, err.Error())
+			return
+		}
+		switch err.Error() {
+		case "缺少用户 ID", "密码不能为空", "密码长度不能少于6位":
+			response.WriteErr(c, 200, 400, err.Error())
+		default:
+			log.Printf("重置用户密码失败: %v", err)
+			response.WriteErr(c, 200, 500, "操作失败")
+		}
+		return
+	}
+	response.WriteOK(c, "密码重置成功")
+}
+
 func SaveUserBio(c *gin.Context) {
 	bioKey := c.PostForm("bioKey")
 	authorization := appctx.Ctx.GetAuthorization(c)

@@ -65,11 +65,12 @@ export function useDataQuery(params: DataQueryParams) {
   async function resolveDbType() {
     if (params.dbType() || dbSchemaProxy.getDbType(params.schema() || '')) return
     try {
-      const resp = await http.get('/listConn2', { params: { pageSize: 1000 } })
-      const result = (resp.data && resp.data.data ? resp.data.data : resp.data) || {}
-      const connList = result.data || []
+      // 用 /listUserConn（仅返回本人有权限的连接）而不是管理员专属的 /listConn2，
+      // 否则普通用户每次打开数据页签都会收到 403「无权访问」。
+      const resp = await http.get('/listUserConn', { skipGlobalError: true })
+      const connList = resp.data?.data || []
       const conn = connList.find(
-        (c: any) => String(c.id) === String(params.connId()),
+        (c: any) => String(c.connId) === String(params.connId()),
       )
       if (conn && conn.dbType) {
         resolvedDbType.value = conn.dbType

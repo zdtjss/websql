@@ -4,7 +4,7 @@
       <div class="panel-header">
         <div class="panel-header-left">
           <h2>连接与目录</h2>
-          <span class="panel-header-desc">拖拽目录可调整层级，「未指定」用于存放无目录的连接</span>
+          <span class="panel-header-desc">拖拽目录/连接可调整层级与顺序，拖拽连接还可改变所属目录；「未指定」用于存放无目录的连接</span>
         </div>
         <div class="panel-header-actions">
           <el-input
@@ -332,7 +332,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, nextTick } from 'vue'
-import { listConn, saveConn, testDbConn, delConn, listDirTree, delTreeNode, saveTree, unlockConnWrite } from '@/api/conn'
+import { listConn, saveConn, testDbConn, delConn, listDirTree, delTreeNode, saveTree, saveConnParent, unlockConnWrite } from '@/api/conn'
 import { ElMessage } from 'element-plus'
 import { handleError } from '@/utils/errorHandler'
 import { ArrowDown, ArrowRight, Check, Connection, Delete, Edit, Folder, MagicStick, Plus, Search, UserFilled, Warning } from '@element-plus/icons-vue'
@@ -341,16 +341,16 @@ import { parseJdbcUrl } from '@/utils/jdbcUrl'
 
 // 「未指定（无目录）」虚拟分组节点 id，不落库
 const NONE_DIR_ID = '__none_dir__'
-const TEMP_ID_PREFIX = 'temp_node_'
 
 const treeRef = ref(null)
 const treeData = ref([])
 const filterText = ref('')
 const dirDirty = ref(false)
 
-let tempIdCounter = 0
-const generateTempId = () => `${TEMP_ID_PREFIX}${Date.now()}_${tempIdCounter++}`
-const isTempId = (id) => String(id || '').startsWith(TEMP_ID_PREFIX)
+// 新目录直接生成可落库的 id（19 位，与雪花 id 同长度，不超 MySQL varchar(36)）：
+// 拖动连接进入新目录后保存时，连接的 parentId 必须与目录 id 对得上，
+// 若等后端回填 id，本次拖拽结果就丢了。
+const generateDirId = () => `${Date.now()}${String(Math.floor(Math.random() * 1e6)).padStart(6, '0')}`
 
 const dbTypeList = ref([
   { label: 'MySQL', value: 'mysql' },
@@ -416,7 +416,9 @@ const buildTree = (dirs, conns) => {
   }
   indexDirs(rootDirs)
 
-  const noneChildren = []
+  const noneNode = { id: NONE_DIR_ID, label: '未指定', type: 'noneDir', children: [] }
+  // 加载时的「目录 + 同目录内序号」，保存时据此挑出被拖动改过归属或顺序的连接
+  const sortCounters = new Map()
   for (const c of conns) {
     const node = {
       id: c.id,
@@ -425,17 +427,23 @@ const buildTree = (dirs, conns) => {
       dbType: c.dbType,
       raw: c,
       testing: false,
+      srcParentId: c.parentId || '',
+      srcSortNo: 0,
       children: []
     }
     const parent = c.parentId ? dirMap.get(c.parentId) : null
-    if (parent) {
-      parent.children.push(node)
-    } else {
-      noneChildren.push(node)
+    if (!parent && node.raw && node.raw.parentId) {
+      // 父目录不存在（目录未落库或已删除）时归入「未指定」，并同步原始值，
+      // 避免编辑保存时继续把悬空的 parentId 写回数据库
+      node.raw.parentId = ''
+      node.srcParentId = ''
     }
+    const target = parent || noneNode
+    target.children.push(node)
+    node.srcSortNo = sortCounters.get(target) || 0
+    sortCounters.set(target, node.srcSortNo + 1)
   }
 
-  const noneNode = { id: NONE_DIR_ID, label: '未指定', type: 'noneDir', children: noneChildren }
   return [...rootDirs, noneNode]
 }
 
@@ -494,15 +502,19 @@ const detachNode = (target) => {
   return walk(treeData.value)
 }
 
+// 目录内连接数（目录节点不参与连接排序）
+const countConnChildren = (nodes) => (nodes || []).filter(n => n.type === 'conn').length
+
 const moveConnNodeTo = (node, parentId) => {
   detachNode(node)
   const dir = findDirNodeById(parentId)
-  if (dir) {
-    dir.children.push(node)
-  } else {
-    getNoneNode().children.push(node)
-  }
+  const target = dir || getNoneNode()
+  target.children.push(node)
   if (node.raw) node.raw.parentId = dir ? parentId : ''
+  // 编辑连接已把归属落库，同步基线避免保存目录结构时重复提交；
+  // 追加到末尾，序号基线取当前最后一个位置
+  node.srcParentId = (node.raw && node.raw.parentId) || ''
+  node.srcSortNo = Math.max(countConnChildren(target.children) - 1, 0)
 }
 
 // 只保留目录节点的纯目录树，用于 saveTree（连接/未指定分组不落库）
@@ -514,7 +526,7 @@ const extractDirs = (nodes) =>
 // ===== 目录操作 =====
 const appendRootDir = () => {
   const noneIndex = treeData.value.findIndex(n => n.type === 'noneDir')
-  const node = { id: generateTempId(), label: '', type: 'dir', children: [], editing: true, editOrigin: '' }
+  const node = { id: generateDirId(), label: '', type: 'dir', isNew: true, children: [], editing: true, editOrigin: '' }
   treeData.value.splice(noneIndex, 0, node)
   dirDirty.value = true
   focusDirInput(node.id)
@@ -522,7 +534,7 @@ const appendRootDir = () => {
 
 const appendChildDir = (data) => {
   if (!data.children) data.children = []
-  const child = { id: generateTempId(), label: '', type: 'dir', children: [], editing: true, editOrigin: '' }
+  const child = { id: generateDirId(), label: '', type: 'dir', isNew: true, children: [], editing: true, editOrigin: '' }
   data.children.push(child)
   dirDirty.value = true
   nextTick(() => {
@@ -534,11 +546,12 @@ const appendChildDir = (data) => {
 
 const removeDir = (node, data) => {
   // 收集子树的目录 id 与连接节点
-  const dirIds = []
+  const savedDirIds = []
   const connsToMove = []
   const collect = (n) => {
     if (n.type === 'dir') {
-      dirIds.push(n.id)
+      // 新建未保存的目录不在库里，无需请求删除
+      if (!n.isNew) savedDirIds.push(n.id)
       ;(n.children || []).forEach(collect)
     } else if (n.type === 'conn') {
       connsToMove.push(n)
@@ -555,26 +568,51 @@ const removeDir = (node, data) => {
     noneNode.children.push(c)
   }
 
-  // 已落库的目录节点同步删除（新增的临时节点未落库，无需请求）
-  for (const id of dirIds) {
-    if (!isTempId(id)) {
-      delTreeNode(id).catch(() => {})
-    }
+  // 已落库的目录节点同步删除（保存目录结构时还会按最终树重建）
+  for (const id of savedDirIds) {
+    delTreeNode(id).catch(() => {})
   }
   dirDirty.value = true
 }
 
+// 拖动过的连接：与加载时相比所属目录或同目录顺序变了才需要落库
+const collectConnMoves = () => {
+  const moves = []
+  const walk = (list, parentId) => {
+    let sortNo = 0
+    for (const n of list) {
+      if (n.type === 'conn') {
+        if (n.id && (parentId !== (n.srcParentId || '') || sortNo !== (n.srcSortNo || 0))) {
+          moves.push({ id: n.id, parentId, sortNo })
+        }
+        sortNo++
+      } else if (n.children && n.children.length) {
+        walk(n.children, n.type === 'dir' ? n.id : parentId)
+      }
+    }
+  }
+  walk(treeData.value, '')
+  return moves
+}
+
 const saveDirTree = () => {
   const dirs = extractDirs(treeData.value)
-  saveTree(dirs).then(() => {
-    ElMessage.success('保存成功')
-    dirDirty.value = false
-    loadData().catch(() => {})
-  }).catch(() => {})
+  // 目录、连接归属与同目录顺序一起保存：先落库目录（新目录已带可落库 id），
+  // 再按同一批 id 调整 t_conn.parent_id / sort_no
+  const moves = collectConnMoves()
+  saveTree(dirs)
+    .then(() => (moves.length ? saveConnParent(moves) : null))
+    .then(() => {
+      ElMessage.success('保存成功')
+      dirDirty.value = false
+      loadData().catch(() => {})
+    })
+    .catch(() => {})
 }
 
 // ===== 拖拽 =====
-const allowDrag = (node) => node.data.type === 'dir'
+// 目录可拖动调整层级与顺序；连接可拖入目录或用上下位置调整所属目录与顺序
+const allowDrag = (node) => node.data.type === 'dir' || node.data.type === 'conn'
 
 const containsNode = (parent, target) => {
   if (!parent.children) return false
@@ -586,13 +624,29 @@ const containsNode = (parent, target) => {
 }
 
 const allowDrop = (draggingNode, dropNode, dropType) => {
-  if (dropNode.data.type !== 'dir') return false
+  const dragging = draggingNode.data
+  const target = dropNode.data
+  if (dragging.type === 'conn') {
+    // 连接：放到目录上=放进该目录；放到某连接前后=与它同目录并按该位置排序
+    if (dropType !== 'inner') return target.type === 'conn'
+    const currentParentId = (dragging.raw && dragging.raw.parentId) || ''
+    if (target.type === 'dir') return target.id !== currentParentId
+    // 落到「未指定」等于移出目录
+    return target.type === 'noneDir' && currentParentId !== ''
+  }
+  if (dragging.type !== 'dir' || target.type !== 'dir') return false
   // 禁止把目录拖入自身或其后代
-  if (dropType === 'inner' && containsNode(draggingNode.data, dropNode.data)) return false
+  if (dropType === 'inner' && containsNode(dragging, target)) return false
   return true
 }
 
-const onNodeDrop = () => {
+const onNodeDrop = (draggingNode, dropNode, dropType) => {
+  const dragging = draggingNode.data
+  // el-tree 已把节点搬到新位置，这里同步原始 parentId，保存目录结构时统一落库
+  if (dragging.type === 'conn') {
+    const parent = dropType === 'inner' ? dropNode.data : (dropNode.parent ? dropNode.parent.data : null)
+    if (dragging.raw) dragging.raw.parentId = parent && parent.type === 'dir' ? parent.id : ''
+  }
   dirDirty.value = true
 }
 
@@ -741,15 +795,17 @@ const submitConn = () => {
         dbType: (saved && saved.dbType) || target.dbType,
         raw: saved || { ...payload },
         testing: false,
+        srcParentId: targetId || '',
+        srcSortNo: 0,
         children: []
       }
       const dir = findDirNodeById(targetId)
-      if (dir) {
-        dir.children.push(node)
-      } else {
-        getNoneNode().children.push(node)
-      }
+      const parentNode = dir || getNoneNode()
+      parentNode.children.push(node)
       if (node.raw) node.raw.parentId = dir ? targetId : ''
+      node.srcParentId = (node.raw && node.raw.parentId) || ''
+      // 新连接追加到目录末尾，序号基线取当前最后一个位置
+      node.srcSortNo = Math.max(countConnChildren(parentNode.children) - 1, 0)
     } else {
       const node = findConnNodeById(form.id)
       if (node) {
@@ -853,7 +909,7 @@ const dbMgntDbType = ref('')
 const dbMgntConnName = ref('')
 
 const canManageDbResources = (node) => {
-  return !!node.id && !isTempId(node.id) && DB_MANAGE_TYPES.includes((node.dbType || '').toLowerCase())
+  return !!node.id && DB_MANAGE_TYPES.includes((node.dbType || '').toLowerCase())
 }
 
 const openDbUserManager = (node) => {

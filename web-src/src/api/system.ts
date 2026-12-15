@@ -229,6 +229,11 @@ export function saveUser(row: User): Promise<AxiosResponse<ApiResponse>> {
   return http.post('/saveUser', row)
 }
 
+/** 管理员重置指定用户密码，对应 POST /resetUserPassword */
+export function resetUserPassword(userId: string, password: string): Promise<AxiosResponse<ApiResponse>> {
+  return http.post('/resetUserPassword', { userId, password })
+}
+
 /** 删除用户，对应 POST /delUser */
 export function delUser(id: string): Promise<AxiosResponse<ApiResponse>> {
   return http.post('/delUser', null, { params: { id } })
@@ -310,12 +315,19 @@ export interface UserConfigExportData {
   content: string
 }
 
+/** 导出目标方言 */
+export type UserConfigExportDialect = 'sqlite' | 'mysql'
+
 /**
- * 导出用户配置（系统设置、提示词、连接、审计配置、收藏）为 SQL 文件并下载。
+ * 导出用户配置（系统设置、提示词、目录、连接、审计配置、收藏）为 SQL 文件并下载。
+ * dialect 省略时按当前管理库方言生成；跨方言迁移（如本地 SQLite 导入 MariaDB）需显式指定。
  * 后端返回标准 {code,data} 信封，前端取出 data 后触发浏览器下载。
  */
-export async function exportUserConfigSql(): Promise<void> {
-  const resp = await http.get<UserConfigExportData | ApiResponse<UserConfigExportData>>('/system/config/export')
+export async function exportUserConfigSql(dialect?: UserConfigExportDialect): Promise<void> {
+  const resp = await http.get<UserConfigExportData | ApiResponse<UserConfigExportData>>(
+    '/system/config/export',
+    { params: dialect ? { dialect } : undefined }
+  )
   const payload = (resp as AxiosResponse<ApiResponse<UserConfigExportData>>).data
   const data = payload?.data ?? (payload as unknown as UserConfigExportData)
   downloadBlob(data.content, data.filename, 'application/sql;charset=utf-8')

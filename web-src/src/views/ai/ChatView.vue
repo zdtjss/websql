@@ -113,6 +113,7 @@
           @stop="chatStream.stopGeneration"
           @remove-attachment="handleRemoveAttachment"
           @retry-attachment="handleRetryAttachment"
+          @files-dropped="handleFilesDropped"
         >
           <template #toolbar>
             <div class="chat-toolbar">
@@ -1179,6 +1180,11 @@ function handleRemoveAttachment(file: { localId: string }): void {
 /** 重试上传失败的文件 */
 function handleRetryAttachment(file: { localId: string }): void {
   fileUpload.retry(file.localId)
+}
+
+/** 拖放文件到输入框：与「上传文件」按钮走同一链路（格式/体积/模型能力校验一致） */
+function handleFilesDropped(files: File[]): void {
+  fileUpload.addFiles(files)
 }
 
 // ── 语音识别 ──

@@ -137,8 +137,15 @@ func FindFile(fileName string) string {
 
 // ResolveDSN 将 DSN 中的相对路径解析为基于 config.json 所在目录的绝对路径。
 // 仅对 SQLite 类驱动生效（其 DSN 为文件路径），其他驱动直接返回原值。
-func ResolveDSN(dsn string) string {
-	return ResolvePath(dsn)
+// MySQL/MariaDB 的 DSN 是连接串，走路径解析会被拼上配置目录前缀（Windows 下还会把
+// 分隔符改成反斜杠），导致驱动解析失败或用户名被改写，服务无法启动。
+func ResolveDSN(driverName, dsn string) string {
+	switch driverName {
+	case "sqlite", "sqlite3":
+		return ResolvePath(dsn)
+	default:
+		return dsn
+	}
 }
 
 // ResolvePath 将相对路径解析为基于 config.json 目录的绝对路径。

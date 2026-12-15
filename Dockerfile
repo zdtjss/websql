@@ -10,7 +10,14 @@ ENV TZ=Asia/Shanghai \
 WORKDIR /app
 
 # curl 仅用于容器健康检查；其余 Python 依赖供 Skill 导出与 docx/pdf 解析使用。
-RUN apt-get update -y \
+# 先把 apt 源换成清华镜像（兼容 deb822 的 debian.sources 与旧版 sources.list），再更新索引。
+RUN set -eux; \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; do \
+        if [ -f "$f" ]; then \
+            sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g; s|security.debian.org|mirrors.tuna.tsinghua.edu.cn|g' "$f"; \
+        fi; \
+    done; \
+    apt-get update -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl tzdata \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
     && echo $TZ > /etc/timezone \

@@ -12,6 +12,7 @@ create table if not exists t_conn (
 	url varchar(512),
 	db_schema varchar(128),
 	db_version varchar(64),
+	sort_no int not null default 0,
 	key idx_t_conn_parent_id (parent_id)
 );
 
@@ -41,7 +42,8 @@ insert ignore into t_role (id, name, view_classic, allow_modify, ai_allow_modify
 create table if not exists t_tree (
 	id varchar(36) primary key,
 	label varchar(64),
-	parent varchar(36)
+	parent varchar(36),
+	sort_no int not null default 0
 );
 
 create table if not exists t_user (
@@ -169,8 +171,8 @@ CREATE TABLE IF NOT EXISTS t_prompt (
 	content MEDIUMTEXT not null,
 	created_by varchar(36),
 	role_id varchar(36),
-	schemas TEXT,
-	tables TEXT,
+	`schemas` TEXT,
+	`tables` TEXT,
 	created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 	updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
@@ -220,7 +222,7 @@ CREATE TABLE IF NOT EXISTS t_user_storage (
 	id VARCHAR(36) PRIMARY KEY,
 	user_id VARCHAR(36) NOT NULL,
 	storage_key VARCHAR(128) NOT NULL,
-	storage_value TEXT,
+	storage_value MEDIUMTEXT,
 	created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 	updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
 	UNIQUE KEY uk_user_storage_user_key (user_id, storage_key),
@@ -239,7 +241,8 @@ CREATE TABLE IF NOT EXISTS t_schema_migration (
 INSERT IGNORE INTO t_schema_migration (version, description, checksum) VALUES
 ('0002_ai_allow_modify', 'applied via full init', ''),
 ('0003_permission_revision', 'applied via full init', ''),
-('0004_data_mask_rule', 'applied via full init', '');
+('0004_data_mask_rule', 'applied via full init', ''),
+('0005_user_storage_mediumtext', 'applied via full init', '');
 
 -- 全局权限修订号（单行表）：角色/权限变更与 Revision 同事务提交
 CREATE TABLE IF NOT EXISTS t_permission_revision (
