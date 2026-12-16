@@ -1,6 +1,8 @@
 # WebSQL
 
-**自托管、可离线运行的 AI 原生数据库管理与智能分析平台。**
+**开源自托管 · 面向团队的 AI 原生数据库管理与智能分析平台**
+
+简体中文 | [English](README.en.md)
 
 [![GitHub Release](https://img.shields.io/github/v/release/zdtjss/websql?display_name=tag&sort=semver)](https://github.com/zdtjss/websql/releases/latest)
 [![License](https://img.shields.io/github/license/zdtjss/websql)](LICENSE)
@@ -9,16 +11,22 @@
 [![Docker](https://img.shields.io/badge/GHCR-ghcr.io%2Fzdtjss%2Fwebsql-2496ED?logo=docker)](https://github.com/zdtjss/websql/pkgs/container/websql)
 [![Gitee](https://img.shields.io/badge/Gitee-nway%2Fwebsql-C71D23?logo=gitee)](https://gitee.com/nway/websql)
 
-**快速入口**：[下载发行包](https://github.com/zdtjss/websql/releases/latest) · [Docker 一键启动](#docker-一键启动) · [源码构建](#方式三源码构建) · [Gitee 镜像](https://gitee.com/nway/websql)
+**部署一次，全员用浏览器共用。** 连接集中共享、成员零安装、四级 RBAC 权限管控、全链路操作审计；自然语言问数 → 图表 → Excel / PPT / Word / HTML 报告端到端闭环；AI 写操作经权限智能体审核与防篡改审批，**敢让 AI 写生产库**。
 
-> 自然语言提问，数据库思考作答 —— 洞察分析、出图出报表，端到端智能闭环；
-> 双智能体护航写操作，四级权限纵深防御，数据主权尽在掌控。
+**快速入口**：[快速开始](#快速开始) · [Docker 一键启动](#方式二docker-一键启动) · [下载发行包](https://github.com/zdtjss/websql/releases/latest) · [核心能力](docs/features.md) · [Gitee 镜像](https://gitee.com/nway/websql)
 
-**四条差异化能力：**
+## 为什么 Web 版是团队首选
+
+- **连接共享，成员零安装**：数据库连接、用户与权限统一存放在服务端管理库，部署一次，团队成员用浏览器即可使用，无需逐台安装客户端或重复配置连接。
+- **权限与审计**：连接 → Schema → 表 → 列四级 RBAC 精细授权；登录、AI 对话、SQL 执行与写操作审批全链路留痕，可按用户追溯。
+- **认证更方便、更安全**：支持密码、第三方 Token，以及 WebAuthn 指纹 / 面容快捷登录——为系统配置浏览器信任的 HTTPS 证书（受信任的自签证书或正式 CA 证书）即可启用。
+- **私有化与离线**：部署在自己的服务器或内网，支持本地 Ollama 离线推理与 OpenAI 兼容模型，零遥测，数据不出域。
+- **纯 Go 单二进制**：无 JVM / Node 运行时，支持 Docker 与全平台发行包；桌面版（Wails v3）面向个人单机与完全离线场景，与 Web 版共享同一套前后端。
+
+**三条核心差异化能力：**
 
 - **一句话出报告**：自然语言问数 → 自动取数 → 九种原生图表 → Excel / PPT / Word / HTML 直接下载，Go 原生渲染，不依赖 Python。
 - **敢让 AI 写库**：权限智能体逐次审核 + 危险 SQL 中断审批（SQL 由服务端保管，前端无法篡改）+ 连接 → Schema → 表 → 列四级 RBAC + 全链路审计。
-- **私有化与离线**：本地 Ollama 离线推理、零遥测、纯 Go 单二进制（无 JVM / 无 Node 运行时）；Web 版与桌面版共享同一套 Go 后端与 Vue 前端。
 - **完整的经典 DBA 能力**：MySQL / MariaDB / Oracle / SQLite，SSH 跳板机、ER 图、数据字典、结构对比、数据同步、备份恢复、只读连接与临时写解锁。
 
 **AI 智能对话实拍**（自然语言问数 → 图表可视化 → 写操作审批 → 报告导出 → 图像理解）
@@ -47,7 +55,7 @@
 | --- | --- |
 | ![表结构在线编辑](docs/修改表定义.png) | ![指纹识别登录](docs/指纹识别对话框.png) |
 
-**快速导航**：[与同类工具的定位差异](#与同类工具的定位差异) · [快速开始](#快速开始) · [双形态部署](#双形态部署) · [核心能力](#核心能力) · [数据库支持](#数据库支持) · [技术栈](#技术栈) · [开发与测试](#开发与测试) · [文档导航](#文档导航)
+**快速导航**：[与同类工具的定位差异](#与同类工具的定位差异) · [快速开始](#快速开始) · [部署形态](#部署形态web-版团队首选与桌面版) · [核心能力](#核心能力) · [数据库支持](#数据库支持) · [技术栈](#技术栈) · [开发与测试](#开发与测试) · [文档导航](#文档导航)
 
 ***
 
@@ -127,9 +135,11 @@ python scripts/build_docker.py
 
 ***
 
-## 双形态部署
+## 部署形态：Web 版（团队首选）与桌面版
 
-| 维度 | Web 版 | 桌面版 |
+> 团队协作、多用户权限管控与操作审计请选择 **Web 版**；桌面版适合个人单机与完全离线场景，两者共享同一套前后端代码。
+
+| 维度 | Web 版（团队首选） | 桌面版（个人 / 离线） |
 | --------- | ------------------------------ | --------------------------------------- |
 | **访问方式** | 浏览器访问 HTTP / HTTPS | Wails v3 WebView2 原生窗口 |
 | **安装部署** | 客户端零安装：服务端部署一次，成员用浏览器直接使用 | 需安装桌面客户端（双击即用，Windows 需 WebView2 运行时） |
@@ -183,7 +193,7 @@ Web 版纯 Go 编译（`CGO_ENABLED=0`），迁移脚本与前端资源随包分
 ### 权限、认证与审计
 
 - 四级 RBAC（连接—Schema—表—列），最具体优先；权限描述注入 AI 提示词
-- 密码 / WebAuthn 指纹·面容 / 第三方 Token 三种认证；本地模式免登录
+- 密码 / WebAuthn 指纹·面容 / 第三方 Token 三种认证（WebAuthn 需使用浏览器信任的 HTTPS 证书）；本地模式免登录
 - 登录、AI、普通 API 分级限流；连接串与错误参数写日志前脱敏（仅凭据类信息；查询结果与导出文件保留数据原貌）
 - 驱动错误统一为 `WEBSQL-DB-xxxx` 稳定错误码，原文仅写服务端日志
 

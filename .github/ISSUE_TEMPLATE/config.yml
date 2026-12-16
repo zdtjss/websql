@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞报告（请勿公开提交）
+    url: https://github.com/zdtjss/websql/blob/master/SECURITY.md
+    about: 发现安全漏洞请按 SECURITY.md 中的方式私下联系维护者，不要公开提交 Issue。
+  - name: 贡献指南与开发约定
+    url: https://github.com/zdtjss/websql/blob/master/README.md#开发与测试
+    about: 提交 PR 前请先了解本地开发、测试与 Web / 桌面双形态兼容要求。
+  - name: Gitee 镜像
+    url: https://gitee.com/nway/websql
+    about: 国内访问较慢时可使用 Gitee 镜像仓库。
