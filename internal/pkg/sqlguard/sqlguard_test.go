@@ -76,11 +76,11 @@ func TestIsReadOnlyStatement_FailClosed(t *testing.T) {
 
 func TestWriteKind_CTE(t *testing.T) {
 	cases := map[string]string{
-		"WITH x AS (SELECT 1) DELETE FROM t":     "DELETE",
+		"WITH x AS (SELECT 1) DELETE FROM t":        "DELETE",
 		"WITH/*c*/x AS (SELECT 1) UPDATE t SET a=1": "UPDATE",
-		"WITH x AS (SELECT 1) SELECT * FROM x":   "WITH",
-		"DELETE\tFROM t":                         "DELETE",
-		"SELECT 1":                               "SELECT",
+		"WITH x AS (SELECT 1) SELECT * FROM x":      "WITH",
+		"DELETE\tFROM t":                            "DELETE",
+		"SELECT 1":                                  "SELECT",
 	}
 	for sql, want := range cases {
 		if got := WriteKind(sql); got != want {

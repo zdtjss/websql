@@ -1,9 +1,9 @@
 package audit
 
 import (
-	"errors"
 	"strconv"
 	"strings"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/logger"
 )
@@ -20,7 +20,7 @@ func LoadAuditConfig() *AuditConfig {
 		MinRiskLevel:     "low",
 	}
 
-	if getDB() == nil {
+	if dbaccess.GetOrNil() == nil {
 		return cfg
 	}
 
@@ -69,7 +69,7 @@ func SaveAuditConfigToDB(cfg *AuditConfig) {
 }
 
 func getConfigValue(key string) string {
-	db := getDB()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return ""
 	}
@@ -82,9 +82,9 @@ func getConfigValue(key string) string {
 }
 
 func saveConfig(key, value, remark string) {
-	db := getDB()
+	db := dbaccess.GetOrNil()
 	if db == nil {
-		logger.PrintErrf("审计配置未保存（管理库未就绪）", errors.New("db not initialized"), key)
+		logger.Errorf("审计配置未保存（管理库未就绪）: key=%s", key)
 		return
 	}
 	var existID string
@@ -94,7 +94,7 @@ func saveConfig(key, value, remark string) {
 			"insert into t_system_config (id, config_key, config_value, config_type, remark) values (?, ?, ?, ?, ?)",
 			"audit_cfg_"+key, key, value, "audit", remark)
 		if err != nil {
-			logger.PrintErrf("插入审计配置失败: %s", err, key)
+			logger.Errorf("插入审计配置失败: key=%s, err=%v", key, err)
 		}
 		return
 	}
@@ -102,7 +102,7 @@ func saveConfig(key, value, remark string) {
 		"update t_system_config set config_value = ?, remark = ?, update_time = datetime('now') where id = ?",
 		value, remark, existID)
 	if err != nil {
-		logger.PrintErrf("更新审计配置失败: %s", err, key)
+		logger.Errorf("更新审计配置失败: key=%s, err=%v", key, err)
 	}
 }
 

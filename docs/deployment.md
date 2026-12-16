@@ -39,7 +39,7 @@ WebSQL 提供 **Web 版**与 **桌面版** 两种部署形态，共享同一套 
 - **进程级资源清理**：Windows 下通过 Job Object 在主进程退出时自动终止 WebView2 子进程，无残留
 - **支持平台**：Windows / macOS / Linux（因 Wails 依赖 CGO，需在目标平台构建，Wails v3.0.0）
 
-> **关于发行包下载**：仓库不提供预编译发行包。Gitee 对单文件大小有严格限制（普通仓库 100MB，且二进制大文件上传稳定性较差），作者多次上传均失败。请按下方指引自行编译打包，整个过程已脚本化，环境就绪后一条命令即可完成。
+> **关于发行包下载**：预编译的 Web 发行包发布在 [GitHub Releases](https://github.com/zdtjss/websql/releases/latest)，推送 `v*` 标签后由 GitHub Actions 自动构建并上传；Gitee 镜像仓库因单文件大小限制不放置二进制，只提供源码。也可以按下方指引自行编译打包，整个过程已脚本化。
 
 ***
 
@@ -49,10 +49,12 @@ WebSQL 提供 **Web 版**与 **桌面版** 两种部署形态，共享同一套 
 
 | 工具          | 版本要求      | 安装说明                                                          |
 | ----------- | --------- | ------------------------------------------------------------- |
-| **Go**      | 1.27+     | https://go.dev/dl/                                           |
-| **Node.js** | 22.18+（Vite 8 最低 20.19，部分构建依赖要求 22.18+） | https://nodejs.org/ （推荐使用 22 LTS 最新版） |
+| **Go**      | 1.27+     | https://go.dev/dl/ ；未安装或版本不足时打包脚本会自动下载并解压到用户级缓存（`~/.websql-toolchain`） |
+| **Node.js** | 22.18+（Vite 8 最低 20.19，部分构建依赖要求 22.18+） | https://nodejs.org/ ；未安装或版本不足时打包脚本会自动下载并使用 |
 | **npm**     | 随 Node.js | 用于构建前端                                                       |
-| **Python**  | 3.8+      | 用于执行打包脚本（`scripts/build_release.py`、`scripts/build_desktop.py`）；Skill / docx·pdf 解析为可选项 |
+| **Python**  | 3.8+      | 仅用于执行打包脚本 `scripts/build_release.py`；Skill / docx·pdf 解析为可选项 |
+
+> 自动下载缓存目录可用 `WEBSQL_TOOLCHAIN_DIR` 覆盖；国内网络可用 `WEBSQL_GO_MIRROR`、`WEBSQL_NODE_MIRROR` 指定镜像地址。
 
 ### 桌面版额外环境（Wails v3 依赖 CGO，无法交叉编译）
 
@@ -62,27 +64,19 @@ WebSQL 提供 **Web 版**与 **桌面版** 两种部署形态，共享同一套 
 | **macOS** | Xcode Command Line Tools（`xcode-select --install`）                            |
 | **Linux** | `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`（Debian/Ubuntu：`apt install`；CentOS：`dnf install`） |
 
-并安装 Wails v3 CLI：
+桌面版默认使用 `go build -tags=desktop` 直接编译，无需预先安装 Wails v3 CLI；若在交互菜单中选择 `wails3 build` 方式，脚本会在缺失时自动执行 `go install github.com/wailsapp/wails/v3/cmd/wails3@latest`。
 
-```bash
-go install github.com/wailsapp/wails/v3/cmd/wails3@latest
-```
-
-### 验证环境
-
-```bash
-go version          # 应输出 go1.27+
-node --version      # 应输出 v22.18+（最低 v20.19）
-wails3 version      # 仅桌面版必需
-```
+> Go 与 Node.js 无需手动预装：打包脚本启动时会自动检测，不满足版本要求时自动下载、解压到 `~/.websql-toolchain` 并加入本次构建的 PATH。
 
 ***
 
 ## 二、获取源码
 
 ```bash
-git clone https://gitee.com/nway/websql.git
+git clone https://github.com/zdtjss/websql.git
 cd websql
+# 国内访问不便时可使用 Gitee 镜像：
+# git clone https://gitee.com/nway/websql.git
 ```
 
 ***
@@ -91,29 +85,31 @@ cd websql
 
 Web 版采用 `CGO_ENABLED=0` 纯 Go 编译，SQLite 迁移脚本通过 `go:embed` 嵌入二进制。**可在任意平台交叉编译全部目标平台**，无需在目标平台运行。
 
-**推荐：使用跨平台打包脚本 `scripts/build_release.py`（Windows / Linux / macOS 均可运行）：**
+**推荐：使用统一交互式打包脚本 `scripts/build_release.py`（Windows / Linux / macOS 均可运行，同时支持 Web 版与桌面版）：**
 
 ```bash
-python scripts/build_release.py                          # 交互式选择目标平台
-python scripts/build_release.py --platform windows       # 仅 Windows
-python scripts/build_release.py --platform linux         # 仅 Linux
-python scripts/build_release.py --platform macos         # macOS（amd64 + arm64）
-python scripts/build_release.py --platform all           # 全部平台
-python scripts/build_release.py --python-mode external   # 外置模式：自动下载安装 Python（推荐）
-python scripts/build_release.py --python-mode bundle     # 内置模式：Python 运行时打进包（仅 Windows）
-python scripts/build_release.py --skip-frontend          # 跳过前端构建
-python scripts/build_release.py --skip-build             # 跳过 Go 编译（使用已有二进制）
-python scripts/build_release.py --skip-db                # 跳过全新数据库创建
+python scripts/build_release.py
 ```
+
+脚本不接受命令行参数，按交互提示依次选择：
+
+1. 构建产物：Web 版 / 桌面版（仅当前平台）/ Web 版 + 桌面版；
+2. Web 版目标平台（Windows / Linux / macOS / 全部）；
+3. 是否携带 `skills/` 目录、Python 运行时打包模式（外置 / 内置）；
+4. 桌面版是否捆绑 Python 运行时、是否使用 `wails3 build`；
+5. 是否跳过前端构建。
+
+自动化场景（如 CI）可通过环境变量控制，无需命令行参数：
+`WEBSQL_BUILD_NONINTERACTIVE=1`、`WEBSQL_BUILD_TARGET=web|desktop|both`、`WEBSQL_BUILD_PLATFORMS=all`、`WEBSQL_BUILD_PYTHON_MODE=external|bundle`、`WEBSQL_BUILD_VERSION=v1.0.0`、`WEBSQL_BUILD_SKIP_FRONTEND=1` 等（完整列表见脚本文件头注释）。
 
 ### Python 运行时打包模式
 
-可选配置项 `--python-mode`，不传时交互式询问，默认外置：
+交互式询问，默认外置：
 
 | 模式 | 包内 Python 资源 | 首次启动 | 适用场景 |
 | --- | --- | --- | --- |
 | `external` | 不含运行时，附 `python_bootstrap.py` + `setup-python.bat/.ps1/.sh` | 自动检测并下载 Python、安装依赖，写 `python-runtime.json` | 可联网环境、包体敏感、全平台（Windows/Linux/macOS） |
-| `bundle` | 内置 `python/` 运行时（Python 3.15.2） | 解压即用，无需联网 | 内网/离线、拷贝即用；当前仅 Windows 由本地 embeddable 包构建 |
+| `bundle` | 内置 `python/` 运行时（Python 3.15.2） | 解压即用，无需联网 | 内网/离线、拷贝即用；当前仅 Windows 目标，优先使用本地 embeddable 包，缺失时自动下载独立运行时 |
 
 - 外置模式启动脚本会自动执行 `setup-python.sh|bat --ensure`，无需人工操作；首次下载需要访问
   `python-build-standalone` 发布源，内网可通过 `WEBSQL_PYTHON_MIRROR` 指定镜像，pip 可通过
@@ -142,6 +138,7 @@ scripts\release.bat all          :: 全部平台
 | --------------- | ------------------- |
 | `windows-amd64` | Windows x86_64      |
 | `linux-amd64`   | Linux x86_64        |
+| `linux-arm64`   | Linux ARM64         |
 | `macos-amd64`   | macOS Intel         |
 | `macos-arm64`   | macOS Apple Silicon |
 
@@ -163,16 +160,16 @@ $env:CGO_ENABLED=0; $env:GOOS="windows"; $env:GOARCH="amd64"; go build -o WebSql
 
 ## 四、编译打包桌面版
 
-桌面版基于 Wails v3，依赖 CGO，**必须在目标平台原生构建**，无法交叉编译。脚本会自动检测当前平台。
+桌面版基于 Wails v3，依赖 CGO，**必须在目标平台原生构建**，无法交叉编译。已合并进统一脚本 `scripts/build_release.py`（原 `build_desktop.py` 已移除）：
 
 ```bash
-python scripts/build_desktop.py                          # 自动检测当前平台并完整构建（交互式询问是否捆绑 Python，默认否）
-python scripts/build_desktop.py --skip-frontend          # 跳过前端构建（适用于已构建过前端的场景）
-python scripts/build_desktop.py --package                # 调用 wails3 build 完整构建与打包
-python scripts/build_desktop.py --check                  # 仅检查环境，不构建
+python scripts/build_release.py
+# 交互选择「2. 桌面版」或「3. Web 版 + 桌面版」，脚本自动检测当前平台
 ```
 
-> 是否捆绑 Python 运行时在构建过程中交互式询问（`[y/N]`，直接回车即跳过）；跳过时标准报告导出仍由 Go 原生引擎完成，Skill 脚本与 pdf 解析需 Python（未捆绑时使用系统 Python）；docx 解析优先 Python、缺失时回退内置 Go 实现。
+- 是否捆绑 Python 运行时在构建过程中交互式询问（`[y/N]`，默认不捆绑）；选择捆绑时优先使用本地 embeddable 包，缺失时自动下载 python-build-standalone 独立运行时并安装导出依赖（可用 `WEBSQL_PYTHON_MIRROR` 指定镜像）；
+- 构建方式可选择直接 `go build`（默认，无需 Wails CLI）或 `wails3 build`（缺失时自动 `go install`）；
+- 跳过捆绑时标准报告导出仍由 Go 原生引擎完成，Skill 脚本与 pdf 解析需 Python（使用系统 Python）；docx 解析优先 Python、缺失时回退内置 Go 实现。
 
 **产物：** `dist-pack/websql-desktop-{platform}.zip`，包内为单个可执行文件（前端资源、配置、迁移脚本均通过 `go:embed` 嵌入）、随包分发的 `skills/` 技能目录，以及可选捆绑的 `python/` 运行时。
 
@@ -232,6 +229,7 @@ mysql -u root -p websql < migrations/full/mysql_full.sql
 - `db.queryTimeoutSec`：受管数据库语句超时（秒），默认 300
 - `https.enable` / `https.organization` / `https.commonName`：自签名证书信息
 - `security.aesKey`：非本地（远程）模式必填，base64 编码的 16 / 24 / 32 字节密钥，缺失时拒绝启动
+- `security.trustedProxies`：远程模式经反向代理部署时的受信代理 IP/CIDR 列表（如 `["127.0.0.1/32", "::1/128"]`）。配置后按 `X-Forwarded-For` 解析客户端 IP；留空时安全默认只取 TCP 对端地址（忽略转发头，防止伪造 IP 绕过白名单与限流）
 
 只读标记与 SSH 跳板机配置保存在管理库 `t_system_config`（key 前缀分别为 `conn.readOnly.`、`conn.ssh.`），不新增表 / 列，升级无需额外迁移。
 
@@ -239,29 +237,29 @@ mysql -u root -p websql < migrations/full/mysql_full.sql
 
 ## 六、Docker 容器化部署（Web 版）
 
-Docker 镜像**不在容器内编译源码**：前端与 Linux 后端由 `build.py` 在本机构建，`Dockerfile` 只负责把产物复制进基于 `python:3.15-slim` 的运行镜像（预装 Skill 导出与 docx/pdf 解析所需 Python 依赖），构建快且可复用本机工具链。
+`Dockerfile` 为**多阶段构建**：`node:22` 阶段构建前端、`golang:1.27` 阶段交叉编译 `CGO_ENABLED=0` 的后端，最终产物复制进 `python:3.15-slim` 运行镜像（预装 Skill 导出与 docx/pdf 解析所需 Python 依赖）。无需在宿主机预装 Go / Node，也无需提前编译：
 
 ```bash
-python build.py      # 交互式：构建前端/后端 + 可选建 MySQL 管理库 + 构建镜像 + 重启容器
-```
+# 本地构建（支持 linux/amd64 与 linux/arm64）
+docker build --build-arg VERSION=dev -t websql .
 
-脚本会依次询问镜像标签、是否构建前端/后端、是否创建 MySQL 管理库、是否使用 `--no-cache`、是否重启容器与宿主机端口，直接回车使用默认值。关键产物与约定：
-
-- 本机交叉编译 `CGO_ENABLED=0 GOOS=linux` 的后端到根目录 `WebSql`，前端 `web-src/dist` 同步为根目录 `static/`；
-- 可选创建 MySQL 管理库与专用账号并导入 `migrations/full/mysql_full.sql`，同时生成 `config.docker.json`（含密码，已加入 `.gitignore`）；
-- 实际送入镜像的配置为 `.docker-config.json`，SQLite 默认落 `/app/data/nway.sqlite3.db`；
-- 容器挂载 `websql-data`、`websql-exports`、`websql-logs` 三个命名卷，启动后用 `/api/healthCheck` 做健康检查。
-
-如需手动执行，等价命令为：
-
-```bash
-python build.py                  # 已生成 WebSql、static/、.docker-config.json
-docker build -t websql .
+# 或直接使用 GHCR 发布的多架构镜像
 docker run -d --name websql -p 8080:80 \
-  -v websql-data:/app/data -v websql-exports:/app/exports -v websql-logs:/app/logs websql
+  -v websql-data:/app/data -v websql-exports:/app/exports -v websql-logs:/app/logs \
+  ghcr.io/zdtjss/websql:latest
 ```
 
-> 持久化说明：管理库、上传文件、导出文件与日志分别位于 `/app/data`、`/app/exports`、`/app/logs`，挂载上述命名卷即可持久化；使用 MySQL 管理库时由 `config.docker.json` 中的 DSN 决定，容器通过 `host.docker.internal` 访问宿主机数据库。
+关键约定：
+
+- 镜像默认配置来自仓库 `docker/config.json`：SQLite 管理库（`/app/data/nway.sqlite3.db`），开箱即用；默认管理员 `admin` / `Nway@12345`，首次登录后请立即修改；
+- 生产部署请挂载自定义 `config.json`（`-v /path/to/config.json:/app/config.json:ro`），替换 `security.aesKey` 并按需改用 MySQL / MariaDB 管理库与 Redis；
+- 可选构建参数：`--build-arg VERSION=...`（写入二进制版本号）、`GO_VERSION`、`NODE_VERSION`；
+- 容器挂载 `websql-data`、`websql-exports`、`websql-logs` 三个命名卷，启动后用 `/api/healthCheck` 做健康检查；
+- 推送 `v*` 标签时，[Release 工作流](../.github/workflows/release.yml) 会自动构建 `linux/amd64` 与 `linux/arm64` 镜像并推送到 GHCR（`latest` 与版本标签）。
+
+> 兼容说明：`build.py` 仍可用于本机交互式构建镜像并初始化 MySQL 管理库；其生成的 `.docker-config.json` 需手动复制为 `docker/config.json` 或挂载为 `/app/config.json` 才会进入镜像。
+
+> 持久化说明：管理库、上传文件、导出文件与日志分别位于 `/app/data`、`/app/exports`、`/app/logs`，挂载上述命名卷即可持久化；使用 MySQL 管理库时由挂载的 `config.json` 中的 DSN 决定，容器通过 `host.docker.internal` 访问宿主机数据库。
 
 ### 数据库与 Redis（配置文件指定）
 
@@ -295,7 +293,7 @@ npm run dev     # 启动开发服务器（热重载）
 npm run build   # 构建生产产物到 web-src/dist/
 ```
 
-> 前端构建产物默认位于 `web-src/dist/`，Web 版将其作为外置 `static/` 目录随包分发，桌面版通过 `scripts/build_desktop.py` 自动复制到 `cmd/desktop/static/` 并内嵌进二进制。
+> 前端构建产物默认位于 `web-src/dist/`，Web 版将其作为外置 `static/` 目录随包分发，桌面版通过 `scripts/build_release.py` 自动复制到 `cmd/desktop/static/` 并内嵌进二进制。
 
 ***
 

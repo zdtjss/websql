@@ -14,6 +14,8 @@ import (
 	"log"
 	"strings"
 	"time"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/tool"
@@ -94,21 +96,21 @@ func drainStream(reader *schema.StreamReader[string], sb *strings.Builder) error
 
 func streamFilterError(toolName string, err error) *schema.StreamReader[string] {
 	log.Printf("%s [过滤] 流式结果读取失败，按 fail-closed 拒绝返回 - err=%v\n", toolName, err)
-	recordDegraded("stream", "recv_failed")
+	guard.RecordDegraded("stream", "recv_failed")
 	return schema.StreamReaderFromArray([]string{`{"error":true,"message":"工具结果读取失败，已阻止返回不完整数据"}`})
 }
 
 func (m *PermissionMiddleware) applyQueryResultFilter(result string, tables []string) (string, error) {
 	// 工具错误载荷（{"error":true,...}）不含数据行，原样透传给模型用于自我修复。
-	// 必须在反序列化前判断：错误载荷能被解析成空 QueryOutput，会把错误信息悄悄丢掉。
+	// 必须在反序列化前判断：错误载荷能被解析成空 types.QueryOutput，会把错误信息悄悄丢掉。
 	if strings.Contains(result, `"error":true`) {
 		return result, nil
 	}
-	var output QueryOutput
+	var output types.QueryOutput
 	if err := json.Unmarshal([]byte(result), &output); err != nil {
 		// fail-closed：解析失败说明无法确认结果集内容，可能是异常/被篡改的载荷。
 		log.Printf("%s [过滤] query_data 结果解析失败，按 fail-closed 拒绝返回 - err=%v\n", m.logPrefix(), err)
-		return "", &PermissionError{
+		return "", &types.PermissionError{
 			Message: "查询结果校验失败（结果格式异常），已阻止返回数据。请重试或联系管理员。",
 			Objects: []string{},
 		}
@@ -132,7 +134,7 @@ func (m *PermissionMiddleware) applyQueryResultFilter(result string, tables []st
 // 实现只解析一次 JSON，避免大结果集重复序列化开销。
 func (m *PermissionMiddleware) applyQueryResultFilterMasked(ctx context.Context, sql, result string, tables []string) (string, error) {
 	start := time.Now()
-	defer func() { recordSecurityDuration(StageOutput, time.Since(start)) }()
+	defer func() { guard.RecordSecurityDuration(guard.StageOutput, time.Since(start)) }()
 	sec, secErr := RunSecurityFrom(ctx)
 	if secErr != nil {
 		return "", secErr
@@ -143,13 +145,13 @@ func (m *PermissionMiddleware) applyQueryResultFilterMasked(ctx context.Context,
 	}
 	masker := sec.Masker
 	if masker == nil {
-		masker = NewNoopMasker()
+		masker = guard.NewNoopMasker()
 	}
 
-	var out QueryOutput
+	var out types.QueryOutput
 	if err := json.Unmarshal([]byte(result), &out); err != nil {
 		log.Printf("%s [过滤] query_data 结果解析失败，按 fail-closed 拒绝返回 - err=%v\n", m.logPrefix(), err)
-		return "", &PermissionError{
+		return "", &types.PermissionError{
 			Message: "查询结果校验失败（结果格式异常），已阻止返回数据。请重试或联系管理员。",
 			Objects: []string{},
 		}
@@ -158,7 +160,11 @@ func (m *PermissionMiddleware) applyQueryResultFilterMasked(ctx context.Context,
 	beforeColCount := len(out.Columns)
 	beforeRowCount := len(out.Data)
 	origins := resolveColumnOriginsForNames(sql, out.Columns, m.Scope)
-	masker.MaskQueryOutput(&out, tables, origins, m.Scope)
+	var filter guard.ColumnFilter
+	if m.Scope != nil {
+		filter = m.Scope
+	}
+	masker.MaskQueryOutput(&out, tables, origins, filter)
 	// 候选策略 2：高敏感列名整列脱敏（shadow 只记指标，enforce 才替换）。
 	if candidateColumns := candidateMaskHighRiskColumns(sec, out.Columns, origins, masker); len(candidateColumns) > 0 {
 		redactQueryOutputColumns(&out, candidateColumns)
@@ -170,20 +176,20 @@ func (m *PermissionMiddleware) applyQueryResultFilterMasked(ctx context.Context,
 			m.logPrefix(), beforeColCount, len(out.Columns), removedCount, beforeRowCount, len(out.Data))
 	}
 	if masker.HasRules() {
-		recordMaskEvent(StageTool, "query_result")
+		guard.RecordMaskEvent(guard.StageTool, "query_result")
 	}
 	refreshQueryOutputStats(&out)
 
 	data, err := json.Marshal(out)
 	if err != nil {
-		recordSecurityEvent(StageTool, "mask", "deny")
+		guard.RecordSecurityEvent(guard.StageTool, "mask", "deny")
 		return "", err
 	}
 	return string(data), nil
 }
 
 // refreshQueryOutputStats 在列过滤/脱敏后刷新计数与字节估算。
-func refreshQueryOutputStats(out *QueryOutput) {
+func refreshQueryOutputStats(out *types.QueryOutput) {
 	if out == nil {
 		return
 	}
@@ -231,7 +237,7 @@ func (m *PermissionMiddleware) applyStreamQueryResultFilter(reader *schema.Strea
 	if strings.Contains(rawResult, `"error":true`) {
 		return schema.StreamReaderFromArray([]string{rawResult})
 	}
-	var output QueryOutput
+	var output types.QueryOutput
 	if err := json.Unmarshal([]byte(rawResult), &output); err != nil {
 		log.Printf("%s [过滤] query_data(stream) 结果解析失败，按 fail-closed 拒绝返回 - err=%v\n", m.logPrefix(), err)
 		return schema.StreamReaderFromArray([]string{`{"error":true,"message":"查询结果校验失败（结果格式异常），已阻止返回数据，请重试。"}`})

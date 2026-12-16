@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -17,11 +19,11 @@ import (
 	"websql/internal/app/system"
 	"websql/internal/logger"
 	"websql/internal/pkg/appctx"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
 	"websql/internal/pkg/safego"
 
 	"github.com/cloudwego/eino/schema"
-	"github.com/gin-gonic/gin"
 )
 
 // AIAnalyzeRequest 前端提交的 AI 分析请求
@@ -51,24 +53,24 @@ const aiAnalyzeMaxItems = 300
 //   - 传入数据超过 300 条时截断，避免 token 超限
 //   - 不调用工具，直接基于传入数据分析，响应快、风险低
 //   - 客户端断开连接时通过 context cancel 中止生成
-func AIAnalyze(c *gin.Context) {
+func AIAnalyze(w http.ResponseWriter, r *http.Request) {
 	var req AIAnalyzeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.WriteErr(c, 200, 500, "参数解析失败："+err.Error())
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		response.WriteErr(w, 200, 500, "参数解析失败："+err.Error())
 		return
 	}
 
 	// connId 兜底：优先用请求体里的，再用 appctx 取（兼容 query/form）
 	if req.ConnID == "" {
-		req.ConnID = appctx.Ctx.GetConnID(c)
+		req.ConnID = appctx.GetConnID(r)
 	}
 
 	if req.Kind != "variables" && req.Kind != "status" {
-		response.WriteErr(c, 200, 500, "非法的分析类型： "+req.Kind)
+		response.WriteErr(w, 200, 500, "非法的分析类型： "+req.Kind)
 		return
 	}
 	if len(req.Data) == 0 {
-		response.WriteErr(c, 200, 500, "当前没有可分析的数据")
+		response.WriteErr(w, 200, 500, "当前没有可分析的数据")
 		return
 	}
 
@@ -92,16 +94,16 @@ func AIAnalyze(c *gin.Context) {
 
 	aiCfg := system.GetSelectedModelConfig("")
 	if aiCfg == nil || aiCfg.ApiKey == "" || aiCfg.BaseURL == "" {
-		response.WriteErr(c, 200, 500, "AI 模型未配置，请联系管理员在系统设置中配置 AI 模型")
+		response.WriteErr(w, 200, 500, "AI 模型未配置，请联系管理员在系统设置中配置 AI 模型")
 		return
 	}
 
 	// SSE 响应头
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Header("X-Accel-Buffering", "no")
-	c.Writer.Flush()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	httpx.Flush(w)
 
 	var mu sync.Mutex
 	dead := false
@@ -112,8 +114,8 @@ func AIAnalyze(c *gin.Context) {
 		if dead {
 			return
 		}
-		fmt.Fprintf(c.Writer, "data: %s\n\n", data)
-		c.Writer.Flush()
+		fmt.Fprintf(w, "data: %s\n\n", data)
+		httpx.Flush(w)
 	}
 
 	flush := func(chunk agentv2.StreamChunk) {
@@ -134,21 +136,21 @@ func AIAnalyze(c *gin.Context) {
 			case <-ticker.C:
 				mu.Lock()
 				if !dead {
-					c.Writer.WriteString("data: \n\n")
-					c.Writer.Flush()
+					_, _ = io.WriteString(w, "data: \n\n")
+					httpx.Flush(w)
 				}
 				mu.Unlock()
 			}
 		}
 	})
 
-	// 总超时 5 分钟，覆盖大多数模型响应
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	// 总超时 5 分钟，覆盖大多数模型响应（基于请求上下文派生，客户端断开可取消）
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 
 	// 客户端断开时中止生成
 	safego.GoWithName("monitor-ai-ctx-watch", func() {
-		<-c.Request.Context().Done()
+		<-r.Context().Done()
 		mu.Lock()
 		dead = true
 		mu.Unlock()
@@ -157,7 +159,7 @@ func AIAnalyze(c *gin.Context) {
 
 	cm, err := agentv2.BuildChatModel(ctx, aiCfg)
 	if err != nil {
-		logger.PrintErrf("创建监控分析模型失败", err)
+		logger.Errorf("创建监控分析模型失败: %v", err)
 		flush(agentv2.StreamChunk{Type: "error", Content: "AI 模型初始化失败: " + err.Error()})
 		flush(agentv2.StreamChunk{Type: "done"})
 		return
@@ -173,7 +175,7 @@ func AIAnalyze(c *gin.Context) {
 
 	sr, err := cm.Stream(ctx, msgs)
 	if err != nil {
-		logger.PrintErrf("监控分析流式调用失败", err)
+		logger.Errorf("监控分析流式调用失败: %v", err)
 		flush(agentv2.StreamChunk{Type: "error", Content: "AI 调用失败: " + err.Error()})
 		flush(agentv2.StreamChunk{Type: "done"})
 		return

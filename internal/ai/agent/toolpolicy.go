@@ -13,6 +13,8 @@ import (
 	"context"
 	"strings"
 
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 	admin "websql/internal/app/admin"
 )
 
@@ -108,13 +110,13 @@ func isWriteCapability(name string) bool {
 // 也不能绕过工具注册阶段的能力裁剪。
 func (m *PermissionMiddleware) denyByCapability(toolName string) error {
 	if m == nil || m.Scope == nil {
-		return &PermissionError{Message: "缺少权限上下文，已拒绝工具执行", Objects: []string{toolName}}
+		return &types.PermissionError{Message: "缺少权限上下文，已拒绝工具执行", Objects: []string{toolName}}
 	}
 	switch toolName {
 	case "exec_sql":
 		// AI 数据写：必须满足双门槛（兼容期沿用 allow_modify）
 		if !m.Scope.CanAIModifyData() {
-			return &PermissionError{
+			return &types.PermissionError{
 				Message: "当前角色未开放 AI 数据修改权限（需同时允许修改数据与允许 AI 对话修改数据）",
 				Objects: []string{},
 			}
@@ -122,7 +124,7 @@ func (m *PermissionMiddleware) denyByCapability(toolName string) error {
 	case "execute", "write_file", "edit_file":
 		// 代码/文件能力保持既有 allow_modify 语义，不引入新开关
 		if !m.Scope.AllowModify {
-			return &PermissionError{
+			return &types.PermissionError{
 				Message: "当前角色禁止修改数据（含写操作与命令执行），无法执行该工具",
 				Objects: []string{},
 			}
@@ -132,7 +134,7 @@ func (m *PermissionMiddleware) denyByCapability(toolName string) error {
 		// 与 execute/write_file 同一 allow_modify 门槛，并额外要求 AI 数据写能力
 		//（避免只读/仅经典写角色通过代码绕过 AI 写策略）。
 		if !m.Scope.AllowModify || !m.Scope.CanAIModifyData() {
-			return &PermissionError{
+			return &types.PermissionError{
 				Message: "当前角色未开放 AI 数据修改与代码执行权限，无法使用高级导出",
 				Objects: []string{},
 			}
@@ -168,12 +170,12 @@ func (m *PermissionMiddleware) resolveRunScopedMiddleware(ctx context.Context, t
 	if sec.Profile.RequiresRevisionLease() {
 		current, fresh := admin.SnapshotPermissionRevision()
 		if !fresh {
-			recordSecurityEvent(StageRevision, toolName, "deny")
-			return nil, sec, &PermissionError{Message: "权限修订号不可信（租约过期），已暂停数据工具"}
+			guard.RecordSecurityEvent(guard.StageRevision, toolName, "deny")
+			return nil, sec, &types.PermissionError{Message: "权限修订号不可信（租约过期），已暂停数据工具"}
 		}
 		if current != sec.Revision {
-			recordSecurityEvent(StageRevision, toolName, "changed")
-			return nil, sec, &PermissionError{Message: "权限已发生变化，本次操作已失效，请重新发起"}
+			guard.RecordSecurityEvent(guard.StageRevision, toolName, "changed")
+			return nil, sec, &types.PermissionError{Message: "权限已发生变化，本次操作已失效，请重新发起"}
 		}
 	}
 	if isDataTool(toolName) && !sec.DataToolsAllowed() {
@@ -185,8 +187,8 @@ func (m *PermissionMiddleware) resolveRunScopedMiddleware(ctx context.Context, t
 		} else if sec.RestrictWrites && isWriteCapability(toolName) {
 			reason = "本轮输入触发安全策略，已禁止写操作"
 		}
-		recordSecurityEvent(StageTool, toolName, "deny")
-		return nil, sec, &PermissionError{Message: reason, Objects: []string{}}
+		guard.RecordSecurityEvent(guard.StageTool, toolName, "deny")
+		return nil, sec, &types.PermissionError{Message: reason, Objects: []string{}}
 	}
 
 	if !isDataTool(toolName) {
@@ -198,10 +200,10 @@ func (m *PermissionMiddleware) resolveRunScopedMiddleware(ctx context.Context, t
 	targetConnID := resolveConnID(sec.DefaultConnID, rawConn, connLookup)
 	scope, err := sec.ScopeFor(targetConnID)
 	if err != nil {
-		recordSecurityEvent(StageTool, toolName, "deny")
+		guard.RecordSecurityEvent(guard.StageTool, toolName, "deny")
 		return nil, sec, err
 	}
-	recordSecurityEvent(StageScope, toolName, "allow")
+	guard.RecordSecurityEvent(guard.StageScope, toolName, "allow")
 	return m.forScope(scope), sec, nil
 }
 

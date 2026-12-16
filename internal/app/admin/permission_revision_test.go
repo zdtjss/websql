@@ -2,6 +2,7 @@ package admin
 
 import (
 	"testing"
+	"websql/internal/pkg/dbaccess"
 
 	"github.com/jmoiron/sqlx"
 	_ "modernc.org/sqlite"
@@ -25,8 +26,8 @@ func setupRevisionDB(t *testing.T) *sqlx.DB {
 	if _, err := db.Exec(`insert into t_permission_revision (id, revision) values (1, 0)`); err != nil {
 		t.Fatalf("初始化修订号失败：%v", err)
 	}
-	Init(db)
-	t.Cleanup(func() { Init(nil) })
+	dbaccess.Init(db)
+	t.Cleanup(func() { dbaccess.Init(nil) })
 	return db
 }
 

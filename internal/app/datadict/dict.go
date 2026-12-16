@@ -3,7 +3,9 @@ package datadict
 import (
 	"database/sql"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"strings"
 	"time"
 
@@ -11,10 +13,10 @@ import (
 	"websql/internal/dialect"
 	"websql/internal/logger"
 	"websql/internal/pkg/appctx"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
 	"websql/internal/pkg/sanitize"
 
-	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -28,14 +30,14 @@ type DictTable struct {
 }
 
 type DictColumn struct {
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	Nullable    bool   `json:"nullable"`
-	PrimaryKey  bool   `json:"primaryKey"`
-	DefaultVal  string `json:"defaultValue"`
-	Comment     string `json:"comment"`
-	Position    int    `json:"position"`
-	MaxLength   int    `json:"maxLength"`
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	Nullable   bool   `json:"nullable"`
+	PrimaryKey bool   `json:"primaryKey"`
+	DefaultVal string `json:"defaultValue"`
+	Comment    string `json:"comment"`
+	Position   int    `json:"position"`
+	MaxLength  int    `json:"maxLength"`
 }
 
 type DictIndex struct {
@@ -52,12 +54,12 @@ type DictExport struct {
 	Tables      []DictTable `json:"tables"`
 }
 
-func GenerateDict(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	schema := c.PostForm("schema")
-	tablesStr := c.PostForm("tables")
+func GenerateDict(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	schema := httpx.PostForm(r, "schema")
+	tablesStr := httpx.PostForm(r, "tables")
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 
@@ -84,7 +86,7 @@ func GenerateDict(c *gin.Context) {
 		dict.Tables = append(dict.Tables, dt)
 	}
 
-	response.WriteOK(c, dict)
+	response.WriteOK(w, dict)
 }
 
 func buildDictTable(conn *sqlx.DB, dbType, schema, table string) DictTable {
@@ -104,7 +106,7 @@ func buildDictTable(conn *sqlx.DB, dbType, schema, table string) DictTable {
 	case "oracle":
 		rows, err := conn.Queryx(colSQL, "notexists", table)
 		if err != nil {
-			logger.PrintErrf("获取列信息失败: %v", err)
+			logger.Errorf("获取列信息失败: %v", err)
 			return dt
 		}
 		defer rows.Close()
@@ -140,7 +142,7 @@ func buildDictTable(conn *sqlx.DB, dbType, schema, table string) DictTable {
 		var cols []MCol
 		err := conn.Select(&cols, colSQL, schema, table)
 		if err != nil {
-			logger.PrintErrf("获取列信息失败: %v", err)
+			logger.Errorf("获取列信息失败: %v", err)
 			return dt
 		}
 		for _, c := range cols {
@@ -217,12 +219,12 @@ func buildDictTable(conn *sqlx.DB, dbType, schema, table string) DictTable {
 	return dt
 }
 
-func ExportDictHTML(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	schema := c.PostForm("schema")
-	tablesStr := c.PostForm("tables")
+func ExportDictHTML(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	schema := httpx.PostForm(r, "schema")
+	tablesStr := httpx.PostForm(r, "tables")
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 
@@ -249,9 +251,9 @@ func ExportDictHTML(c *gin.Context) {
 	}
 
 	html := generateDictHTML(dict, false)
-	c.Header("Content-Type", "text/html;charset=utf-8")
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=datadict_%s.html", schema))
-	c.Writer.WriteString(html)
+	w.Header().Set("Content-Type", "text/html;charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=datadict_%s.html", schema))
+	_, _ = io.WriteString(w, html)
 }
 
 func generateDictHTML(dict *DictExport, forPrint bool) string {
@@ -407,12 +409,12 @@ func generateDictHTML(dict *DictExport, forPrint bool) string {
 	return buf.String()
 }
 
-func ExportDictPDF(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	schema := c.PostForm("schema")
-	tablesStr := c.PostForm("tables")
+func ExportDictPDF(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	schema := httpx.PostForm(r, "schema")
+	tablesStr := httpx.PostForm(r, "tables")
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 
@@ -439,16 +441,16 @@ func ExportDictPDF(c *gin.Context) {
 	}
 
 	html := generateDictHTML(dict, true)
-	c.Header("Content-Type", "text/html;charset=utf-8")
-	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=datadict_%s.html", schema))
-	c.Writer.WriteString(html)
+	w.Header().Set("Content-Type", "text/html;charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=datadict_%s.html", schema))
+	_, _ = io.WriteString(w, html)
 }
 
-func GetDictTables(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	schema := c.Query("schema")
+func GetDictTables(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	schema := httpx.Query(r, "schema")
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 
@@ -472,7 +474,7 @@ func GetDictTables(c *gin.Context) {
 		briefs = append(briefs, TableBrief{Name: table, Comment: comment, Rows: rows})
 	}
 
-	response.WriteOK(c, map[string]any{"tables": briefs})
+	response.WriteOK(w, map[string]any{"tables": briefs})
 }
 
 func getDictTables(conn *sqlx.DB, dbType, schema string) []string {
@@ -485,7 +487,7 @@ func getDictTables(conn *sqlx.DB, dbType, schema string) []string {
 	case "oracle":
 		rows, err := conn.Query(sqlTmpl, "notexists")
 		if err != nil {
-			logger.PrintErrf("获取表列表失败: %v", err)
+			logger.Errorf("获取表列表失败: %v", err)
 			return result
 		}
 		defer rows.Close()
@@ -501,7 +503,7 @@ func getDictTables(conn *sqlx.DB, dbType, schema string) []string {
 	default:
 		rows, err := conn.Query(sqlTmpl, schema)
 		if err != nil {
-			logger.PrintErrf("获取表列表失败: %v", err)
+			logger.Errorf("获取表列表失败: %v", err)
 			return result
 		}
 		defer rows.Close()

@@ -319,13 +319,13 @@ func dataChartToExcel(dc DataChart, sheet string, headers []string, rows int, t 
 		title = headers[dc.YCols[0]]
 	}
 	ch := &excelize.Chart{
-		Type:      excelChartType(dc.Type),
-		Series:    series,
-		Title:     excelize.ChartTitle{Paragraph: []excelize.RichTextRun{{Text: title, Font: &excelize.Font{Bold: true, Size: 12, Family: t.FontFamily}}}},
-		Legend:    excelize.ChartLegend{Position: "bottom"},
-		Dimension: excelize.ChartDimension{Width: 620, Height: 400},
-		PlotArea:  excelize.ChartPlotArea{ShowVal: rows <= 12 && ct != "pie" && ct != "donut", ShowPercent: ct == "pie" || ct == "donut"},
-		YAxis:     excelize.ChartAxis{MajorGridLines: true},
+		Type:         excelChartType(dc.Type),
+		Series:       series,
+		Title:        excelize.ChartTitle{Paragraph: []excelize.RichTextRun{{Text: title, Font: &excelize.Font{Bold: true, Size: 12, Family: t.FontFamily}}}},
+		Legend:       excelize.ChartLegend{Position: "bottom"},
+		Dimension:    excelize.ChartDimension{Width: 620, Height: 400},
+		PlotArea:     excelize.ChartPlotArea{ShowVal: rows <= 12 && ct != "pie" && ct != "donut", ShowPercent: ct == "pie" || ct == "donut"},
+		YAxis:        excelize.ChartAxis{MajorGridLines: true},
 		ShowBlanksAs: "gap",
 	}
 	if ct == "donut" {

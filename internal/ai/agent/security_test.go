@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"websql/internal/ai/agent/sqlutil"
+	"websql/internal/ai/agent/types"
 )
 
 // ──────────────────────────────────────────────────────────────
@@ -348,11 +349,11 @@ func TestDoubleCheckHighRiskExec(t *testing.T) {
 				t.Errorf("Expected deny, got allow")
 			}
 			if !tt.wantOK && err != nil {
-				permErr, ok := err.(*PermissionError)
+				permErr, ok := err.(*types.PermissionError)
 				if !ok {
-					t.Errorf("Expected *PermissionError, got %T", err)
+					t.Errorf("Expected *types.PermissionError, got %T", err)
 				} else if len(permErr.Objects) == 0 {
-					t.Error("PermissionError.Objects should list denied tables")
+					t.Error("types.PermissionError.Objects should list denied tables")
 				}
 			}
 		})

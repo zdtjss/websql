@@ -21,7 +21,7 @@
   WEBSQL_PIP_INDEX_URL       pip 索引地址（内网镜像，等价 --index-url）
 
 注意: 本文件是运行时版本、平台三元组与依赖清单的唯一定义处，
-      scripts/build_desktop.py（内置模式）与测试直接引用，不要再重复维护。
+      scripts/build_release.py（打包脚本）与测试直接引用，不要再重复维护。
 """
 
 import argparse
@@ -50,7 +50,7 @@ PYTHON_ENV_OVERRIDE = "WEBSQL_PYTHON"
 MIN_PYTHON_VERSION = (3, 10)
 MIN_PYTHON_VERSION_STR = "3.10"
 
-# 与 skills/*/requirements.txt 及 build_desktop.py 的内置模式保持一致
+# 与 skills/*/requirements.txt 及 build_release.py 的内置模式保持一致
 PIP_DEPS = [
     "python-pptx==1.0.2", "python-docx==1.2.0", "docxtpl==0.20.2",
     "matplotlib==3.11.2", "numpy==2.5.2", "Pillow==12.3.0",

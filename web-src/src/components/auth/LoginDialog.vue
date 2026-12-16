@@ -102,7 +102,7 @@ function login() {
         loginForm.value = {}
         dialogVisible.value = false
         emit('login-success', resp.data.data)
-        ElMessage('登陆成功')
+        ElMessage('登录成功')
         restoreFromBackend().then(navigateAfterLogin)
       }).catch(() => {
       }).finally(() => {
@@ -124,7 +124,7 @@ function loginByToken(token) {
       logining.value = false
       dialogVisible.value = false
       emit('login-success', resp.data.data)
-      ElMessage('登陆成功')
+      ElMessage('登录成功')
       navigateAfterLogin()
     } else {
       console.error('[LoginDialog] 登录失败 - code:', resp.data.code)
@@ -156,7 +156,7 @@ async function loginBio() {
       logining.value = false
       dialogVisible.value = false
       emit('login-success', resp.data.data)
-      ElMessage('登陆成功')
+      ElMessage('登录成功')
       navigateAfterLogin()
     } else {
       console.error('[LoginDialog] bio登录失败 - code:', resp.data.code)

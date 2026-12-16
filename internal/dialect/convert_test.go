@@ -7,11 +7,11 @@ import (
 
 func convert(t *testing.T, dbType, colType string, val any, overSign bool) any {
 	t.Helper()
-	got := ConvertValue(dbType, &colType, &val, overSign)
+	got := ConvertValue(dbType, &colType, val, overSign)
 	if got == nil {
 		t.Fatalf("%s 转换返回 nil", colType)
 	}
-	return *got
+	return got
 }
 
 // 高精度 DECIMAL/NUMBER 不能被 float64 截断，必须保留原始文本（overSign=true 时加 s: 标记）。

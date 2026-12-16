@@ -10,12 +10,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/database"
 	"websql/internal/logger"
 	"websql/internal/pkg/crypto"
 	"websql/internal/pkg/idgen"
+	"websql/internal/pkg/safego"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -194,7 +197,7 @@ func LoadSSHConfig(connID string) *SSHTunnelConfig {
 		return cached
 	}
 
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return nil
 	}
@@ -211,7 +214,7 @@ func LoadSSHConfig(connID string) *SSHTunnelConfig {
 
 	cfg := &SSHTunnelConfig{}
 	if err := json.Unmarshal([]byte(raw), cfg); err != nil {
-		logger.PrintErrf("解析 SSH 配置失败: %s", err, connID)
+		logger.Errorf("解析 SSH 配置失败 connId=%s: %v", connID, err)
 		return nil
 	}
 	// 口令加密存储：解密失败按未配置处理，避免用错误口令反复重试
@@ -219,7 +222,7 @@ func LoadSSHConfig(connID string) *SSHTunnelConfig {
 		if plain, decErr := crypto.AESDecode(cfg.Password); decErr == nil {
 			cfg.Password = plain
 		} else {
-			logger.PrintErrf("SSH 口令解密失败: %s", decErr, connID)
+			logger.Errorf("SSH 口令解密失败 connId=%s: %v", connID, decErr)
 			cfg.Password = ""
 		}
 	}
@@ -242,7 +245,7 @@ func SaveSSHConfig(connID string, cfg *SSHTunnelConfig) error {
 	if connID == "" {
 		return fmt.Errorf("连接 ID 为空")
 	}
-	db := getDB()
+	db := dbaccess.Get()
 	if db == nil {
 		return fmt.Errorf("管理库未初始化")
 	}
@@ -295,14 +298,14 @@ func SaveSSHConfig(connID string, cfg *SSHTunnelConfig) error {
 
 // DeleteSSHConfig 删除连接时清理 SSH 配置。
 func DeleteSSHConfig(connID string) {
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil || connID == "" {
 		return
 	}
 	invalidateSSHConfig(connID)
 	CloseTunnel(connID)
 	if err := deleteSSHConfigRow(db, connID); err != nil {
-		logger.PrintErrf("清理 SSH 配置失败: %s", err, connID)
+		logger.Errorf("清理 SSH 配置失败 connId=%s: %v", connID, err)
 	}
 }
 
@@ -341,7 +344,12 @@ type tunnelEntry struct {
 	client   sshClient
 	local    string
 	target   string
+	// aliveAt 最近一次 keepalive 成功时间（UnixNano），用于短时间复用存活状态，
+	// 避免每个 HTTP 请求都同步等待一次 SSH keepalive RTT。
+	aliveAt atomic.Int64
 }
+
+const tunnelAliveCacheTTL = 30 * time.Second
 
 var tunnelMgr = struct {
 	sync.Mutex
@@ -432,7 +440,8 @@ func EnsureTunnel(connID, dbType, rawURL string) (string, error) {
 	}
 
 	newEntry := &tunnelEntry{listener: listener, client: client, local: listener.Addr().String(), target: target}
-	go serveTunnel(connID, newEntry)
+	newEntry.aliveAt.Store(time.Now().UnixNano())
+	safego.GoWithName("ssh-tunnel-serve", func() { serveTunnel(connID, newEntry) })
 
 	tunnelMgr.Lock()
 	tunnelMgr.m[connID] = newEntry
@@ -443,12 +452,21 @@ func EnsureTunnel(connID, dbType, rawURL string) (string, error) {
 }
 
 // tunnelAlive 用 keepalive 探测 SSH 连接是否仍然可用。
+// 30 秒内成功探测过直接复用结果，避免每个请求都增加一次同步 RTT。
 func tunnelAlive(entry *tunnelEntry) bool {
 	if entry == nil || entry.client == nil {
 		return false
 	}
+	now := time.Now()
+	if last := entry.aliveAt.Load(); last > 0 && now.Sub(time.Unix(0, last)) < tunnelAliveCacheTTL {
+		return true
+	}
 	_, _, err := entry.client.SendRequest("keepalive@openssh.com", true, nil)
-	return err == nil
+	if err != nil {
+		return false
+	}
+	entry.aliveAt.Store(now.UnixNano())
+	return true
 }
 
 // serveTunnel 接受本地连接并转发到目标数据库地址。
@@ -458,15 +476,15 @@ func serveTunnel(connID string, entry *tunnelEntry) {
 		if err != nil {
 			return // 监听器已关闭
 		}
-		go func(local net.Conn) {
+		safego.GoWithName("ssh-tunnel-forward", func() {
 			remote, dialErr := entry.client.Dial("tcp", entry.target)
 			if dialErr != nil {
-				logger.PrintErrf("SSH 隧道转发失败: %s", dialErr, connID)
+				logger.Errorf("SSH 隧道转发失败 connId=%s: %v", connID, dialErr)
 				_ = local.Close()
 				return
 			}
 			pipeBoth(local, remote)
-		}(local)
+		})
 	}
 }
 
@@ -488,8 +506,14 @@ func pipeBoth(a, b net.Conn) {
 		}
 		done <- struct{}{}
 	}
-	go cp(a, b)
-	go cp(b, a)
+	safego.GoWithName("ssh-pipe", func() {
+		defer func() { done <- struct{}{} }()
+		cp(a, b)
+	})
+	safego.GoWithName("ssh-pipe", func() {
+		defer func() { done <- struct{}{} }()
+		cp(b, a)
+	})
 	<-done
 	_ = a.Close()
 	_ = b.Close()
@@ -563,7 +587,8 @@ func OpenEphemeralTunnel(cfg *SSHTunnelConfig, dbType, rawURL string) (string, f
 	}
 
 	entry := &tunnelEntry{listener: listener, client: client, local: listener.Addr().String(), target: target}
-	go serveTunnel("ephemeral", entry)
+	entry.aliveAt.Store(time.Now().UnixNano())
+	safego.GoWithName("ssh-tunnel-serve", func() { serveTunnel("ephemeral", entry) })
 
 	forwarded, err := rewriteURLForTunnel(rawURL, dbType, entry.local)
 	if err != nil {

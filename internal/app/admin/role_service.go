@@ -3,6 +3,7 @@ package admin
 import (
 	"fmt"
 	"strings"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/pkg/lazyinit"
 )
@@ -33,7 +34,7 @@ var defaultRole = &lazyinit.Holder[RoleService]{}
 
 func getDefaultRole() RoleService {
 	return defaultRole.Get(func() RoleService {
-		return NewRoleService(NewRoleRepo(getDB()))
+		return NewRoleService(NewRoleRepo(dbaccess.Get()))
 	})
 }
 

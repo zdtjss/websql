@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/adk/filesystem"
@@ -337,7 +339,7 @@ func recoveryHintWithSkillMeta(ctx context.Context, toolName, args string, err e
 		return ""
 	}
 	// 0. 权限拒绝：明确告知模型不要重试或绕过
-	var permErr *PermissionError
+	var permErr *types.PermissionError
 	if errors.As(err, &permErr) {
 		return "权限不足，属于安全策略拒绝而非 SQL 错误。禁止重试相同操作，禁止改用其他表、视图、子查询或工具绕过；" +
 			"请直接向用户说明缺少哪些表/字段/操作的权限，并建议联系管理员开通。"
@@ -562,7 +564,7 @@ func (m *ToolCallLoggingMiddleware) WrapInvokableToolCall(
 		if ic, ok := ctx.Value(contextKeyIteration{}).(*int); ok && ic != nil {
 			iterNum = *ic
 		}
-		argsPreview := safeTextSummary(argumentsInJSON)
+		argsPreview := guard.SafeTextSummary(argumentsInJSON)
 		log.Printf("[ToolCall] 开始调用 - iter=%d, name=%s, callID=%s, args{%s}\n",
 			iterNum, tCtx.Name, tCtx.CallID, argsPreview)
 
@@ -592,7 +594,7 @@ func (m *ToolCallLoggingMiddleware) WrapStreamableToolCall(
 		if ic, ok := ctx.Value(contextKeyIteration{}).(*int); ok && ic != nil {
 			iterNum = *ic
 		}
-		argsPreview := safeTextSummary(argumentsInJSON)
+		argsPreview := guard.SafeTextSummary(argumentsInJSON)
 		log.Printf("[ToolCall:Stream] 开始调用 - iter=%d, name=%s, callID=%s, args{%s}\n",
 			iterNum, tCtx.Name, tCtx.CallID, argsPreview)
 

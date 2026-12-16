@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"websql/internal/ai/agent/types"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/tool"
@@ -108,6 +109,6 @@ func TestToolDispatch_ExecSQLCapabilityDeniedSyncAndStream(t *testing.T) {
 }
 
 func isPermissionError(err error) bool {
-	var permErr *PermissionError
+	var permErr *types.PermissionError
 	return errors.As(err, &permErr)
 }

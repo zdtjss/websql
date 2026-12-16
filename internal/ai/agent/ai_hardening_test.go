@@ -10,7 +10,10 @@ import (
 	"testing"
 
 	"websql/internal/ai/agent/export"
+	"websql/internal/ai/agent/guard"
+	promptpkg "websql/internal/ai/agent/prompt"
 	"websql/internal/ai/agent/sqlutil"
+	"websql/internal/ai/agent/types"
 	"websql/internal/ai/agent/uploadstore"
 
 	"github.com/cloudwego/eino/adk"
@@ -140,9 +143,9 @@ func TestDoubleCheckReadAccess(t *testing.T) {
 	if err == nil {
 		t.Fatal("无权表应被拦截，实际放行")
 	}
-	var pe *PermissionError
+	var pe *types.PermissionError
 	if !errors.As(err, &pe) {
-		t.Fatalf("错误类型应为 *PermissionError，实际 %T", err)
+		t.Fatalf("错误类型应为 *types.PermissionError，实际 %T", err)
 	}
 	if len(permErrorObjects(err)) != 1 || permErrorObjects(err)[0] != "secret" {
 		t.Errorf("拦截对象应为 secret，实际 %v", pe.Objects)
@@ -162,7 +165,7 @@ func TestApplyQueryResultFilter_FailClosed(t *testing.T) {
 	mw := &PermissionMiddleware{Scope: newRemoteScope(nil, map[string][]string{"orders": {"id"}})}
 
 	// 正常结果：按列过滤
-	payload, _ := json.Marshal(QueryOutput{
+	payload, _ := json.Marshal(types.QueryOutput{
 		Columns: []string{"id", "amount"},
 		Data:    []map[string]any{{"id": 1, "amount": 999}},
 		Count:   1,
@@ -171,7 +174,7 @@ func TestApplyQueryResultFilter_FailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("正常结果不应报错：%v", err)
 	}
-	var out QueryOutput
+	var out types.QueryOutput
 	if err := json.Unmarshal([]byte(filtered), &out); err != nil {
 		t.Fatalf("结果应为合法 JSON：%v", err)
 	}
@@ -260,10 +263,10 @@ func TestCheckConnScope(t *testing.T) {
 // ─── 7. per-run 状态隔离 ─────────────────────────────────────
 
 func TestDynamicPromptMiddleware_ContextIsolation(t *testing.T) {
-	mw := NewDynamicPromptMiddleware()
+	mw := promptpkg.NewDynamicPromptMiddleware()
 
 	// Run A 的提示词
-	ctxA := WithRunPrompt(context.Background(), "PROMPT-A")
+	ctxA := promptpkg.WithRunPrompt(context.Background(), "PROMPT-A")
 	runA := &adk.ChatModelAgentContext{Instruction: "original"}
 	_, runA, err := mw.BeforeAgent(ctxA, runA)
 	if err != nil || runA.Instruction != "PROMPT-A" {
@@ -271,7 +274,7 @@ func TestDynamicPromptMiddleware_ContextIsolation(t *testing.T) {
 	}
 
 	// Run B 的提示词不应受 A 影响（中间件无共享状态）
-	ctxB := WithRunPrompt(context.Background(), "PROMPT-B")
+	ctxB := promptpkg.WithRunPrompt(context.Background(), "PROMPT-B")
 	runB := &adk.ChatModelAgentContext{Instruction: "original"}
 	_, runB, err = mw.BeforeAgent(ctxB, runB)
 	if err != nil || runB.Instruction != "PROMPT-B" {
@@ -355,7 +358,7 @@ func testRunContext(mw *PermissionMiddleware) context.Context {
 		UserID:        mw.Scope.UserID,
 		DefaultConnID: mw.Scope.ConnID,
 		Scopes:        map[string]*PermissionScope{mw.Scope.ConnID: mw.Scope},
-		Masker:        NewNoopMasker(),
+		Masker:        guard.NewNoopMasker(),
 	}
 	return WithRunSecurity(context.Background(), sec)
 }
@@ -384,7 +387,7 @@ func TestToolDispatch_UnregisteredToolDenied(t *testing.T) {
 			}
 			_, callErr := ep(ctx, "{}")
 			if tc.wantDeny {
-				var pe *PermissionError
+				var pe *types.PermissionError
 				if callErr == nil || !errors.As(callErr, &pe) {
 					t.Errorf("未登记工具 %s 应按 fail-closed 拒绝，实际 err=%v", tc.name, callErr)
 				}

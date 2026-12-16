@@ -3,8 +3,6 @@ package admin
 import (
 	"sync"
 	"time"
-
-	"websql/internal/pkg/safego"
 )
 
 // powerCacheTTL 权限详情缓存的有效期。
@@ -19,6 +17,8 @@ type powerCacheEntry struct {
 	detailsLoaded bool
 	roles         []*Role
 	rolesLoaded   bool
+	power         []string
+	powerLoaded   bool
 	expiresAt     time.Time
 }
 
@@ -38,22 +38,16 @@ var powerCache = &powerDetailsCache{
 	entries: make(map[string]*powerCacheEntry, 64),
 }
 
-func init() {
-	// 后台定期清理过期条目，防止内存泄漏
-	safego.GoWithName("powercache-cleanup", func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			powerCache.mu.Lock()
-			now := time.Now()
-			for k, v := range powerCache.entries {
-				if now.After(v.expiresAt) {
-					delete(powerCache.entries, k)
-				}
-			}
-			powerCache.mu.Unlock()
+// cleanup 清理过期条目，防止内存泄漏（由 StartLifecycle 定时触发）。
+func (c *powerDetailsCache) cleanup() {
+	c.mu.Lock()
+	now := time.Now()
+	for k, v := range c.entries {
+		if now.After(v.expiresAt) {
+			delete(c.entries, k)
 		}
-	})
+	}
+	c.mu.Unlock()
 }
 
 // getDetails 从缓存读取权限详情，未命中或已过期返回 false。
@@ -105,6 +99,32 @@ func (c *powerDetailsCache) setRoles(userId string, roles []*Role) {
 	}
 	entry.roles = roles
 	entry.rolesLoaded = true
+	c.mu.Unlock()
+}
+
+// getPower 从缓存读取管理员连接列表投影。
+func (c *powerDetailsCache) getPower(userId string) ([]string, bool) {
+	c.mu.RLock()
+	entry, ok := c.entries[userId]
+	c.mu.RUnlock()
+	if !ok || time.Now().After(entry.expiresAt) || !entry.powerLoaded {
+		return nil, false
+	}
+	return entry.power, true
+}
+
+// setPower 写入管理员连接列表投影，并刷新 TTL。
+func (c *powerDetailsCache) setPower(userId string, power []string) {
+	c.mu.Lock()
+	entry := c.entries[userId]
+	if entry == nil {
+		entry = &powerCacheEntry{expiresAt: time.Now().Add(powerCacheTTL)}
+		c.entries[userId] = entry
+	} else {
+		entry.expiresAt = time.Now().Add(powerCacheTTL)
+	}
+	entry.power = power
+	entry.powerLoaded = true
 	c.mu.Unlock()
 }
 

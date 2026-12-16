@@ -10,18 +10,18 @@ import (
 // BackupProgress 描述一次备份任务的实时进度信息。
 // 进度数据仅保存在内存中（不持久化），任务完成或失败后 30 秒自动清理。
 type BackupProgress struct {
-	TaskId          string         `json:"taskId"`          // 任务唯一标识（雪花 ID）
-	ConnId          string         `json:"connId"`          // 连接 ID
-	Schema          string         `json:"schema"`          // 数据库 schema
-	Status          string         `json:"status"`          // running / completed / failed
-	TotalTables     int            `json:"totalTables"`     // 待备份表总数
-	ProcessedTables int            `json:"processedTables"` // 已处理表数
-	CurrentTable    string         `json:"currentTable"`    // 当前正在处理的表名
-	ExportedBytes   int64          `json:"exportedBytes"`   // 已导出字节数
-	StartedAt       int64          `json:"startedAt"`       // 开始时间（unix 毫秒）
-	FinishedAt      int64          `json:"finishedAt"`      // 结束时间（unix 毫秒，0 表示未结束）
-	Error           string         `json:"error,omitempty"` // 失败时的错误信息
-	Result          map[string]any `json:"result,omitempty"`// 完成时的最终结果，便于前端轮询直接拿到
+	TaskId          string         `json:"taskId"`           // 任务唯一标识（雪花 ID）
+	ConnId          string         `json:"connId"`           // 连接 ID
+	Schema          string         `json:"schema"`           // 数据库 schema
+	Status          string         `json:"status"`           // running / completed / failed
+	TotalTables     int            `json:"totalTables"`      // 待备份表总数
+	ProcessedTables int            `json:"processedTables"`  // 已处理表数
+	CurrentTable    string         `json:"currentTable"`     // 当前正在处理的表名
+	ExportedBytes   int64          `json:"exportedBytes"`    // 已导出字节数
+	StartedAt       int64          `json:"startedAt"`        // 开始时间（unix 毫秒）
+	FinishedAt      int64          `json:"finishedAt"`       // 结束时间（unix 毫秒，0 表示未结束）
+	Error           string         `json:"error,omitempty"`  // 失败时的错误信息
+	Result          map[string]any `json:"result,omitempty"` // 完成时的最终结果，便于前端轮询直接拿到
 }
 
 // progressStore 进度存储。使用 sync.Map 保证并发安全，

@@ -183,7 +183,7 @@ def prepare_agents_md() -> None:
 def build_backend(version: str, goarch: str) -> None:
     go = find_tool("go")
     prepare_agents_md()
-    ldflags = "-s -w -X internal/version.Version={}".format(version)
+    ldflags = "-s -w -X websql/internal/version.Version={}".format(version)
     env = {
         "CGO_ENABLED": "0",
         "GOOS": "linux",

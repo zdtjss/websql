@@ -9,14 +9,16 @@ package configexport
 import (
 	"fmt"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	admin "websql/internal/app/admin"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
 
-	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -259,24 +261,24 @@ func ddlFor(table string, d dialect) string {
 // ExportUserConfig GET /api/system/config/export?dialect=sqlite|mysql
 // 管理员导出全量用户配置为 SQL 文本，前端取 content 后触发浏览器下载。
 // dialect 省略时按当前管理库方言生成；显式指定用于跨方言迁移（如 SQLite 管理库导出给 MySQL/MariaDB 回灌）。
-func ExportUserConfig(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func ExportUserConfig(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
-	db := getDB()
-	d, ok := resolveDialect(c.Query("dialect"), detectDialect(db))
+	db := dbaccess.Get()
+	d, ok := resolveDialect(httpx.Query(r, "dialect"), detectDialect(db))
 	if !ok {
-		response.WriteErr(c, 200, 400, "不支持的目标方言，仅支持 sqlite / mysql（mariadb）")
+		response.WriteErr(w, 200, 400, "不支持的目标方言，仅支持 sqlite / mysql（mariadb）")
 		return
 	}
 	sqlText, err := buildExportSQL(db, d)
 	if err != nil {
 		log.Printf("[ConfigExport] 生成导出 SQL 失败: %v", err)
-		response.WriteErr(c, 200, 500, "导出失败")
+		response.WriteErr(w, 200, 500, "导出失败")
 		return
 	}
 	filename := "websql-user-config-" + d.token() + "-" + time.Now().Format("20060102-150405") + ".sql"
-	response.WriteOK(c, gin.H{"filename": filename, "content": sqlText})
+	response.WriteOK(w, map[string]any{"filename": filename, "content": sqlText})
 }
 
 // resolveDialect 解析前端指定的目标方言，空值回退到管理库方言。

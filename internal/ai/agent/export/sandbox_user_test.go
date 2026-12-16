@@ -8,6 +8,7 @@ import (
 
 // TestResolveReadPathForUserIsolation 验证 Agent 文件工具不能跨用户读取导出/工作区文件。
 func TestResolveReadPathForUserIsolation(t *testing.T) {
+	t.Chdir(t.TempDir())
 	owner := "phase2-owner"
 	other := "phase2-other"
 
@@ -36,6 +37,7 @@ func TestResolveReadPathForUserIsolation(t *testing.T) {
 // TestResolveSkillWritePathRejectsReservedDirs 技能产物可写共享 exports，
 // 但不得写 .meta/.owners/.codegen 等保留目录。
 func TestResolveSkillWritePathRejectsReservedDirs(t *testing.T) {
+	t.Chdir(t.TempDir())
 	user := "phase2-skill"
 	if _, err := resolveSkillWritePath(user, filepath.Join(cwdDir(), "exports", "skill-output.html")); err != nil {
 		t.Fatalf("正常产物路径应允许：%v", err)
@@ -49,6 +51,7 @@ func TestResolveSkillWritePathRejectsReservedDirs(t *testing.T) {
 
 // TestResolveWritePathForUserIsolation 验证写路径按用户隔离，不能改写其他用户文件或 .owners。
 func TestResolveWritePathForUserIsolation(t *testing.T) {
+	t.Chdir(t.TempDir())
 	owner := "phase2-owner-w"
 	other := "phase2-other-w"
 	ownerExports := filepath.Join(cwdDir(), "exports", "users", SandboxUserSegment(owner))

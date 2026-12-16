@@ -3,6 +3,7 @@ package agent
 import (
 	"strings"
 	"testing"
+	"websql/internal/ai/agent/types"
 )
 
 // ──────────────────────────────────────────────────────────────
@@ -661,10 +662,10 @@ func TestPermissionScope_DescribeForPrompt(t *testing.T) {
 	})
 }
 
-// ─── PermissionError ────────────────────────────────────────
+// ─── types.PermissionError ────────────────────────────────────────
 
 func TestPermissionError_Error(t *testing.T) {
-	e := &PermissionError{
+	e := &types.PermissionError{
 		Message: "权限不足",
 		Objects: []string{"users", "orders"},
 	}

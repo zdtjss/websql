@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"embed"
+	"errors"
 	"flag"
 	"io/fs"
 	"log"
@@ -16,10 +17,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
 	app "websql/internal/app"
 	connpkg "websql/internal/app/conn"
 	"websql/internal/app/monitor"
-	sqlhand "websql/internal/app/sql"
+	sqlhand "websql/internal/app/sqleditor"
 	"websql/internal/app/system"
 	"websql/internal/audit"
 	"websql/internal/config"
@@ -32,7 +34,7 @@ import (
 	"websql/internal/store"
 	"websql/internal/version"
 
-	"github.com/gin-gonic/gin"
+	"github.com/go-chi/chi/v5"
 )
 
 //go:embed migrations/sqlite/*.sql
@@ -44,7 +46,7 @@ var fullInitSQL []byte
 var (
 	port    *string
 	isHttps *bool
-	router  = gin.Default()
+	router  chi.Router
 )
 
 // setProcessTimezone 将进程本地时区固定为中国标准时间（UTC+8）。
@@ -70,8 +72,6 @@ func main() {
 	// 统一进程时区为中国标准时间（UTC+8），全局 time.Now() 自动产出北京时间串
 	setProcessTimezone()
 
-	gin.SetMode(gin.ReleaseMode)
-
 	// 日志按天轮转，最早初始化，确保后续所有日志都落盘到轮转文件
 	logutils.Init("./logs", "websql", 7)
 
@@ -79,7 +79,7 @@ func main() {
 	isHttps = flag.Bool("https", false, "")
 	flag.Parse()
 
-	router.MaxMultipartMemory = 30 * 1024 * 1024
+	router = chi.NewRouter()
 
 	database.InitMngtDbConn()
 	mngtDB := database.Mngtdb // 本地持有引用，后续传入 Container（过渡期仍需设置全局变量供 LoadConfigFromDB 等使用）
@@ -137,9 +137,8 @@ func main() {
 	// 启动后台指标采集任务（每 60 秒采集一次，供历史趋势查询）
 	monitor.StartMetricCollector()
 
-	// 构建应用依赖容器（注入管理库 DB 到各业务包）
-	container := app.NewContainerWithDB(mngtDB)
-	defer container.Close()
+	// 初始化应用基础设施（注入管理库 DB、启动显式生命周期任务）
+	app.Init(mngtDB)
 
 	// 启动时完成旧版扁平 AI 配置迁移（GET 接口保持只读）
 	system.MigrateLegacyAIConfig()
@@ -152,16 +151,17 @@ func main() {
 		*port = "443"
 	}
 	server := &http.Server{
-		Addr:           ":" + *port,
-		Handler:        router,
-		ReadTimeout:    30 * time.Second,
-		WriteTimeout:   0,
-		IdleTimeout:    120 * time.Second,
-		MaxHeaderBytes: 1 << 20,
+		Addr:              ":" + *port,
+		Handler:           router,
+		ReadTimeout:       30 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      10 * time.Minute,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	// 启动服务
-	go startServer(server, isHttps, port)
+	safego.GoWithName("http-server", func() { startServer(server, isHttps, port) })
 
 	// Redis 初始化放到监听启动之后：不可达地址不能阻塞端口监听，
 	// 失败时自动降级本地缓存并后台重试。
@@ -181,21 +181,21 @@ func main() {
 	signal.Notify(c, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, os.Interrupt)
 	s := <-c
 	log.Printf("服务正在关闭 %s......", s)
-	sqlhand.ShutdownHistoryWriter()
-	audit.GetAuditService().Shutdown()
-	// 关闭 SSH 隧道与数据库连接池，避免退出时残留监听与连接
-	connpkg.CloseAllTunnels()
-	database.CloseAllConns()
+	// 关闭顺序：先停止接收新请求并等待在途请求结束，再刷盘历史/审计队列，最后关闭隧道与连接池
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
 	if err := server.Shutdown(ctx); err != nil {
 		log.Println("服务关闭异常，err：" + err.Error())
 	}
+	cancel()
+	sqlhand.ShutdownHistoryWriter()
+	audit.GetAuditService().Shutdown()
+	// 关闭 SSH 隧道、数据库连接池与管理库（app.Close 内部会停止后台任务、CloseAllConns 并关闭 Mngtdb）
+	connpkg.CloseAllTunnels()
+	app.Close()
 	log.Println("服务已关闭")
 }
 
 func startServer(server *http.Server, isHttps *bool, port *string) {
-	defer safego.Recover("startServer")
 	var err error
 	if *isHttps {
 		// 初始化TLS 证书
@@ -204,7 +204,7 @@ func startServer(server *http.Server, isHttps *bool, port *string) {
 	} else {
 		err = server.ListenAndServe()
 	}
-	if err != nil && !strings.Contains(err.Error(), "Server closed") {
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Println("********************* 启动失败，端口：" + *port + " *********************")
 		log.Println(err)
 		os.Exit(1)

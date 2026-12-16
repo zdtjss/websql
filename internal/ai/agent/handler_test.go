@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"websql/internal/ai/agent/guard"
 	"websql/internal/app/admin"
-	"websql/internal/app/system"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -20,8 +20,6 @@ import (
 func setupRunCtxDB(t *testing.T) *sqlx.DB {
 	t.Helper()
 	db := setupGoldenDB(t)
-	system.Init(db)
-	t.Cleanup(func() { system.Init(nil) })
 	return db
 }
 
@@ -63,7 +61,7 @@ func TestBuildRunSecurityContextLoadsRoleDataOnce(t *testing.T) {
 	rolesCalls, powerCalls := countingRoleLoaders(t)
 
 	refs := []SchemaRef{{ConnID: "c1", Schema: "s1"}, {ConnID: "c2", Schema: "s1"}}
-	sec, err := BuildRunSecurityContext(ProfileWebRemote, "u_once", "c1", refs, 0, NewNoopMasker())
+	sec, err := BuildRunSecurityContext(ProfileWebRemote, "u_once", "c1", refs, 0, guard.NewNoopMasker())
 	if err != nil {
 		t.Fatalf("多连接安全上下文构造失败：%v", err)
 	}
@@ -93,7 +91,7 @@ func TestBuildRunSecurityContext_DropsRevokedConn(t *testing.T) {
 
 	refs := []SchemaRef{{ConnID: "conn-a", Schema: "main"}, {ConnID: "conn-b", Schema: "main"}}
 	// 默认连接指向已失权的 conn-b：应降级到 conn-a 而不是整轮失败
-	sec, err := BuildRunSecurityContext(ProfileWebRemote, "u_revoke", "conn-b", refs, 1, NewNoopMasker())
+	sec, err := BuildRunSecurityContext(ProfileWebRemote, "u_revoke", "conn-b", refs, 1, guard.NewNoopMasker())
 	if err != nil {
 		t.Fatalf("部分连接失权时不应整轮失败：%v", err)
 	}
@@ -109,7 +107,7 @@ func TestBuildRunSecurityContext_DropsRevokedConn(t *testing.T) {
 
 	// 全部失效：保持 fail-closed
 	if _, err := BuildRunSecurityContext(ProfileWebRemote, "u_revoke", "conn-b",
-		[]SchemaRef{{ConnID: "conn-b", Schema: "main"}}, 1, NewNoopMasker()); err == nil {
+		[]SchemaRef{{ConnID: "conn-b", Schema: "main"}}, 1, guard.NewNoopMasker()); err == nil {
 		t.Fatal("所有连接都失权时必须拒绝本轮")
 	}
 }
@@ -132,7 +130,7 @@ func TestRunSecurityCacheHitSkipsRoleLoading(t *testing.T) {
 	builds := 0
 	build := func() (*RunSecurityContext, error) {
 		builds++
-		return BuildRunSecurityContext(ProfileWebRemote, "u_cached", "c1", refs, nonce, NewNoopMasker())
+		return BuildRunSecurityContext(ProfileWebRemote, "u_cached", "c1", refs, nonce, guard.NewNoopMasker())
 	}
 
 	first, err := resolveCachedRunSecurity(key, build)

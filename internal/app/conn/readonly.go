@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/database"
 	"websql/internal/logger"
@@ -42,7 +43,7 @@ func IsReadOnly(connID string) bool {
 	if connID == "" {
 		return false
 	}
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return false
 	}
@@ -59,7 +60,7 @@ func SetReadOnly(connID string, readOnly bool) error {
 	if connID == "" {
 		return fmt.Errorf("连接 ID 为空")
 	}
-	db := getDB()
+	db := dbaccess.Get()
 	if db == nil {
 		return fmt.Errorf("管理库未初始化")
 	}
@@ -84,12 +85,12 @@ func DeleteReadOnlyFlag(connID string) {
 	if connID == "" {
 		return
 	}
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return
 	}
 	if _, err := db.Exec("delete from t_system_config where config_key = ?", readOnlyKey(connID)); err != nil {
-		logger.PrintErrf("清理连接只读标记失败: %s", err, connID)
+		logger.Errorf("清理连接只读标记失败 connId=%s: %v", connID, err)
 	}
 }
 

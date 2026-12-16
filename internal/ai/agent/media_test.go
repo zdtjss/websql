@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"websql/internal/ai/agent/guard"
 	"websql/internal/ai/agent/uploadstore"
 
 	"github.com/cloudwego/eino/schema"
@@ -54,18 +55,18 @@ func TestProviderSupportsVideoPart(t *testing.T) {
 }
 
 func TestNewMediaInjector_CapabilityGate(t *testing.T) {
-	orig := resolveModelCapabilities
-	defer func() { resolveModelCapabilities = orig }()
+	orig := guard.ResolveModelCapabilities
+	defer func() { guard.ResolveModelCapabilities = orig }()
 
 	// 纯文本模型：不注入任何媒体（vision/video 皆无）
-	resolveModelCapabilities = func(string) map[string]bool { return map[string]bool{} }
+	guard.ResolveModelCapabilities = func(string) map[string]bool { return map[string]bool{} }
 	mi := newMediaInjector("m-text", "u1")
 	if mi.allowImage || mi.allowVideo {
 		t.Error("纯文本模型不应注入媒体")
 	}
 
 	// 视觉模型：注入图片
-	resolveModelCapabilities = func(string) map[string]bool { return map[string]bool{CapVision: true} }
+	guard.ResolveModelCapabilities = func(string) map[string]bool { return map[string]bool{guard.CapVision: true} }
 	mi = newMediaInjector("m-vision", "u1")
 	if !mi.allowImage || mi.allowVideo {
 		t.Errorf("视觉模型应仅注入图片：allowImage=%v allowVideo=%v", mi.allowImage, mi.allowVideo)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"websql/internal/ai/agent/dataset"
+	"websql/internal/ai/agent/types"
 )
 
 func TestDatasetMiddlewareMaterializesLargeResult(t *testing.T) {
@@ -19,11 +20,11 @@ func TestDatasetMiddlewareMaterializesLargeResult(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		rows = append(rows, map[string]any{"id": int64(i), "group": "g", "amount": int64(i % 7)})
 	}
-	out := QueryOutput{Columns: []string{"id", "group", "amount"}, Data: rows, Count: len(rows), EstimatedBytes: 1 << 20}
+	out := types.QueryOutput{Columns: []string{"id", "group", "amount"}, Data: rows, Count: len(rows), EstimatedBytes: 1 << 20}
 	encoded, _ := json.Marshal(&out)
 	got := mw.materialize(ctx, string(encoded))
 
-	var parsed QueryOutput
+	var parsed types.QueryOutput
 	if err := json.Unmarshal([]byte(got), &parsed); err != nil {
 		t.Fatalf("解析中间件结果失败：%v", err)
 	}
@@ -51,7 +52,7 @@ func TestDatasetMiddlewareLeavesSmallResultUnchanged(t *testing.T) {
 	defer store.Close()
 	mw := &DatasetMiddleware{Store: store}
 	ctx := WithRunIdentity(context.Background(), RunIdentity{UserID: "u1", SessionID: "s1"})
-	out := QueryOutput{Columns: []string{"id"}, Data: []map[string]any{{"id": 1}}, Count: 1, EstimatedBytes: 100}
+	out := types.QueryOutput{Columns: []string{"id"}, Data: []map[string]any{{"id": 1}}, Count: 1, EstimatedBytes: 100}
 	encoded, _ := json.Marshal(&out)
 	if got := mw.materialize(ctx, string(encoded)); got != string(encoded) {
 		t.Fatalf("小结果不应被改写：%s", got)

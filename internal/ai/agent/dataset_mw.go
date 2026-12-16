@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"websql/internal/ai/agent/dataset"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/tool"
@@ -59,7 +61,7 @@ func (m *DatasetMiddleware) WrapStreamableToolCall(_ context.Context, endpoint a
 }
 
 func (m *DatasetMiddleware) materialize(ctx context.Context, result string) string {
-	var out QueryOutput
+	var out types.QueryOutput
 	if err := json.Unmarshal([]byte(result), &out); err != nil {
 		return result
 	}
@@ -95,7 +97,7 @@ func (m *DatasetMiddleware) materialize(ctx context.Context, result string) stri
 	}
 	entry, err := m.Store.CreateWithRevision(createCtx, id.UserID, id.SessionID, revision, out.Columns, out.Data)
 	if err != nil {
-		recordAgentMetric("ai_dataset_created_total", "failed")
+		guard.RecordAgentMetric("ai_dataset_created_total", "failed")
 		log.Printf("[Dataset] 物化失败，保留原结果 - user=%s, session=%s, rows=%d, err=%v\n",
 			id.UserID, id.SessionID, len(out.Data), err)
 		out.Notice = joinNotice(out.Notice, "数据集物化失败，已保留原始结果；请改用聚合或分页继续分析")
@@ -105,7 +107,7 @@ func (m *DatasetMiddleware) materialize(ctx context.Context, result string) stri
 		return result
 	}
 
-	recordAgentMetric("ai_dataset_created_total", "ok")
+	guard.RecordAgentMetric("ai_dataset_created_total", "ok")
 	log.Printf("[Dataset] 已物化 - id=%s, rows=%d, user=%s, session=%s\n",
 		entry.ID, entry.RowCount, id.UserID, id.SessionID)
 

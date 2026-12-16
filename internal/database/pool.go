@@ -142,9 +142,10 @@ func initSQLitePragma(db *sqlx.DB) {
 	}
 }
 
-func GetConn(param *DBParam) *sqlx.DB {
+// GetConn 获取（或创建）连接池。失败时返回 error，不再以 panic 作为错误传递方式。
+func GetConn(param *DBParam) (*sqlx.DB, error) {
 	if param == nil {
-		panic(fmt.Errorf("连接参数为空"))
+		return nil, fmt.Errorf("连接参数为空")
 	}
 	// 复制一份再补默认超时，避免修改调用方持有的结构体
 	p := *param
@@ -165,13 +166,13 @@ func GetConn(param *DBParam) *sqlx.DB {
 	}
 	dbMapMu.Unlock()
 	if ok {
-		return val
+		return val, nil
 	}
 
 	db, err := sqlx.Open(param.DbType, makeDsn(param))
 	if err != nil {
 		log.Printf("创建数据库连接失败 - name=%s, dbType=%s, err=%v\n", param.Name, param.DbType, err)
-		panic(err)
+		return nil, err
 	}
 	// 连接超时必须可控：sqlx.Connect 内部的 Ping 没有超时，数据库不可达时会长时间挂住。
 	connectTimeout := time.Duration(param.ConnectTimeoutSec) * time.Second
@@ -186,8 +187,7 @@ func GetConn(param *DBParam) *sqlx.DB {
 		// 不使用 %+v 打印 DBParam：它包含明文口令。
 		log.Printf("连接数据库失败 - name=%s, dbType=%s, user=%s, url=%s, err=%v\n",
 			param.Name, param.DbType, param.User, mask.MaskDSN(param.Url), mask.MaskSecret(pingErr.Error()))
-		// 抛出异常由 middleware.CustomRecovery 捕获，将驱动返回的错误消息透传给用户
-		panic(pingErr)
+		return nil, pingErr
 	}
 	dbCfg := config.Get().DB
 	maxOpen := 50
@@ -211,7 +211,7 @@ func GetConn(param *DBParam) *sqlx.DB {
 	if existing, ok := DBMap[key]; ok {
 		dbMapMu.Unlock()
 		db.Close()
-		return existing
+		return existing, nil
 	}
 
 	// LRU 淘汰：当连接池数量超过上限时，关闭最久未使用的连接
@@ -233,12 +233,11 @@ func GetConn(param *DBParam) *sqlx.DB {
 
 	log.Printf("[DBPool] 连接成功 - name=%s, dbType=%s, user=%s", param.Name, param.DbType, param.User)
 
-	go func() {
-		defer safego.Recover("db-healthcheck")
+	safego.GoWithName("db-healthcheck", func() {
 		startHealthCheck(ctx, key, db)
-	}()
+	})
 
-	return db
+	return db, nil
 }
 
 // startHealthCheck 定期检查数据库连接健康状态
@@ -253,12 +252,22 @@ func startHealthCheck(ctx context.Context, key string, db *sqlx.DB) {
 		case <-t.C:
 			err := db.Ping()
 			if err != nil {
-				// 健康检查失败：关闭并移除连接池，避免连接泄漏
+				// 健康检查失败：先把连接从池中摘除（新请求立即重建），
+				// 延迟 30s 再关闭底层连接，给在途查询留出完成时间，避免直接打断。
 				dbMapMu.Lock()
 				if current, ok := DBMap[key]; ok && current == db {
-					closeConnLocked(key)
+					if cancel, ok := dbCancels[key]; ok {
+						cancel()
+						delete(dbCancels, key)
+					}
+					delete(dbTimeouts, key)
+					delete(DBMap, key)
+					delete(dbLastUsed, key)
 				}
 				dbMapMu.Unlock()
+				time.AfterFunc(30*time.Second, func() {
+					_ = db.Close()
+				})
 				return
 			}
 			// 更新最后使用时间（健康检查也算活跃）
@@ -357,7 +366,6 @@ func ReleaseConn(param *DBParam) {
 // WithTempConn 用一次性 key 创建连接，执行完 fn 后必定关闭并从池中移除。
 // 用于「测试连接」「保存前校验」等不应污染共享连接池的场景：
 // 既不会复用到别人的连接，也不会把临时连接留在池里占着健康检查 goroutine。
-// GetConn 在连接失败时会 panic（由 HTTP 恢复中间件兜底），这里就地转成 error 返回。
 func WithTempConn(param *DBParam, fn func(db *sqlx.DB) error) (err error) {
 	if param == nil {
 		return fmt.Errorf("连接参数为空")
@@ -374,7 +382,10 @@ func WithTempConn(param *DBParam, fn func(db *sqlx.DB) error) (err error) {
 		}
 	}()
 
-	db := GetConn(&tmp)
+	db, err := GetConn(&tmp)
+	if err != nil {
+		return err
+	}
 	defer ReleaseConn(&tmp)
 	return fn(db)
 }

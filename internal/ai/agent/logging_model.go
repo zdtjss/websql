@@ -19,6 +19,7 @@ import (
 	"log"
 	"strings"
 	"time"
+	"websql/internal/ai/agent/guard"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -58,7 +59,7 @@ func (m *loggingToolCallingChatModel) Generate(ctx context.Context, input []*sch
 	inputSummary := summarizeInputMessages(input)
 	log.Printf("[Model:Generate] 开始 - input=%s\n", inputSummary)
 	// 本地计数兜底：适配器未回填 usage 时仍可观测输入规模。
-	addAgentMetricValue("ai_model_tokens_estimated_total", int64(countMessageTokens(input, nil)), "prompt")
+	guard.AddAgentMetricValue("ai_model_tokens_estimated_total", int64(countMessageTokens(input, nil)), "prompt")
 
 	resp, err := m.ToolCallingChatModel.Generate(ctx, input, opts...)
 	elapsed := time.Since(start)
@@ -76,7 +77,7 @@ func (m *loggingToolCallingChatModel) Stream(ctx context.Context, input []*schem
 	start := time.Now()
 	inputSummary := summarizeInputMessages(input)
 	log.Printf("[Model:Stream] 开始 - input=%s\n", inputSummary)
-	addAgentMetricValue("ai_model_tokens_estimated_total", int64(countMessageTokens(input, nil)), "prompt")
+	guard.AddAgentMetricValue("ai_model_tokens_estimated_total", int64(countMessageTokens(input, nil)), "prompt")
 
 	sr, err := m.ToolCallingChatModel.Stream(ctx, input, opts...)
 	if err != nil {
@@ -117,7 +118,7 @@ func (m *loggingToolCallingChatModel) Stream(ctx context.Context, input []*schem
 					if tc.ID != "" && !seenToolCallIDs[tc.ID] {
 						seenToolCallIDs[tc.ID] = true
 						log.Printf("[Model:Stream] 工具调用 - callID=%s, func=%s, args{%s}\n",
-							tc.ID, tc.Function.Name, safeTextSummary(tc.Function.Arguments))
+							tc.ID, tc.Function.Name, guard.SafeTextSummary(tc.Function.Arguments))
 					}
 				}
 			}
@@ -137,14 +138,14 @@ func (m *loggingToolCallingChatModel) Stream(ctx context.Context, input []*schem
 // 模型适配器未回填 usage 时记录 missing，便于发现计量盲区。
 func recordModelUsage(ctx context.Context, phase, modelName string, msg *schema.Message) {
 	if msg == nil || msg.ResponseMeta == nil || msg.ResponseMeta.Usage == nil {
-		recordAgentMetric("ai_model_usage_total", phase, "missing")
+		guard.RecordAgentMetric("ai_model_usage_total", phase, "missing")
 		return
 	}
 	u := msg.ResponseMeta.Usage
-	recordAgentMetric("ai_model_usage_total", phase, "present")
-	addAgentMetricValue("ai_model_tokens_total", int64(u.PromptTokens), "prompt")
-	addAgentMetricValue("ai_model_tokens_total", int64(u.CompletionTokens), "completion")
-	addAgentMetricValue("ai_model_cached_tokens_total", int64(u.PromptTokenDetails.CachedTokens), "prompt")
+	guard.RecordAgentMetric("ai_model_usage_total", phase, "present")
+	guard.AddAgentMetricValue("ai_model_tokens_total", int64(u.PromptTokens), "prompt")
+	guard.AddAgentMetricValue("ai_model_tokens_total", int64(u.CompletionTokens), "completion")
+	guard.AddAgentMetricValue("ai_model_cached_tokens_total", int64(u.PromptTokenDetails.CachedTokens), "prompt")
 	sessionID, userID := "", ""
 	if id, ok := runIdentityFrom(ctx); ok {
 		sessionID, userID = id.SessionID, id.UserID
@@ -191,5 +192,5 @@ func summarizeOutputMessage(msg *schema.Message) string {
 		tcNames = append(tcNames, tc.Function.Name)
 	}
 	return fmt.Sprintf("contentLen=%d, reasoningLen=%d, toolCalls=%d(%v), content{%s}",
-		contentLen, reasoningLen, tcCount, tcNames, safeTextSummary(msg.Content))
+		contentLen, reasoningLen, tcCount, tcNames, guard.SafeTextSummary(msg.Content))
 }

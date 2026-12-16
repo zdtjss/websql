@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"websql/internal/ai/agent/types"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/adk/filesystem"
@@ -82,7 +83,7 @@ func TestQueryTruncHandlerWritesJSONL(t *testing.T) {
 			"text": strings.Repeat("x", 1024),
 		})
 	}
-	raw, err := json.Marshal(&QueryOutput{Columns: []string{"id", "text"}, Data: rows, Count: len(rows)})
+	raw, err := json.Marshal(&types.QueryOutput{Columns: []string{"id", "text"}, Data: rows, Count: len(rows)})
 	if err != nil {
 		t.Fatalf("序列化失败：%v", err)
 	}

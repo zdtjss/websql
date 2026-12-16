@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"websql/internal/ai/agent/export"
+	"websql/internal/ai/agent/guard"
 	"websql/internal/ai/agent/sqlutil"
 	"websql/internal/pkg/sqlguard"
 
@@ -68,7 +69,7 @@ func approvalGate(
 		if sql == "" || !containsDangerousSQL(sql) {
 			return exec(ctx, argumentsInJSON, opts)
 		}
-		log.Printf("[ApprovalMiddleware] 拦截危险 SQL - tool=%s, sql{%s}\n", toolName, safeSQLSummary(sql))
+		log.Printf("[ApprovalMiddleware] 拦截危险 SQL - tool=%s, sql{%s}\n", toolName, guard.SafeSQLSummary(sql))
 		return "", tool.StatefulInterrupt(ctx, &DangerousSQLInfo{
 			SQL:       sql,
 			RiskLevel: string(sqlutil.DetectRiskLevel(sql)),

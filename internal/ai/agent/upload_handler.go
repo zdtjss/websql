@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -10,12 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	promptpkg "websql/internal/ai/agent/prompt"
 
 	"websql/internal/ai/agent/fileparse"
+	"websql/internal/ai/agent/guard"
 	"websql/internal/ai/agent/uploadstore"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
-
-	"github.com/gin-gonic/gin"
 )
 
 // 上传接口层（新链路）。
@@ -36,16 +38,33 @@ import (
 // 从而在「落盘前」完成全部结构校验。
 const uploadHeadBufferSize = 64 << 10
 
+// maxUploadBodyBytes multipart 请求体硬上限（覆盖单文件最大 20MB + 多字段/边界开销，
+// 并为 Markdown 等不设业务上限的文件保留一定余量），防止超大请求先被解析落临时文件。
+const maxUploadBodyBytes int64 = 100 << 20
+
 // HandleUploadFile POST /ai/agent/uploadFile
 //
 // multipart 字段：file（必填）、modelId（可选，用于能力校验；缺省用全局选中模型）
-func HandleUploadFile(c *gin.Context) {
-	ownerID := uploaderID(c)
+func HandleUploadFile(w http.ResponseWriter, r *http.Request) {
+	ownerID := uploaderID(w, r)
 
-	fileHeader, err := c.FormFile("file")
+	// 解析前先做体积硬限制：已知 Content-Length 直接拒绝，未知时用 MaxBytesReader 流式截断
+	if r.ContentLength > maxUploadBodyBytes {
+		response.WriteErr(w, http.StatusRequestEntityTooLarge, 413, "文件大小超过上限")
+		return
+	}
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxUploadBodyBytes)
+	}
+
+	fileHeader, err := httpx.FormFile(r, "file")
 	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			response.WriteErr(w, http.StatusRequestEntityTooLarge, 413, "文件大小超过上限")
+			return
+		}
 		log.Printf("[Upload] 文件上传失败 - err=%v\n", err)
-		response.WriteErr(c, http.StatusBadRequest, 400, "文件上传失败，请检查文件是否正确选择")
+		response.WriteErr(w, http.StatusBadRequest, 400, "文件上传失败，请检查文件是否正确选择")
 		return
 	}
 
@@ -54,21 +73,21 @@ func HandleUploadFile(c *gin.Context) {
 	if !supported {
 		if k, known := fileparse.KindOfExt(ext); known {
 			log.Printf("[Upload] 环境不支持该格式解析 - ext=%s, kind=%s\n", ext, k)
-			response.WriteErr(c, http.StatusBadRequest, 400,
+			response.WriteErr(w, http.StatusBadRequest, 400,
 				fmt.Sprintf("当前环境暂不支持 %s 类型文件的内容解析（%s）", string(k), ext))
 			return
 		}
-		response.WriteErr(c, http.StatusBadRequest, 400, "仅支持 docx/xlsx/txt/csv/pdf/jpg/jpeg/png/mp4 格式的文件")
+		response.WriteErr(w, http.StatusBadRequest, 400, "仅支持 docx/xlsx/txt/csv/pdf/jpg/jpeg/png/mp4 格式的文件")
 		return
 	}
 
 	if fileHeader.Size <= 0 {
-		response.WriteErr(c, http.StatusBadRequest, 400, "文件内容为空")
+		response.WriteErr(w, http.StatusBadRequest, 400, "文件内容为空")
 		return
 	}
 	maxSize := fileparse.AllowedSize(ext)
 	if maxSize > 0 && fileHeader.Size > maxSize {
-		response.WriteErr(c, http.StatusBadRequest, 400, fmt.Sprintf("文件大小不能超过 %s", humanFileSize(maxSize)))
+		response.WriteErr(w, http.StatusBadRequest, 400, fmt.Sprintf("文件大小不能超过 %s", humanFileSize(maxSize)))
 		return
 	}
 
@@ -81,7 +100,7 @@ func HandleUploadFile(c *gin.Context) {
 	src, err := fileHeader.Open()
 	if err != nil {
 		log.Printf("[Upload] 打开文件失败 - err=%v\n", err)
-		response.WriteErr(c, http.StatusBadRequest, 400, "打开文件失败，请重试")
+		response.WriteErr(w, http.StatusBadRequest, 400, "打开文件失败，请重试")
 		return
 	}
 	defer src.Close()
@@ -92,20 +111,20 @@ func HandleUploadFile(c *gin.Context) {
 	head = head[:n]
 
 	if err := fileparse.SniffBytes(ext, head); err != nil {
-		response.WriteErr(c, http.StatusBadRequest, 400, err.Error())
+		response.WriteErr(w, http.StatusBadRequest, 400, err.Error())
 		return
 	}
 	if kind == fileparse.KindImage {
 		if _, err := fileparse.DetectImageReader(bytes.NewReader(head)); err != nil {
-			response.WriteErr(c, http.StatusBadRequest, 400, err.Error())
+			response.WriteErr(w, http.StatusBadRequest, 400, err.Error())
 			return
 		}
 	}
-	if required := RequiredCapability(string(kind)); required != "" {
-		modelID := strings.TrimSpace(c.PostForm("modelId"))
-		if !resolveModelCapabilities(modelID)[required] {
+	if required := guard.RequiredCapability(string(kind)); required != "" {
+		modelID := strings.TrimSpace(httpx.PostForm(r, "modelId"))
+		if !guard.ResolveModelCapabilities(modelID)[required] {
 			log.Printf("[Upload] 模型能力不匹配 - kind=%s, required=%s, modelId=%s, user=%s\n", kind, required, modelID, ownerID)
-			response.WriteErr(c, http.StatusBadRequest, 400, CapabilityRejectText(string(kind)))
+			response.WriteErr(w, http.StatusBadRequest, 400, guard.CapabilityRejectText(string(kind)))
 			return
 		}
 	}
@@ -113,17 +132,17 @@ func HandleUploadFile(c *gin.Context) {
 	fileID, diskPath, size, err := saveUploadedTemp(io.MultiReader(bytes.NewReader(head), src), ext, maxSize)
 	if err != nil {
 		if err == errFileTooLarge {
-			response.WriteErr(c, http.StatusBadRequest, 400, fmt.Sprintf("文件大小不能超过 %s", humanFileSize(maxSize)))
+			response.WriteErr(w, http.StatusBadRequest, 400, fmt.Sprintf("文件大小不能超过 %s", humanFileSize(maxSize)))
 			return
 		}
 		log.Printf("[Upload] 保存文件失败 - name=%s, err=%v\n", fileHeader.Filename, err)
-		response.WriteErr(c, http.StatusInternalServerError, 500, err.Error())
+		response.WriteErr(w, http.StatusInternalServerError, 500, err.Error())
 		return
 	}
 
 	// 文件名会进入系统提示词与历史消息，先剥离控制字符/换行并限制长度，
 	// 避免客户端通过文件名注入伪指令段落。
-	displayName := sanitizePromptLabel(filepath.Base(strings.ReplaceAll(fileHeader.Filename, "\\", "/")), "未命名文件"+ext)
+	displayName := promptpkg.SanitizePromptLabel(filepath.Base(strings.ReplaceAll(fileHeader.Filename, "\\", "/")), "未命名文件"+ext)
 	meta := &uploadstore.FileMeta{
 		ID:       fileID,
 		UserID:   ownerID,
@@ -141,7 +160,7 @@ func HandleUploadFile(c *gin.Context) {
 		fileID, displayName, ext, kind, size, implName)
 
 	_, degraded := degradedParser(implName)
-	response.WriteOK(c, gin.H{
+	response.WriteOK(w, map[string]any{
 		"fileId":   fileID,
 		"fileName": displayName,
 		"fileSize": size,
@@ -158,42 +177,42 @@ func HandleUploadFile(c *gin.Context) {
 // HandleDeleteUploadFile POST /ai/agent/uploadFile/delete
 //
 // body: {"fileId": "..."}；归属校验后删除暂存文件与解析缓存。
-func HandleDeleteUploadFile(c *gin.Context) {
+func HandleDeleteUploadFile(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		FileID string `json:"fileId"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.FileID) == "" {
-		response.WriteErr(c, http.StatusBadRequest, 400, "参数格式错误：fileId 不能为空")
+	if err := httpx.DecodeJSON(r, &req); err != nil || strings.TrimSpace(req.FileID) == "" {
+		response.WriteErr(w, http.StatusBadRequest, 400, "参数格式错误：fileId 不能为空")
 		return
 	}
 
 	// 不存在、已过期、非本人文件统一返回同一文案（避免通过报错探测 fileId）
-	if !IsUploadOwner(req.FileID, uploaderID(c)) {
-		response.WriteErr(c, http.StatusBadRequest, 400, "文件不存在或已过期")
+	if !IsUploadOwner(req.FileID, uploaderID(w, r)) {
+		response.WriteErr(w, http.StatusBadRequest, 400, "文件不存在或已过期")
 		return
 	}
 
 	RemoveUploadedFile(req.FileID)
-	log.Printf("[Upload] 文件已删除 - id=%s, user=%s\n", req.FileID, uploaderID(c))
-	response.WriteOK(c, gin.H{"ok": true})
+	log.Printf("[Upload] 文件已删除 - id=%s, user=%s\n", req.FileID, uploaderID(w, r))
+	response.WriteOK(w, map[string]any{"ok": true})
 }
 
 // HandleUploadFileContent GET /ai/agent/uploadFile/content?fileId=...
 //
 // 归属校验后按 MIME 内联返回文件内容（供前端卡片缩略图/预览使用），
 // 仅放行白名单内的展示型 MIME，并禁止内容嗅探（nosniff）。
-func HandleUploadFileContent(c *gin.Context) {
-	fileID := c.Query("fileId")
+func HandleUploadFileContent(w http.ResponseWriter, r *http.Request) {
+	fileID := httpx.Query(r, "fileId")
 	meta, ok := globalUploadStore.Get(fileID)
-	if !ok || (meta.UserID != "" && meta.UserID != uploaderID(c)) {
-		response.WriteErr(c, http.StatusBadRequest, 400, "文件不存在或已过期")
+	if !ok || (meta.UserID != "" && meta.UserID != uploaderID(w, r)) {
+		response.WriteErr(w, http.StatusBadRequest, 400, "文件不存在或已过期")
 		return
 	}
 
 	f, err := os.Open(meta.DiskPath)
 	if err != nil {
 		log.Printf("[Upload] 读取暂存文件失败 - id=%s, err=%v\n", fileID, err)
-		response.WriteErr(c, http.StatusBadRequest, 400, "文件不存在或已过期")
+		response.WriteErr(w, http.StatusBadRequest, 400, "文件不存在或已过期")
 		return
 	}
 	defer f.Close()
@@ -213,13 +232,13 @@ func HandleUploadFileContent(c *gin.Context) {
 		disposition = "inline"
 	}
 
-	c.Header("Content-Type", mimeType)
-	c.Header("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if cd := mime.FormatMediaType(disposition, map[string]string{"filename": meta.FileName}); cd != "" {
-		c.Header("Content-Disposition", cd)
+		w.Header().Set("Content-Disposition", cd)
 	}
 
-	http.ServeContent(c.Writer, c.Request, meta.FileName, meta.CreatedAt, f)
+	http.ServeContent(w, r, meta.FileName, meta.CreatedAt, f)
 }
 
 // HandleFileSupport GET /ai/agent/fileSupport
@@ -227,12 +246,12 @@ func HandleUploadFileContent(c *gin.Context) {
 // 环境能力自检：返回各扩展名当前支持的解析实现与环境限制，
 // 供前端在「文件选择阶段」做前置校验并给出准确提示
 // （如「当前环境未启用 PDF 解析」），而不是等解析时才失败。
-func HandleFileSupport(c *gin.Context) {
-	exts := make([]gin.H, 0, 16)
+func HandleFileSupport(w http.ResponseWriter, r *http.Request) {
+	exts := make([]map[string]any, 0, 16)
 	for _, ext := range fileparse.SupportedExts() {
 		kind, implName, supported := fileparse.Describe(ext)
 		_, degraded := degradedParser(implName)
-		exts = append(exts, gin.H{
+		exts = append(exts, map[string]any{
 			"ext":       ext,
 			"kind":      string(kind),
 			"parser":    implName,
@@ -242,7 +261,7 @@ func HandleFileSupport(c *gin.Context) {
 		})
 	}
 
-	response.WriteOK(c, gin.H{
+	response.WriteOK(w, map[string]any{
 		"exts":            exts,
 		"pythonAvailable": fileparse.PythonAvailable(),
 		"pythonModules":   fileparse.PythonModules(),

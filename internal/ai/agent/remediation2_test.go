@@ -3,10 +3,13 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 	database "websql/internal/database"
 
 	"github.com/cloudwego/eino/schema"
@@ -17,7 +20,7 @@ func testMaskerSec() *RunSecurityContext {
 	return &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
 		Scopes: map[string]*PermissionScope{"c1": {UserID: "u1", ConnID: "c1", IsRemote: true}},
-		Masker: NewNoopMasker(), ScopeDigest: "digest-current",
+		Masker: guard.NewNoopMasker(), ScopeDigest: "digest-current",
 	}
 }
 
@@ -28,7 +31,7 @@ func TestSanitizedMessagesLocked_DoesNotMutateInMemorySecurity(t *testing.T) {
 		Role:    "assistant",
 		Content: "联系电话 13800138000",
 		dirty:   true,
-		Security: &MessageSecurityMeta{
+		Security: &types.MessageSecurityMeta{
 			ScopeDigest: "digest-old",
 			Untraceable: true,
 		},
@@ -186,7 +189,7 @@ func TestFilterDDLByScope_MySQLUnqualifiedStillWorks(t *testing.T) {
 
 // ─── F-24 输出窗口降档后仍拦截跨 chunk 敏感串 ───
 
-func collectStream(t *testing.T, guard *OutputGuard, chunks []string) string {
+func collectStream(t *testing.T, guard *guard.OutputGuard, chunks []string) string {
 	t.Helper()
 	var out strings.Builder
 	for _, chunk := range chunks {
@@ -205,7 +208,7 @@ func collectStream(t *testing.T, guard *OutputGuard, chunks []string) string {
 }
 
 func TestOutputGuard_FirstChunkEmittedEarly(t *testing.T) {
-	guard := NewOutputGuard(NewNoopMasker(), 0)
+	guard := guard.NewOutputGuard(guard.NewNoopMasker(), 0)
 	// 70 个普通字符（<1024 单 token）：应能在超过 64 rune 后立即出窗
 	long := strings.Repeat("字", 70)
 	safe, err := guard.Push(long)
@@ -218,11 +221,11 @@ func TestOutputGuard_FirstChunkEmittedEarly(t *testing.T) {
 }
 
 func TestOutputGuard_CrossChunkSecretStillBlocked(t *testing.T) {
-	got := collectStream(t, NewOutputGuard(NewNoopMasker(), 0), []string{"password=", "hunter2-secret"})
+	got := collectStream(t, guard.NewOutputGuard(guard.NewNoopMasker(), 0), []string{"password=", "hunter2-secret"})
 	if strings.Contains(got, "hunter2-secret") {
 		t.Fatalf("跨 chunk 敏感赋值仍泄露：%q", got)
 	}
-	got2 := collectStream(t, NewOutputGuard(NewNoopMasker(), 0), []string{"手机号 138", "0013", "8000 完"})
+	got2 := collectStream(t, guard.NewOutputGuard(guard.NewNoopMasker(), 0), []string{"手机号 138", "0013", "8000 完"})
 	if strings.Contains(got2, "13800138000") {
 		t.Fatalf("跨 chunk 手机号仍泄露：%q", got2)
 	}
@@ -230,12 +233,12 @@ func TestOutputGuard_CrossChunkSecretStillBlocked(t *testing.T) {
 
 func TestOutputGuard_KeepsLongURL(t *testing.T) {
 	url := "https://example.com/" + strings.Repeat("a", 1200)
-	got := collectStream(t, NewOutputGuard(NewNoopMasker(), 0), []string{"链接：" + url})
+	got := collectStream(t, guard.NewOutputGuard(guard.NewNoopMasker(), 0), []string{"链接：" + url})
 	if !strings.Contains(got, strings.Repeat("a", 1200)) {
 		t.Fatalf("普通长 URL 不应被整段删除：%q", firstRunes(got, 80))
 	}
 	secretToken := "sk-" + strings.Repeat("b", 1200)
-	got2 := collectStream(t, NewOutputGuard(NewNoopMasker(), 0), []string{"令牌 " + secretToken})
+	got2 := collectStream(t, guard.NewOutputGuard(guard.NewNoopMasker(), 0), []string{"令牌 " + secretToken})
 	if strings.Contains(got2, secretToken) {
 		t.Fatal("超长敏感前缀 token 应被整段替换")
 	}
@@ -318,7 +321,7 @@ func TestSafeGetConn_RecoversPanic(t *testing.T) {
 	}
 
 	original := openManagedConn
-	openManagedConn = func(*database.DBParam) *sqlx.DB { panic("connection refused") }
+	openManagedConn = func(*database.DBParam) (*sqlx.DB, error) { return nil, fmt.Errorf("connection refused") }
 	defer func() { openManagedConn = original }()
 
 	conn, _, err := safeGetConn("c9", "u_panic")

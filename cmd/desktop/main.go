@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -14,18 +15,20 @@ import (
 	"time"
 
 	app "websql/internal/app"
+	connpkg "websql/internal/app/conn"
 	"websql/internal/app/monitor"
-	sqlhand "websql/internal/app/sql"
+	sqlhand "websql/internal/app/sqleditor"
 	"websql/internal/audit"
 	"websql/internal/config"
 	"websql/internal/database"
 	logutils "websql/internal/logger"
 	"websql/internal/migration"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/safego"
 	"websql/internal/store"
 	"websql/internal/version"
 
-	"github.com/gin-gonic/gin"
+	"github.com/go-chi/chi/v5"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -55,8 +58,6 @@ func main() {
 	// 所有子进程（msedgewebview2.exe 等）被操作系统强制终止，避免残留。
 	// 必须先于 WebView2 创建子进程执行。
 	setupJobObject()
-
-	gin.SetMode(gin.ReleaseMode)
 
 	// 桌面版日志目录：优先使用 exe 同目录的 logs/，便于用户查看；
 	// exe 同目录无写权限时回退到 %APPDATA%/WebSQL/logs/。
@@ -112,30 +113,29 @@ func main() {
 	})
 
 	// 初始化后端服务
-	router := gin.Default()
-	router.MaxMultipartMemory = 30 * 1024 * 1024
+	router := chi.NewRouter()
 	app.MainRegister(router)
 
 	// 桌面专属：任务栏闪烁端点。前端在 AI 回复完成后调用 window.Flash() 经此触发，
 	// 由 Wails 内置 WebviewWindow.Flash 使任务栏图标闪烁（窗口未激活时才闪，获焦后自动停止）。
 	// mainWindow 在下方 NewWithOptions 后赋值，此闭包按引用捕获，调用时读取最新值。
-	router.Group("api").POST("/desktop/flash", func(c *gin.Context) {
+	router.Post("/api/desktop/flash", func(w http.ResponseWriter, r *http.Request) {
 		if mainWindow != nil {
 			mainWindow.Flash(true)
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 
 	// 桌面专属：页面缩放端点。前端通过 keydown 监听 Ctrl/Cmd+加号/减号/0 调用此端点，
 	// 由 Wails 内置 WebviewWindow.ZoomIn/ZoomOut/ZoomReset 实现真正的 WebView 级缩放。
 	// 不使用 Wails KeyBindings 是因为其在 Windows 上对 OEM_PLUS/OEM_MINUS 键名不匹配
 	// （注册 "plus"→"+"，但触发时 VirtualKeyCodes 返回 "oem_plus"），且各平台键名不一致。
-	router.Group("api").POST("/desktop/zoom", func(c *gin.Context) {
+	router.Post("/api/desktop/zoom", func(w http.ResponseWriter, r *http.Request) {
 		if mainWindow == nil {
-			c.JSON(http.StatusOK, gin.H{"ok": false, "error": "window not ready"})
+			httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "window not ready"})
 			return
 		}
-		action := c.Query("action")
+		action := httpx.Query(r, "action")
 		switch action {
 		case "in":
 			mainWindow.ZoomIn()
@@ -144,10 +144,10 @@ func main() {
 		case "reset":
 			mainWindow.ZoomReset()
 		default:
-			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "invalid action"})
+			httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid action"})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 
 	database.InitMngtDbConn()
@@ -196,8 +196,7 @@ func main() {
 		store.InitRedis(config.Get())
 	}
 
-	container := app.NewContainerWithDB(mngtDB)
-	defer container.Close()
+	app.Init(mngtDB)
 
 	// 确保 local 用户存在并自动登录
 	app.EnsureLocalUser()
@@ -212,19 +211,19 @@ func main() {
 	log.Printf("[Desktop] 内部 HTTP 服务端口: %d", internalPort)
 
 	server := &http.Server{
-		Handler:        router,
-		ReadTimeout:    5 * time.Minute,
-		WriteTimeout:   0,
-		IdleTimeout:    120 * time.Second,
-		MaxHeaderBytes: 1 << 20,
+		Handler:           router,
+		ReadTimeout:       5 * time.Minute,
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      10 * time.Minute,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
-	go func() {
-		defer safego.Recover("desktop-http-server")
-		if err := server.Serve(listener); err != nil && !strings.Contains(err.Error(), "Server closed") {
+	safego.GoWithName("desktop-http-server", func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("内部 HTTP 服务错误: %v", err)
 		}
-	}()
+	})
 
 	// 等待 HTTP 服务就绪
 	waitForServer(internalURL)
@@ -254,12 +253,16 @@ func main() {
 		log.Printf("Wails 应用退出: %v", err)
 	}
 
-	// 应用退出后清理
+	// 应用退出后清理：先停止 HTTP 服务并等待在途请求结束，再刷盘队列、关闭隧道与连接池
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if err := server.Shutdown(ctx); err != nil {
+		log.Printf("[Desktop] HTTP 服务关闭异常: %v", err)
+	}
+	cancel()
 	sqlhand.ShutdownHistoryWriter()
 	audit.GetAuditService().Shutdown()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	server.Shutdown(ctx)
+	connpkg.CloseAllTunnels()
+	app.Close()
 }
 
 func waitForServer(url string) {

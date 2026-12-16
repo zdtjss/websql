@@ -1,19 +1,25 @@
 # WebSQL
 
-## AI 原生数据库管理与智能分析平台
+**自托管、可离线运行的 AI 原生数据库管理与智能分析平台。**
 
-[![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](https://go.dev/)
-[![Vue](https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js)](https://vuejs.org/)
-[![Wails](https://img.shields.io/badge/Wails-v3.0.0-DE4B3B)](https://wails.io/)
-[![Eino](https://img.shields.io/badge/Eino-0.9.22-334155?logo=bytedance)](https://github.com/cloudwego/eino)
-[![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/zdtjss/websql?display_name=tag&sort=semver)](https://github.com/zdtjss/websql/releases/latest)
+[![License](https://img.shields.io/github/license/zdtjss/websql)](LICENSE)
+[![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](go.mod)
+[![Vue](https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js)](web-src/package.json)
+[![Docker](https://img.shields.io/badge/GHCR-ghcr.io%2Fzdtjss%2Fwebsql-2496ED?logo=docker)](https://github.com/zdtjss/websql/pkgs/container/websql)
+[![Gitee](https://img.shields.io/badge/Gitee-nway%2Fwebsql-C71D23?logo=gitee)](https://gitee.com/nway/websql)
 
-> **让数据库会思考。**
->
+**快速入口**：[下载发行包](https://github.com/zdtjss/websql/releases/latest) · [Docker 一键启动](#docker-一键启动) · [源码构建](#方式三源码构建) · [Gitee 镜像](https://gitee.com/nway/websql)
+
 > 自然语言提问，数据库思考作答 —— 洞察分析、出图出报表，端到端智能闭环；
 > 双智能体护航写操作，四级权限纵深防御，数据主权尽在掌控。
 
-一款面向数据库管理与数据分析场景的 **AI 原生平台**：把大模型能力与经典数据库管理工具做进同一套代码，覆盖从个人开发者到企业团队的多元场景。提供 **Web 版**（解压即用，浏览器访问）与 **桌面版**（原生窗口，本地免登录）两种部署形态，共享同一套 Go 后端与 Vue 前端，功能完全一致。
+**四条差异化能力：**
+
+- **一句话出报告**：自然语言问数 → 自动取数 → 九种原生图表 → Excel / PPT / Word / HTML 直接下载，Go 原生渲染，不依赖 Python。
+- **敢让 AI 写库**：权限智能体逐次审核 + 危险 SQL 中断审批（SQL 由服务端保管，前端无法篡改）+ 连接 → Schema → 表 → 列四级 RBAC + 全链路审计。
+- **私有化与离线**：本地 Ollama 离线推理、零遥测、纯 Go 单二进制（无 JVM / 无 Node 运行时）；Web 版与桌面版共享同一套 Go 后端与 Vue 前端。
+- **完整的经典 DBA 能力**：MySQL / MariaDB / Oracle / SQLite，SSH 跳板机、ER 图、数据字典、结构对比、数据同步、备份恢复、只读连接与临时写解锁。
 
 **AI 智能对话实拍**（自然语言问数 → 图表可视化 → 写操作审批 → 报告导出 → 图像理解）
 
@@ -41,58 +47,83 @@
 | --- | --- |
 | ![表结构在线编辑](docs/修改表定义.png) | ![指纹识别登录](docs/指纹识别对话框.png) |
 
-**快速导航**：[亮点速览](#亮点速览) · [快速开始](#快速开始) · [双形态部署](#双形态部署) · [核心能力](#核心能力) · [数据库支持](#数据库支持) · [技术栈](#技术栈) · [项目结构](#项目结构) · [开发与测试](#开发与测试) · [文档导航](#文档导航)
+**快速导航**：[与同类工具的定位差异](#与同类工具的定位差异) · [快速开始](#快速开始) · [双形态部署](#双形态部署) · [核心能力](#核心能力) · [数据库支持](#数据库支持) · [技术栈](#技术栈) · [开发与测试](#开发与测试) · [文档导航](#文档导航)
 
 ***
 
-## 亮点速览
+## 与同类工具的定位差异
 
-| 你会关心的问题 | WebSQL 的答案 |
-| -------------- | ------------- |
-| **不写 SQL 也想出报告** | 一句话提问 → 自动取数 → 九种原生图表 → Excel / PPT / Word / HTML 报告直接下载 |
-| **怕 AI 乱改数据** | 每一次写操作都要过「权限智能体审核 + 危险 SQL 中断审批」，SQL 参数由服务端保管（30 分钟有效），前端无法篡改 |
-| **生产库怕误写** | 连接级只读开关：只读状态下经典 SQL 写语句与表结构变更直接拒绝，需在连接管理临时解锁（界面 5 分钟，进程重启即失效） |
-| **内网库连不上** | 内置 SSH 跳板机隧道，支持密码 / 私钥与 known_hosts 校验；隧道建立失败不会回退为直连 |
-| **结果太大卡页面** | 结果集分页 +「继续加载」；CSV / JSON / SQL 导出由服务端逐行流式写响应，SQL 执行可服务端终止 |
-| **跨库分析要来回倒数据** | 跨库关联在服务端完成 Hash Join，只把匹配统计、聚合指标与少量样本交给模型，海量明细不进入上下文 |
-| **部署嫌麻烦** | Web 版服务端部署一次，成员浏览器打开即用、客户端零安装；纯 Go 编译无 CGO 依赖，无 JVM / 无 Node 也能跑；一条脚本交叉编译 4 个平台 |
-| **团队怎么共用一套配置** | Web 版把数据库连接集中存放在服务端管理库，全员共享、按四级权限隔离，改一处即全员生效；登录、AI 对话、SQL 执行与写操作审批全链路留痕，可按用户追溯到人 |
-| **涉密与离线环境** | 支持本地 Ollama 离线推理；标准报告由 Go 原生引擎渲染，无 Python 也能导出；桌面版构建时可选择捆绑 Python 运行时 |
-| **权限要细到列** | 连接 → Schema → 表 → 列 四级 RBAC，遵循「最具体优先」，并把权限描述写入 AI 提示词（权限即上下文） |
-| **出事要能追溯** | 全链路审计 + 经典模式 UPDATE/DELETE 自动历史备份；日志按天轮转保留 7 天，代码库无任何遥测 |
-| **来源可自主** | MIT 协议，Go + Vue 标准技术栈，无授权服务器依赖、无供应商锁定 |
+| 工具 | 典型定位 | WebSQL 的差异点 |
+| --- | --- | --- |
+| Navicat / DBeaver / DataGrip | 成熟的桌面数据库客户端，AI 能力取决于版本或插件 | Web 版部署一次、全员浏览器共用；AI 写操作具备权限审核、防篡改审批与四级 RBAC；桌面版与 Web 版同源；MIT 协议 |
+| Chat2DB 等 AI SQL 工具 | 以 AI 生成 SQL 为切入点，部分能力位于商业版本 | 全功能 MIT 开源；重点解决「AI 写入安全闭环」（权限智能体、服务端保管 SQL、列级权限、审计）；支持 Ollama 离线与纯 Go 单二进制自托管 |
+| 纯 NL2SQL 框架（Vanna 等） | 面向开发者的问答/取数 SDK | 开箱即用的完整平台：连接管理、DDL、导入导出、权限、审计、跨库 Join、报告导出一体化 |
+
+> 以上为选型视角的定位对比，各同类项目的具体能力以其官方公开信息与实际版本为准。更细的传统工具逐项对比见 [对标分析](docs/comparison.md)。
 
 ***
 
 ## 快速开始
 
-> 仓库不提供预编译发行包（Gitee 单文件大小限制），请按下方命令自行打包，过程已脚本化。
+### 方式一：下载发行包（推荐）
+
+在 [GitHub Releases](https://github.com/zdtjss/websql/releases/latest) 下载对应平台的 Web 版压缩包（无需安装 Go / Node）：
+
+| 平台 | 产物 |
+| --- | --- |
+| Windows (amd64) | `websql-web-windows-amd64.zip` |
+| Linux (amd64 / arm64) | `websql-web-linux-amd64.zip` / `websql-web-linux-arm64.zip` |
+| macOS (amd64 / arm64) | `websql-web-macos-amd64.zip` / `websql-web-macos-arm64.zip` |
+
+```bash
+# 1. 解压后进入目录，启动（Windows 为 WebSql.exe）
+./WebSql -port 8080
+# 2. 浏览器访问 http://localhost:8080（Windows 也可双击 startup.bat）
+```
+
+发行包内含全新 SQLite 管理库、迁移脚本、前端静态资源与 `skills/`，解压即可启动。Skill 导出与 docx/pdf 解析需要 Python：包内 `setup-python.sh` / `setup-python.bat` 首次启动时自动下载安装并可跳过，不安装时标准报告导出仍可正常使用（Go 原生渲染）。
+
+> 桌面版（Wails v3）因依赖 CGO 需在目标平台构建，见 [部署与构建](docs/deployment.md)。
+
+### 方式二：Docker 一键启动
+
+镜像托管在 GHCR，支持 `linux/amd64` 与 `linux/arm64`：
+
+```bash
+docker run -d --name websql \
+  -p 8080:80 \
+  -v websql-data:/app/data \
+  -v websql-exports:/app/exports \
+  -v websql-logs:/app/logs \
+  ghcr.io/zdtjss/websql:latest
+```
+
+浏览器打开 `http://localhost:8080`，默认管理员账号 `admin`，初始密码 `Nway@12345`，**首次登录后请立即修改密码**。
+
+- 镜像默认使用 SQLite 管理库，开箱即用；需要 MySQL / MariaDB 管理库、Redis 或自定义 `security.aesKey` 时，挂载自己的配置文件：
+  ```bash
+  docker run -d --name websql -p 8080:80 \
+    -v /path/to/config.json:/app/config.json:ro \
+    -v websql-data:/app/data ghcr.io/zdtjss/websql:latest
+  ```
+- 生产环境请替换 `config.json` 中的 `security.aesKey`（`openssl rand -base64 32` 生成），内置值仅用于开箱试用。
+
+### 方式三：源码构建
 
 **环境要求**：Go 1.27+、Node.js 22.18+、Python 3.8+。
 
-### Web 版（解压即用，支持交叉编译）
-
 ```bash
-git clone https://gitee.com/nway/websql.git
+git clone https://github.com/zdtjss/websql.git
 cd websql
 
-# 打包（Windows / Linux / macOS 均可运行，产物 dist-pack/websql-web-*.zip）
-python scripts/build_release.py --platform windows
+# 一体化交互式打包（Web 版 / 桌面版；Go、Node 缺失时自动下载解压使用）
+python scripts/build_release.py
 
-# 解压产物并启动（Windows 为 WebSql.exe，Linux / macOS 为 WebSql；默认端口 80，-port 可指定，-https 启用自签名 HTTPS）
-./WebSql -port 8080
+# Docker 镜像（多阶段构建，无需预先编译）
+docker build --build-arg VERSION=dev -t websql .
 ```
 
-### 桌面版（Wails v3，需在目标平台原生构建）
-
-```bash
-go install github.com/wailsapp/wails/v3/cmd/wails3@latest
-python scripts/build_desktop.py
-```
-
-桌面版依赖 CGO，无法交叉编译；Windows 需 WebView2 Runtime，macOS 需 Xcode CLT，Linux 需 `libgtk-3-dev` 与 `libwebkit2gtk-4.1-dev`。
-
-完整的构建参数、Python 打包模式、Docker 与 MySQL 管理库配置见 **[部署与构建](docs/deployment.md)**。
+完整参数、Python 打包模式与桌面版构建命令见 **[部署与构建](docs/deployment.md)**。
 
 ***
 
@@ -111,7 +142,7 @@ python scripts/build_desktop.py
 | **数据持久化** | 服务器本地存储 | exe 同目录 SQLite 管理库，重启不丢失 |
 | **适用场景** | 企业团队共享、远程运维、多用户权限管控 | 个人开发者、本地快速操作、涉密离线环境 |
 
-Web 版纯 Go 编译（`CGO_ENABLED=0`），迁移脚本与前端资源随包分发，支持 Windows / Linux / macOS 交叉编译，内置 `Dockerfile`；用户、连接、权限与审计数据统一落在服务端管理库，多人共享同一实例并按四级权限隔离。桌面版基于 Wails v3，资源通过 `go:embed` 全量内嵌，单实例运行，双击即用。
+Web 版纯 Go 编译（`CGO_ENABLED=0`），迁移脚本与前端资源随包分发，支持 Windows / Linux / macOS 交叉编译，内置多阶段 `Dockerfile`；用户、连接、权限与审计数据统一落在服务端管理库，多人共享同一实例并按四级权限隔离。桌面版基于 Wails v3，资源通过 `go:embed` 全量内嵌，单实例运行，双击即用。
 
 ***
 
@@ -178,13 +209,13 @@ Web 版纯 Go 编译（`CGO_ENABLED=0`），迁移脚本与前端资源随包分
 
 | 维度 | 技术选型 |
 | ------- | --------------------------------------------------- |
-| **智能体框架** | 字节跳动 Eino ADK v0.9.22（ChatModelAgent + 中断恢复 + CheckPoint + 中间件链） |
+| **智能体框架** | 字节跳动 Eino ADK（ChatModelAgent + 中断恢复 + CheckPoint + 中间件链） |
 | **大模型支持** | OpenAI 兼容 API + 本地 Ollama，支持 vision / video 能力声明与按错误类型退避重试 |
-| **后端** | Go 1.27 + Gin 1.12；管理库支持 SQLite / MySQL / MariaDB，受管库支持 MySQL / MariaDB / Oracle / SQLite |
-| **桌面框架** | Wails v3.0.0（Go + WebView2，单实例、系统主题、任务栏通知） |
-| **前端** | Vue 3.5 + TypeScript 6 + Element Plus 2.13 + Vite 8 |
+| **后端** | Go 1.27 + Gin；管理库支持 SQLite / MySQL / MariaDB，受管库支持 MySQL / MariaDB / Oracle / SQLite |
+| **桌面框架** | Wails v3（Go + WebView2，单实例、系统主题、任务栏通知） |
+| **前端** | Vue 3.5 + TypeScript 6 + Element Plus + Vite 8 |
 | **SQL 编辑器** | CodeMirror 6 + lang-sql |
-| **数据可视化** | ECharts 6.1 + AntV X6 3.1 + Mermaid 12 + KaTeX 0.19 |
+| **数据可视化** | ECharts 6 + AntV X6 + Mermaid + KaTeX |
 | **报表渲染** | Go 原生（excelize / OOXML / 内联 SVG）+ 可选 Python Skill（python-pptx / python-docx / matplotlib） |
 | **通信与安全** | HTTP / SSE、AES、WebAuthn 通行密钥、SSH 隧道（x/crypto/ssh） |
 
@@ -194,6 +225,7 @@ Web 版纯 Go 编译（`CGO_ENABLED=0`），迁移脚本与前端资源随包分
 
 ```text
 cmd/desktop/     桌面版入口（Wails v3），资源通过 go:embed 内嵌
+docker/          Docker 镜像默认配置（SQLite 管理库）
 internal/
   ai/agent/      智能体装配、权限审核、审批中断、报告导出
   app/           连接、SQL、DDL、监控、权限、系统设置等业务模块
@@ -204,6 +236,7 @@ skills/          技能包（模板排版、跨库深度分析等）
 migrations/      管理库迁移脚本（SQLite 自动执行）
 scripts/         构建、打包、迁移脚本
 docs/            截图、设计与部署文档
+.github/         CI 与 Release 工作流
 ```
 
 代码规模：252 个 Go 源文件（约 6.6 万行，另有 106 个测试文件）、132 个前端源文件（65 个 `.vue` + 67 个 `.ts`，约 3.8 万行），无遥测代码。
@@ -223,11 +256,19 @@ npm run dev         # 热重载开发服务器
 npm run test        # vitest
 npm run type-check  # vue-tsc
 npm run build       # 构建到 web-src/dist/
+
+# 发行包与镜像（脚本为交互式，支持 Web 版与桌面版；Go / Node.js 自动准备）
+python scripts/build_release.py
+docker build -t websql .
 ```
 
 > 前端改动需 `npm run build` 产出 `dist/`，Web 版同步到 `static/`，桌面版同步到 `cmd/desktop/static/` 后才对运行中的服务生效。
 
 桌面版与 Web 版共享同一套业务代码，新增功能需同时考虑两种形态的可用性。智能体运行时约定见 [AGENTS.md](AGENTS.md)。
+
+### 发布流程
+
+推送 `v*` 标签会触发 [Release 工作流](.github/workflows/release.yml)：自动构建全平台 Web 发行包并创建 GitHub Release，同时构建 `linux/amd64`、`linux/arm64` 镜像推送到 GHCR（标签 `latest` 与版本号）。PR 与主干提交由 [CI 工作流](.github/workflows/ci.yml) 执行后端测试、前端检查与 Docker 构建校验。
 
 ***
 
@@ -237,7 +278,7 @@ npm run build       # 构建到 web-src/dist/
 | --------------------------------- | ------------------------ |
 | [核心能力详解](docs/features.md) | 能力清单、15 层中间件、工具列表、关键实现索引 |
 | [部署与构建](docs/deployment.md) | 环境准备、打包脚本、Python 模式、Docker、升级 |
-| [常见问题](docs/faq.md) | 构建、启动、模型、Python、只读连接、SSH 等 12 个高频问题 |
+| [常见问题](docs/faq.md) | 构建、启动、模型、Python、只读连接、SSH 等高频问题 |
 | [对标分析](docs/comparison.md) | 与传统工具的逐项对比、开源与自主可控优势 |
 | [SECURITY.md](SECURITY.md) | 安全策略与漏洞报告方式 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
@@ -250,6 +291,8 @@ npm run build       # 构建到 web-src/dist/
 欢迎通过 Issues / Pull Requests 参与改进。提交前请确保 `go test ./...` 与 `npm run test`、`npm run type-check` 通过，并保持 Web 版与桌面版的兼容性。
 
 发现安全漏洞请勿公开提交 Issue，按 [SECURITY.md](SECURITY.md) 中的方式联系维护者。
+
+如果 WebSQL 对你有帮助，欢迎点一个 Star，或分享给正在为「AI 查库 / 写库安全」选型的同事。
 
 ***
 

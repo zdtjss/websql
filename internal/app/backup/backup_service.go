@@ -4,11 +4,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/app/conn"
 	"websql/internal/dialect"
@@ -20,7 +22,6 @@ import (
 	"websql/internal/pkg/sanitize"
 	"websql/internal/pkg/sqlguard"
 
-	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -32,7 +33,7 @@ type BackupService interface {
 	ListBackups(connId, schema string) (map[string]any, error)
 	DeleteBackup(backupId string) error
 	GetBackupTables(connId, schema, authorization string) (map[string]any, error)
-	DownloadBackup(c *gin.Context, backupId string) error
+	DownloadBackup(w http.ResponseWriter, r *http.Request, backupId string) error
 }
 
 type backupService struct {
@@ -49,7 +50,7 @@ var defaultBackup = &lazyinit.Holder[BackupService]{}
 
 func getDefaultBackup() BackupService {
 	return defaultBackup.Get(func() BackupService {
-		return NewBackupService(NewBackupRepo(getDB()))
+		return NewBackupService(NewBackupRepo(dbaccess.Get()))
 	})
 }
 
@@ -260,7 +261,7 @@ func (s *backupService) createBackupInternal(taskId, connId, schema, name, descr
 	}
 	err4 := s.repo.InsertBackupRecord(record)
 	if err4 != nil {
-		logger.PrintErrf("保存备份记录失败", err4)
+		logger.Errorf("保存备份记录失败: %v", err4)
 		s.repo.InsertBackupRecordShort(record)
 	}
 
@@ -330,14 +331,14 @@ func (s *backupService) RestoreBackup(backupId, connId, authorization string) (m
 			if err := sqlguard.ValidateDML(stmt); err != nil {
 				errMsg := fmt.Sprintf("DML 安全校验失败 [%.100s]: %s", stmt, err.Error())
 				failed = append(failed, errMsg)
-				logger.PrintErrf(errMsg, nil)
+				logger.Error(errMsg)
 				continue
 			}
 		} else {
 			if err := sqlguard.ValidateDDL(stmt); err != nil {
 				errMsg := fmt.Sprintf("DDL 安全校验失败 [%.100s]: %s", stmt, err.Error())
 				failed = append(failed, errMsg)
-				logger.PrintErrf(errMsg, nil)
+				logger.Error(errMsg)
 				continue
 			}
 		}
@@ -345,7 +346,7 @@ func (s *backupService) RestoreBackup(backupId, connId, authorization string) (m
 		if err != nil {
 			errMsg := fmt.Sprintf("执行失败 [%.100s]: %s", stmt, err.Error())
 			failed = append(failed, errMsg)
-			logger.PrintErrf(errMsg, nil)
+			logger.Error(errMsg)
 		} else {
 			executed++
 		}
@@ -405,18 +406,18 @@ func (s *backupService) GetBackupTables(connId, schema, authorization string) (m
 }
 
 // DownloadBackup 下载备份文件
-func (s *backupService) DownloadBackup(c *gin.Context, backupId string) error {
+func (s *backupService) DownloadBackup(w http.ResponseWriter, r *http.Request, backupId string) error {
 	s.repo.EnsureBackupTable()
 
 	if backupId == "" {
-		logger.PrintErrf("[DownloadBackup] backupId 为空", fmt.Errorf("backupId 缺失"))
+		logger.Errorf("[DownloadBackup] backupId 为空: %v", fmt.Errorf("backupId 缺失"))
 		return fmt.Errorf("备份不存在")
 	}
 
 	record, err := s.repo.FindBackupById(backupId)
 	if err != nil {
 		// 记录真实错误原因（记录不存在 / 列扫描失败等），避免统一误报“备份不存在”而无法排查
-		logger.PrintErrf("[DownloadBackup] 查询备份记录失败 backupId="+backupId, err)
+		logger.Errorf("[DownloadBackup] 查询备份记录失败 backupId=%s: %v", backupId, err)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("备份不存在")
 		}
@@ -425,24 +426,24 @@ func (s *backupService) DownloadBackup(c *gin.Context, backupId string) error {
 
 	content, err1 := os.ReadFile(record.FilePath)
 	if err1 != nil {
-		logger.PrintErrf("[DownloadBackup] 读取备份文件失败 backupId="+backupId+" path="+record.FilePath, err1)
+		logger.Errorf("[DownloadBackup] 读取备份文件失败 backupId=%s path=%s: %v", backupId, record.FilePath, err1)
 		return fmt.Errorf("备份文件不存在")
 	}
 
 	if record.Encrypted {
 		decoded, decErr := crypto.AESDecode(string(content))
 		if decErr != nil {
-			logger.PrintErrf("[DownloadBackup] 备份文件解密失败 backupId="+backupId+" path="+record.FilePath, decErr)
+			logger.Errorf("[DownloadBackup] 备份文件解密失败 backupId=%s path=%s: %v", backupId, record.FilePath, decErr)
 			return fmt.Errorf("备份文件解密失败: %s", decErr.Error())
 		}
 		content = []byte(decoded)
 	}
 
 	fileName := record.Name + ".sql"
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%s", fileName))
-	c.Header("Content-Type", "application/octet-stream")
-	c.Header("Content-Length", fmt.Sprintf("%d", len(content)))
-	c.Writer.Write(content)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s", fileName))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(content)))
+	w.Write(content)
 	return nil
 }
 
@@ -517,14 +518,14 @@ func getCreateDDL(conn *sqlx.DB, dbType, schema, table string) string {
 	var tableName, createDDL string
 	row := conn.QueryRow(fmt.Sprintf("SHOW CREATE TABLE `%s`", table))
 	if err := row.Scan(&tableName, &createDDL); err == nil && createDDL != "" {
-		logger.PrintErrf("[backup] SHOW CREATE TABLE 成功: %s", nil, table)
+		logger.Errorf("[backup] SHOW CREATE TABLE 成功: %s", table)
 		return createDDL
 	} else {
-		logger.PrintErrf("[backup] SHOW CREATE TABLE 失败: %s, err=%v, 回退到 describeTable", nil, table, err)
+		logger.Errorf("[backup] SHOW CREATE TABLE 失败: %s, err=%v, 回退到 describeTable", table, err)
 	}
 	// 回退到 information_schema / DESCRIBE
 	cols := describeTable(conn, dbType, schema, table)
-	logger.PrintErrf("[backup] describeTable 返回 %d 列, table=%s", nil, len(cols), table)
+	logger.Errorf("[backup] describeTable 返回 %d 列, table=%s", len(cols), table)
 	return generateDDLStmt(table, cols)
 }
 

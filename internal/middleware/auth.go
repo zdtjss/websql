@@ -2,20 +2,21 @@ package middleware
 
 import (
 	"log"
+	"net/http"
 	"slices"
 	"strings"
 
 	"websql/internal/app/admin"
 	"websql/internal/config"
+	"websql/internal/pkg/appctx"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
-
-	"github.com/gin-gonic/gin"
 )
 
-func getTokenFromRequest(c *gin.Context) string {
-	authorization := c.GetHeader("Authorization")
-	if authorization == "" && (strings.HasPrefix(c.Request.URL.Path, "/api/exports/") || strings.HasPrefix(c.Request.URL.Path, "/exports/")) {
-		authorization = c.Query("token")
+func getTokenFromRequest(r *http.Request) string {
+	authorization := r.Header.Get("Authorization")
+	if authorization == "" && (strings.HasPrefix(r.URL.Path, "/api/exports/") || strings.HasPrefix(r.URL.Path, "/exports/")) {
+		authorization = httpx.Query(r, "token")
 	}
 	return authorization
 }
@@ -26,82 +27,75 @@ func isLocalMode() bool {
 	return config.IsLocalMode()
 }
 
-func AuthMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		path := c.Request.URL.Path
+func AuthMiddleware() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			path := r.URL.Path
 
-		// 非 API 路径直接放行（静态资源、SPA 前端路由等由 NoRoute 处理）
-		// 但 /exports/ 路径需要鉴权（导出文件下载）
-		if !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/exports/") {
-			c.Next()
-			return
-		}
-
-		skipPaths := []string{
-			"/api/login",
-			"/api/logout",
-			"/api/healthCheck",
-			"/api/sysMode",
-			// 仅包含 defaultHomepage 等非敏感字段，登录前路由守卫也需要读取
-			"/api/system/config/public",
-		}
-
-		for _, skipPath := range skipPaths {
-			if strings.HasPrefix(path, skipPath) {
-				c.Next()
+			// 非 API 路径直接放行（静态资源、SPA 前端路由等由 NotFound 处理）
+			// 但 /exports/ 路径需要鉴权（导出文件下载）
+			if !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/exports/") {
+				next.ServeHTTP(w, r)
 				return
 			}
-		}
 
-		authorization := getTokenFromRequest(c)
-
-		// 本地/桌面模式：如果请求没有携带 token，自动使用本地固定 token（兜底初始化时序竞争）
-		if authorization == "" && isLocalMode() {
-			authorization = admin.LocalAutoToken
-		}
-
-		if authorization == "" {
-			c.Abort()
-			response.WriteAuthErr(c, "未授权访问，请先登录")
-			return
-		}
-
-		user, userPower := admin.GetCachedUserAndPower(authorization)
-		// 本地/桌面模式自愈：本地会话可能因长时间空闲超过 store TTL 而失效，
-		// 此时重新注入 local 会话后再取一次，避免桌面模式偶发 401。
-		if (user == nil || user.Id == "") && isLocalMode() && authorization == admin.LocalAutoToken {
-			if admin.EnsureLocalSession() {
-				user, userPower = admin.GetCachedUserAndPower(authorization)
+			// 白名单必须精确匹配：使用 HasPrefix 会让 /api/loginXYZ、/api/sysModeAnything 绕过鉴权
+			switch path {
+			case "/api/login", "/api/logout", "/api/healthCheck", "/api/sysMode",
+				// 仅包含 defaultHomepage 等非敏感字段，登录前路由守卫也需要读取
+				"/api/system/config/public":
+				next.ServeHTTP(w, r)
+				return
 			}
-		}
-		if user == nil || user.Id == "" {
-			c.Abort()
-			response.WriteAuthErr(c, "登录已过期，请重新登录")
-			return
-		}
 
-		c.Set("currentUser", user)
-		c.Set("userId", user.Id)
-		c.Set("userName", user.Name)
-		c.Set("userPower", userPower)
-		c.Next()
+			authorization := getTokenFromRequest(r)
+
+			// 本地/桌面模式：如果请求没有携带 token，自动使用本地固定 token（兜底初始化时序竞争）
+			if authorization == "" && isLocalMode() {
+				authorization = admin.LocalAutoToken
+			}
+
+			if authorization == "" {
+				response.WriteAuthErr(w, "未授权访问，请先登录")
+				return
+			}
+
+			user, userPower := admin.GetCachedUserAndPower(authorization)
+			// 本地/桌面模式自愈：本地会话可能因长时间空闲超过 store TTL 而失效，
+			// 此时重新注入 local 会话后再取一次，避免桌面模式偶发 401。
+			if (user == nil || user.Id == "") && isLocalMode() && authorization == admin.LocalAutoToken {
+				if admin.EnsureLocalSession() {
+					user, userPower = admin.GetCachedUserAndPower(authorization)
+				}
+			}
+			if user == nil || user.Id == "" {
+				response.WriteAuthErr(w, "登录已过期，请重新登录")
+				return
+			}
+
+			r = appctx.WithUser(r, user, user.Id, user.Name, userPower)
+			next.ServeHTTP(w, r)
+		})
 	}
 }
 
-func HostCheck() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		cfg := config.Get()
-		// 本地模式（IsRemote=false）时检查 IP 白名单：
-		// 本系统基于浏览器访问，局域网内任何人可通过网络访问，需要 IP 校验防止未授权使用
-		if !cfg.IsRemote {
-			clientIP := c.ClientIP()
-			if len(cfg.AllowedIP) > 0 && !slices.Contains(cfg.AllowedIP, clientIP) {
-				c.Writer.Write([]byte("<div style=\"text-align: center;font-size: xxx-large;\">非法 IP</div>"))
-				c.Header("content-type", "text/html; charset=utf-8")
-				log.Println("非法 IP:" + clientIP)
-				c.Abort()
-				return
+func HostCheck() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cfg := config.Get()
+			// 本地模式（IsRemote=false）时检查 IP 白名单：
+			// 本系统基于浏览器访问，局域网内任何人可通过网络访问，需要 IP 校验防止未授权使用
+			if !cfg.IsRemote {
+				clientIP := httpx.ClientIP(r)
+				if len(cfg.AllowedIP) > 0 && !slices.Contains(cfg.AllowedIP, clientIP) {
+					log.Println("非法 IP:" + clientIP)
+					// 先设置 Content-Type 再写 body（修复原实现先写 body 后设头的顺序问题）
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+					_, _ = w.Write([]byte("<div style=\"text-align: center;font-size: xxx-large;\">非法 IP</div>"))
+					return
+				}
 			}
-		}
+			next.ServeHTTP(w, r)
+		})
 	}
 }

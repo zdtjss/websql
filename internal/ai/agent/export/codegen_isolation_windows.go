@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"syscall"
@@ -78,15 +79,30 @@ func probeLowIntegrityIsolation() bool {
 	defer token.Close()
 
 	for _, base := range codegenRunBaseDirs() {
+		// 记录本次新建的空目录链，探测结束后回收，避免在工作目录留下 exports/.codegen
+		var created []string
+		for p := base; ; {
+			if _, statErr := os.Stat(p); statErr == nil {
+				break
+			}
+			created = append(created, p)
+			parent := filepath.Dir(p)
+			if parent == p {
+				break
+			}
+			p = parent
+		}
 		if err := os.MkdirAll(base, 0o700); err != nil {
 			continue
 		}
 		dir, err := os.MkdirTemp(base, "websql_codegen_probe_")
 		if err != nil {
+			removeEmptyDirs(created)
 			continue
 		}
 		if err := labelDirLowIntegrity(dir); err != nil {
 			_ = os.RemoveAll(dir)
+			removeEmptyDirs(created)
 			continue
 		}
 
@@ -96,11 +112,19 @@ func probeLowIntegrityIsolation() bool {
 		cmd.SysProcAttr.Token = syscall.Token(uintptr(token))
 		runErr := cmd.Run()
 		_ = os.RemoveAll(dir)
+		removeEmptyDirs(created)
 		if runErr == nil {
 			return true
 		}
 	}
 	return false
+}
+
+// removeEmptyDirs 自底向上删除探测期间新建的空目录（非空目录 Remove 失败即保留）。
+func removeEmptyDirs(dirs []string) {
+	for _, d := range dirs {
+		_ = os.Remove(d)
+	}
 }
 
 // applyCodegenIsolation 对 codegen 子进程应用低完整性隔离。

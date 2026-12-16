@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/pkg/dberr"
 )
@@ -147,7 +148,7 @@ func InvalidateAIPolicyCache() {
 // admin 包不能依赖 app/system（后者依赖 admin，会形成循环），故在此直接查库。
 // 未找到记录返回 ("", nil)（表示未配置）；其他错误原样返回，由调用方决定 fail-open/fail-closed。
 func readSystemConfigFromDB(key string) (string, error) {
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return "", errSystemConfigUnavailable
 	}

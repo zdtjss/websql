@@ -3,6 +3,7 @@ package agent
 import (
 	"testing"
 
+	"websql/internal/ai/agent/guard"
 	admin "websql/internal/app/admin"
 )
 
@@ -15,7 +16,7 @@ func TestRecheckBeforeRun_UnavailableFailClosed(t *testing.T) {
 		UserID:        "u1",
 		DefaultConnID: "c1",
 		Revision:      0,
-		Masker:        NewNoopMasker(),
+		Masker:        guard.NewNoopMasker(),
 	}
 	got := a.recheckSecurityBeforeRun(ChatRequest{SessionID: "s1"}, sec)
 	if got == nil {
@@ -37,7 +38,7 @@ func TestRecheckBeforeRun_UnchangedKeepsScope(t *testing.T) {
 		UserID:        "u1",
 		DefaultConnID: "c1",
 		Revision:      admin.CurrentPermissionRevision(),
-		Masker:        NewNoopMasker(),
+		Masker:        guard.NewNoopMasker(),
 	}
 	got := a.recheckSecurityBeforeRun(ChatRequest{SessionID: "s1"}, sec)
 	if got != sec {

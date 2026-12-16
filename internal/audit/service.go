@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/database"
 	"websql/internal/logger"
@@ -64,8 +65,7 @@ func (s *AuditService) ShouldRecord(entry *AuditEntry) bool {
 		}
 	}
 
-	riskOrder := map[string]int{"low": 0, "medium": 1, "high": 2}
-	if riskOrder[entry.RiskLevel] < riskOrder[cfg.MinRiskLevel] {
+	if auditRiskRank(entry.RiskLevel) < auditRiskRank(cfg.MinRiskLevel) {
 		return false
 	}
 
@@ -87,6 +87,18 @@ func (s *AuditService) ShouldRecord(entry *AuditEntry) bool {
 	return true
 }
 
+// auditRiskRank 风险级别排序，避免每次 ShouldRecord 构造 map。
+func auditRiskRank(level string) int {
+	switch level {
+	case "high":
+		return 2
+	case "medium":
+		return 1
+	default:
+		return 0
+	}
+}
+
 func (s *AuditService) Record(entry *AuditEntry) {
 	if !s.ShouldRecord(entry) {
 		return
@@ -101,7 +113,7 @@ func (s *AuditService) Record(entry *AuditEntry) {
 		ConnName:     entry.ConnName,
 		SchemaName:   entry.SchemaName,
 		SessionID:    entry.SessionID,
-		SQLText:      maskAuditText(entry.SQLText),
+		SQLText:      entry.SQLText,
 		SQLType:      entry.SQLType,
 		RiskLevel:    entry.RiskLevel,
 		Status:       entry.Status,
@@ -118,7 +130,7 @@ func (s *AuditService) Record(entry *AuditEntry) {
 	// 兜底失败只记录元信息（不含 SQL 正文），并把丢弃计数暴露给运行时可观测性。
 	if !s.writer.enqueue(record) && entry.RiskLevel == "high" {
 		if err := s.writer.flushBatch([]*AuditLog{record}); err != nil {
-			logger.PrintErrf("高风险审计同步兜底失败", fmt.Errorf("sqlType=%s tool=%s source=%s: %w",
+			logger.Errorf("高风险审计同步兜底失败: %v", fmt.Errorf("sqlType=%s tool=%s source=%s: %w",
 				record.SQLType, record.ToolName, record.Source, err))
 		}
 	}
@@ -267,7 +279,7 @@ func (w *asyncWriter) flushBatch(batch []*AuditLog) error {
 	if len(batch) == 0 {
 		return nil
 	}
-	db := getDB()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return errors.New("审计库不可用")
 	}
@@ -284,7 +296,7 @@ func (w *asyncWriter) flushBatch(batch []*AuditLog) error {
 		if err != nil {
 			tx.Rollback()
 			if !dberr.IsTableNotExist(err) {
-				logger.PrintErrf("审计日志 Prepare 失败", err)
+				logger.Errorf("审计日志 Prepare 失败: %v", err)
 			}
 			return err
 		}
@@ -308,7 +320,7 @@ func (w *asyncWriter) flushBatch(batch []*AuditLog) error {
 	}, 3, 100*time.Millisecond)
 
 	if err != nil {
-		logger.PrintErrf("审计日志写入失败(已重试)", err)
+		logger.Errorf("审计日志写入失败(已重试): %v", err)
 	}
 	return err
 }
@@ -320,7 +332,7 @@ func StartAuditLogCleaner() {
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
 		for range ticker.C {
-			db := getDB()
+			db := dbaccess.GetOrNil()
 			if db == nil {
 				continue
 			}

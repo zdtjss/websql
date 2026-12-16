@@ -16,10 +16,14 @@ package agent
 //     永久基线允许裸表名按「同名表多 Schema 交集」判定，存在 search_path 歧义风险。
 //  2. mask_high_risk_column_names：列名命中高敏感特征（password/secret/id_card/phone…）
 //     且无生效脱敏规则时，整列替换为 ***。
-//  3. quarantine_assistant_without_resources：权限快照变化后，无 ResourceRef 的
+//  3. quarantine_assistant_without_resources：权限快照变化后，无 types.ResourceRef 的
 //     assistant 文本消息按无溯源隔离（永久基线仅在 Untraceable 时隔离）。
 
-import "strings"
+import (
+	"strings"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
+)
 
 // 候选策略名（低基数标签，禁止包含用户/连接/表/列标识）。
 const (
@@ -39,7 +43,7 @@ var highRiskColumnNamePatterns = []string{
 
 // isHighRiskColumnName 判断列名是否命中高敏感特征。
 func isHighRiskColumnName(column string) bool {
-	col := strings.ToLower(trimIdent(column))
+	col := strings.ToLower(types.TrimIdent(column))
 	if col == "" {
 		return false
 	}
@@ -62,10 +66,10 @@ func candidateHit(sec *RunSecurityContext, stage, action string) bool {
 	}
 	switch sec.Mode {
 	case RolloutShadow:
-		recordSecurityEvent(stage, "would_"+action, "shadow")
+		guard.RecordSecurityEvent(stage, "would_"+action, "shadow")
 		return false
 	case RolloutEnforce:
-		recordSecurityEvent(stage, action, "enforce")
+		guard.RecordSecurityEvent(stage, action, "enforce")
 		return true
 	default:
 		return false
@@ -82,7 +86,7 @@ func candidateRequireSchemaQualified(sec *RunSecurityContext, schema, table stri
 	if strings.TrimSpace(schema) != "" || strings.TrimSpace(table) == "" {
 		return false
 	}
-	return candidateHit(sec, StageScope, "deny")
+	return candidateHit(sec, guard.StageScope, "deny")
 }
 
 // candidateMaskHighRiskColumns 候选策略 2：高敏感列名整列脱敏。
@@ -92,8 +96,8 @@ func candidateRequireSchemaQualified(sec *RunSecurityContext, schema, table stri
 func candidateMaskHighRiskColumns(
 	sec *RunSecurityContext,
 	columns []string,
-	origins map[string]ResourceRef,
-	masker *DataMasker,
+	origins map[string]types.ResourceRef,
+	masker *guard.DataMasker,
 ) map[string]bool {
 	if sec == nil || !CandidatePoliciesEvaluated(sec.Mode) || len(columns) == 0 {
 		return nil
@@ -113,15 +117,15 @@ func candidateMaskHighRiskColumns(
 	if len(hits) == 0 {
 		return nil
 	}
-	if !candidateHit(sec, StageOutput, "mask") {
+	if !candidateHit(sec, guard.StageOutput, "mask") {
 		return nil
 	}
-	recordMaskEvent(StageOutput, CandidateMaskHighRiskColumnNames)
+	guard.RecordMaskEvent(guard.StageOutput, CandidateMaskHighRiskColumnNames)
 	return hits
 }
 
 // redactQueryOutputColumns 将指定列整列替换为脱敏标记（候选策略 enforce 用）。
-func redactQueryOutputColumns(out *QueryOutput, columns map[string]bool) {
+func redactQueryOutputColumns(out *types.QueryOutput, columns map[string]bool) {
 	if out == nil || len(columns) == 0 {
 		return
 	}
@@ -136,8 +140,8 @@ func redactQueryOutputColumns(out *QueryOutput, columns map[string]bool) {
 
 // candidateQuarantineAssistant 候选策略 3：权限快照变化后隔离无溯源 assistant 文本。
 //
-// 永久基线只隔离 Untraceable 数据消息；带 ResourceRef 的消息会逐资源复核。
-// 本候选覆盖「既未标记 Untraceable、也没有任何 ResourceRef」的历史 assistant 文本。
+// 永久基线只隔离 Untraceable 数据消息；带 types.ResourceRef 的消息会逐资源复核。
+// 本候选覆盖「既未标记 Untraceable、也没有任何 types.ResourceRef」的历史 assistant 文本。
 func candidateQuarantineAssistant(sec *RunSecurityContext, msg SessionMessage) bool {
 	if sec == nil || !CandidatePoliciesEvaluated(sec.Mode) {
 		return false
@@ -151,5 +155,5 @@ func candidateQuarantineAssistant(sec *RunSecurityContext, msg SessionMessage) b
 	if msg.Security.ScopeDigest == "" || msg.Security.ScopeDigest == sec.ScopeDigest {
 		return false
 	}
-	return candidateHit(sec, StageContext, "quarantine")
+	return candidateHit(sec, guard.StageContext, "quarantine")
 }

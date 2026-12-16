@@ -9,15 +9,20 @@ import (
 	"log"
 	"regexp"
 	"strings"
+	"websql/internal/ai/agent/types"
+)
+
+// 包级正则（并发安全），避免每次过滤列级 DDL 都重新编译。
+var (
+	columnDefRegex = regexp.MustCompile("(?i)^\\s+[`\"\\[]?(\\w+)[`\"\\]]?\\s+")
+	// 支持 schema 限定名与引号/方括号：Oracle 的 DBMS_METADATA.GET_DDL 返回
+	// `CREATE TABLE "HR"."EMPLOYEES" (...)`，旧正则会把 HR 当成表名。
+	createTableRegex = regexp.MustCompile("(?i)CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?((?:[`\"\\[\\]\\w]+\\.)*[`\"\\[\\]\\w]+)")
 )
 
 func filterDDLByScope(ddl string, tables []string, scope *PermissionScope) string {
 	lines := strings.Split(ddl, "\n")
 	var filtered []string
-	columnDefRegex := regexp.MustCompile("(?i)^\\s+[`\"\\[]?(\\w+)[`\"\\]]?\\s+")
-	// 支持 schema 限定名与引号/方括号：Oracle 的 DBMS_METADATA.GET_DDL 返回
-	// `CREATE TABLE "HR"."EMPLOYEES" (...)`，旧正则会把 HR 当成表名。
-	createTableRegex := regexp.MustCompile("(?i)CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?((?:[`\"\\[\\]\\w]+\\.)*[`\"\\[\\]\\w]+)")
 
 	currentTable := ""
 	removedColCount := 0
@@ -30,7 +35,7 @@ func filterDDLByScope(ddl string, tables []string, scope *PermissionScope) strin
 			if match := createTableRegex.FindStringSubmatch(line); len(match) >= 2 {
 				// 只取限定名的最后一段（表名），schema 不能当表名参与权限判定。
 				parts := strings.Split(match[1], ".")
-				currentTable = trimIdent(parts[len(parts)-1])
+				currentTable = types.TrimIdent(parts[len(parts)-1])
 			} else {
 				currentTable = ""
 			}

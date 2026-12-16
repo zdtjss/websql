@@ -18,7 +18,7 @@ Wails v3 依赖 CGO，请确保：
 
 ## Q3：交叉编译桌面版失败？
 
-Wails v3 不支持交叉编译，**必须在目标平台原生构建**。如需 Windows 桌面版，请在 Windows 上运行 `python scripts/build_desktop.py`；如需 macOS 桌面版，请在 macOS 上运行。Linux 桌面版需先安装 `libgtk-3-dev` 和 `libwebkit2gtk-4.1-dev`。
+Wails v3 不支持交叉编译，**必须在目标平台原生构建**。运行 `python scripts/build_release.py`，在交互菜单中选择「桌面版」或「Web 版 + 桌面版」即可；Windows / macOS / Linux 分别在对应系统上执行，Linux 桌面版需先安装 `libgtk-3-dev` 和 `libwebkit2gtk-4.1-dev`。
 
 ## Q4：启动后浏览器无法访问？
 

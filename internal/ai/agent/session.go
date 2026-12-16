@@ -11,11 +11,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"github.com/cloudwego/eino/schema"
 	"github.com/jmoiron/sqlx"
 
 	"websql/internal/ai/agent/dataset"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 	"websql/internal/audit"
 	"websql/internal/pkg/dberr"
 	"websql/internal/pkg/safego"
@@ -63,7 +66,7 @@ type SessionMessage struct {
 	Attachments []AttachmentRef `json:"attachments,omitempty"`
 	// Security 消息安全元数据（权限快照、脱敏版本、资源溯源）。
 	// 旧版本 JSON 无该字段时按「无元数据」处理，远程受限用户会被隔离。
-	Security *MessageSecurityMeta `json:"security,omitempty"`
+	Security *types.MessageSecurityMeta `json:"security,omitempty"`
 	// dirty 表示消息自上次落库后新增/变更，需要重新脱敏与计算摘要。
 	// 不落库：从 DB 加载的消息恒为 false，保存成功后统一清零。
 	dirty bool
@@ -324,11 +327,11 @@ func (s *Session) scheduleSave() {
 	if s.pendingSave {
 		s.debounceTimer.Reset(sessionDebounceInterval)
 		// 延长等待后重新对齐句柄代号，避免用早先的代号判定而丢弃本次保存。
-		s.genAtSchedule = currentDBGeneration()
+		s.genAtSchedule = dbaccess.Generation()
 		return
 	}
 	s.pendingSave = true
-	s.genAtSchedule = currentDBGeneration()
+	s.genAtSchedule = dbaccess.Generation()
 	s.debounceTimer = time.AfterFunc(sessionDebounceInterval, func() {
 		// 定时器回调运行在独立 goroutine 中，panic 会直接终止进程，
 		// 因此这里必须自兜底（DB 未初始化/连接被替换等异常场景）。
@@ -339,7 +342,7 @@ func (s *Session) scheduleSave() {
 		}()
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if currentDBGeneration() != s.genAtSchedule {
+		if dbaccess.Generation() != s.genAtSchedule {
 			// 句柄已在调度之后被替换（跨测试库重建或运行期重新注入），
 			// 本次延迟保存的目标库已不存在，丢弃而不是写进新库。
 			s.pendingSave = false
@@ -543,8 +546,8 @@ const maxSessionBytes = 8 << 20
 // 调用方必须持有 s.mu。
 func (s *Session) doSave() error {
 	start := time.Now()
-	defer func() { recordSecurityDuration(StagePersist, time.Since(start)) }()
-	db := getDBOrNil()
+	defer func() { guard.RecordSecurityDuration(guard.StagePersist, time.Since(start)) }()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		// 管理库不可用（启动期/测试环境）：跳过持久化，不阻断对话。
 		// 不清 dirty，待管理库就绪后仍会重新净化。
@@ -556,8 +559,8 @@ func (s *Session) doSave() error {
 	if err != nil {
 		// 净化失败终止写入：绝不用原始内容重试
 		log.Printf("[Session] 净化失败，终止本次写入 - session=%s, err=%v\n", s.ID, err)
-		recordSecurityEvent(StagePersist, "sanitize", "deny")
-		auditSecurityDenied(StagePersist, "sanitize", "session_sanitize_failed", s.UserID)
+		guard.RecordSecurityEvent(guard.StagePersist, "sanitize", "deny")
+		auditSecurityDenied(guard.StagePersist, "sanitize", "session_sanitize_failed", s.UserID)
 		return err
 	}
 
@@ -579,7 +582,7 @@ func (s *Session) doSave() error {
 		return err
 	}
 	if len(data) > maxSessionBytes {
-		recordSecurityEvent(StagePersist, "size", "deny")
+		guard.RecordSecurityEvent(guard.StagePersist, "size", "deny")
 		return fmt.Errorf("会话大小超过上限: %d bytes", len(data))
 	}
 
@@ -618,8 +621,8 @@ func (s *Session) doSave() error {
 		return nil
 	}
 	log.Printf("[Session] 拒绝写入非归属会话 - session=%s, user=%s\n", s.ID, s.UserID)
-	recordSecurityEvent(StagePersist, "owner", "deny")
-	auditSecurityDenied(StagePersist, "owner", "session_write_forbidden", s.UserID)
+	guard.RecordSecurityEvent(guard.StagePersist, "owner", "deny")
+	auditSecurityDenied(guard.StagePersist, "owner", "session_write_forbidden", s.UserID)
 	return ErrSessionForbidden
 }
 
@@ -677,7 +680,7 @@ func execSessionUpdateLegacy(db *sqlx.DB, enforcing bool, id, userID, data, titl
 
 // persistedSessionMatches 回查持久化内容是否与待写入内容一致。
 func persistedSessionMatches(id, userID, data, ctx string) (bool, error) {
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return false, nil
 	}
@@ -713,7 +716,7 @@ func (s *Session) sanitizedMessagesLocked(sec *RunSecurityContext) ([]SessionMes
 		cp.ReasoningContent = ""
 
 		// 增量保存：自上次落库后未变更且已有安全元数据的消息直接复用，
-		// 不再重复计算 contentSHA / 执行脱敏正则（会话可达 8MiB，全量重算代价高）。
+		// 不再重复计算 guard.ContentSHA / 执行脱敏正则（会话可达 8MiB，全量重算代价高）。
 		if !cp.dirty && cp.Security != nil && cp.Security.Sanitized && cp.Security.ContentSHA != "" {
 			out = append(out, cp)
 			continue
@@ -734,9 +737,9 @@ func (s *Session) sanitizedMessagesLocked(sec *RunSecurityContext) ([]SessionMes
 			if sec != nil {
 				cp.Security = newMessageSecurityWithTrace(sec, cp.Content, nil, isDataMessage)
 			} else {
-				cp.Security = &MessageSecurityMeta{
+				cp.Security = &types.MessageSecurityMeta{
 					Sanitized:   true,
-					ContentSHA:  contentSHA(cp.Content),
+					ContentSHA:  guard.ContentSHA(cp.Content),
 					Untraceable: isDataMessage,
 				}
 			}
@@ -745,7 +748,7 @@ func (s *Session) sanitizedMessagesLocked(sec *RunSecurityContext) ([]SessionMes
 			// 否则会写穿内存态并与 RunStream 的历史过滤构成数据竞争。
 			meta := *cp.Security
 			cp.Security = &meta
-			cp.Security.ContentSHA = contentSHA(cp.Content)
+			cp.Security.ContentSHA = guard.ContentSHA(cp.Content)
 			cp.Security.Sanitized = true
 			// 不可溯源消息（摘要/工具结果）不能被“盖章”成当前快照下的可信历史。
 			if sec != nil && cp.Security.ScopeDigest == "" && !cp.Security.Untraceable {
@@ -1263,7 +1266,7 @@ func extractUserMessagesFromSummary(content string) []string {
 // ──────────────────────────────────────────────
 
 func createSessionInDB(id, userID string) error {
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return nil
 	}
@@ -1278,7 +1281,7 @@ func createSessionInDB(id, userID string) error {
 }
 
 func loadSessionFromDB(id string) (*Session, error) {
-	if getDBOrNil() == nil {
+	if dbaccess.GetOrNil() == nil {
 		return nil, nil // 管理库不可用（测试/启动期）：按新会话处理，仅内存态
 	}
 	sessDB, err := getSessionByID(id)
@@ -1312,7 +1315,7 @@ func loadSessionFromDB(id string) (*Session, error) {
 
 func getSessionByID(id string) (*SessionDB, error) {
 	var session SessionDB
-	err := getDB().Get(&session, `
+	err := dbaccess.Get().Get(&session, `
 		SELECT id, user_id, COALESCE(title,'') as title, COALESCE(messages,'[]') as messages, COALESCE(context,'{}') as context, created_at, updated_at
 		FROM t_ai_session WHERE id = ?
 	`, id)
@@ -1331,7 +1334,7 @@ func getSessionByID(id string) (*SessionDB, error) {
 
 func getSessionByIDWithoutContext(id string) (*SessionDB, error) {
 	var session SessionDB
-	err := getDB().Get(&session, `
+	err := dbaccess.Get().Get(&session, `
 		SELECT id, user_id, COALESCE(title,'') as title, COALESCE(messages,'[]') as messages, '{}' as context, created_at, updated_at
 		FROM t_ai_session WHERE id = ?
 	`, id)
@@ -1346,7 +1349,7 @@ func getSessionByIDWithoutContext(id string) (*SessionDB, error) {
 
 func listSessionsByUserID(userID string) ([]SessionDB, error) {
 	var sessions []SessionDB
-	err := getDB().Select(&sessions, `
+	err := dbaccess.Get().Select(&sessions, `
 		SELECT id, user_id, COALESCE(title,'') as title, created_at, updated_at
 		FROM t_ai_session WHERE user_id = ? ORDER BY created_at DESC
 	`, userID)
@@ -1385,7 +1388,7 @@ func listSessionsByUserIDPaged(userID, keyword string, limit, offset int) ([]Ses
 		`
 		args = []any{userID, "%" + escapeLikeKeyword(keyword) + "%", limit, offset}
 	}
-	if err := getDB().Select(&sessions, sqlStr, args...); err != nil {
+	if err := dbaccess.Get().Select(&sessions, sqlStr, args...); err != nil {
 		if dberr.IsTableNotExist(err) {
 			return []SessionDB{}, nil
 		}
@@ -1407,7 +1410,7 @@ func countSessionsByUserID(userID, keyword string) (int, error) {
 		args = []any{userID, "%" + escapeLikeKeyword(keyword) + "%"}
 	}
 	var count int
-	if err := getDB().Get(&count, sqlStr, args...); err != nil {
+	if err := dbaccess.Get().Get(&count, sqlStr, args...); err != nil {
 		if dberr.IsTableNotExist(err) {
 			return 0, nil
 		}
@@ -1417,7 +1420,7 @@ func countSessionsByUserID(userID, keyword string) (int, error) {
 }
 
 func deleteSessionInDB(id string) error {
-	_, err := getDB().Exec(`DELETE FROM t_ai_session WHERE id = ?`, id)
+	_, err := dbaccess.Get().Exec(`DELETE FROM t_ai_session WHERE id = ?`, id)
 	if err != nil && dberr.IsTableNotExist(err) {
 		return nil
 	}

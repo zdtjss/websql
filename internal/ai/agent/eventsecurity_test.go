@@ -3,12 +3,33 @@ package agent
 import (
 	"strings"
 	"testing"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 
 	"github.com/cloudwego/eino/schema"
 )
 
+// collectGuard 把 chunk 序列喂给输出守卫，返回最终可见文本与错误。
+func collectGuard(t *testing.T, g *guard.OutputGuard, chunks []string) (string, error) {
+	t.Helper()
+	var out strings.Builder
+	for _, chunk := range chunks {
+		safe, err := g.Push(chunk)
+		if err != nil {
+			return out.String(), err
+		}
+		out.WriteString(safe)
+	}
+	tail, err := g.Close()
+	if err != nil {
+		return out.String(), err
+	}
+	out.WriteString(tail)
+	return out.String(), nil
+}
+
 func TestGuardWholeText_MatchesBuiltinMasking(t *testing.T) {
-	sec := &RunSecurityContext{Profile: ProfileDesktopLocal, Masker: NewNoopMasker()}
+	sec := &RunSecurityContext{Profile: ProfileDesktopLocal, Masker: guard.NewNoopMasker()}
 	got, err := guardWholeText(sec, "联系 13800138000 获取 password=hunter2")
 	if err != nil {
 		t.Fatalf("整段审计失败：%v", err)
@@ -17,7 +38,7 @@ func TestGuardWholeText_MatchesBuiltinMasking(t *testing.T) {
 		t.Fatalf("整段审计未脱敏：%q", got)
 	}
 	// 与流式守卫结果一致（同一算法）
-	guard := NewOutputGuard(NewNoopMasker(), 0)
+	guard := guard.NewOutputGuard(guard.NewNoopMasker(), 0)
 	streamed, err := collectGuard(t, guard, []string{"联系 13800138000 获取 password=hunter2"})
 	if err != nil {
 		t.Fatalf("流式审计失败：%v", err)
@@ -28,7 +49,7 @@ func TestGuardWholeText_MatchesBuiltinMasking(t *testing.T) {
 }
 
 func TestSanitizeToolCallsForPersist(t *testing.T) {
-	sec := &RunSecurityContext{Profile: ProfileDesktopLocal, Masker: NewNoopMasker()}
+	sec := &RunSecurityContext{Profile: ProfileDesktopLocal, Masker: guard.NewNoopMasker()}
 	calls := []schema.ToolCall{{
 		ID:   "call-1",
 		Type: "function",
@@ -55,19 +76,19 @@ func TestSanitizeToolCallsForPersist(t *testing.T) {
 }
 
 func TestResourcesFromToolCall(t *testing.T) {
-	sec := &RunSecurityContext{Profile: ProfileWebRemote, DefaultConnID: "c1", Masker: NewNoopMasker()}
+	sec := &RunSecurityContext{Profile: ProfileWebRemote, DefaultConnID: "c1", Masker: guard.NewNoopMasker()}
 
 	cases := []struct {
 		name string
 		tool string
 		args string
-		want []ResourceRef
+		want []types.ResourceRef
 	}{
 		{
 			name: "query_data",
 			tool: "query_data",
 			args: `{"sql":"SELECT * FROM s1.orders o JOIN s2.users u ON o.uid=u.id"}`,
-			want: []ResourceRef{
+			want: []types.ResourceRef{
 				{ConnID: "c1", Schema: "s1", Table: "orders"},
 				{ConnID: "c1", Schema: "s2", Table: "users"},
 			},
@@ -76,19 +97,19 @@ func TestResourcesFromToolCall(t *testing.T) {
 			name: "query_data_conn_override",
 			tool: "query_data",
 			args: `{"connId":"c2","sql":"SELECT id FROM t1"}`,
-			want: []ResourceRef{{ConnID: "c2", Table: "t1"}},
+			want: []types.ResourceRef{{ConnID: "c2", Table: "t1"}},
 		},
 		{
 			name: "get_table_schema",
 			tool: "get_table_schema",
 			args: `{"tables":["s1.orders"]}`,
-			want: []ResourceRef{{ConnID: "c1", Schema: "s1", Table: "orders"}},
+			want: []types.ResourceRef{{ConnID: "c1", Schema: "s1", Table: "orders"}},
 		},
 		{
 			name: "cross_db_join",
 			tool: "cross_db_join",
 			args: `{"leftTable":"s1.a","rightTable":"s2.b","leftKey":"id","rightKey":"id"}`,
-			want: []ResourceRef{
+			want: []types.ResourceRef{
 				{ConnID: "c1", Schema: "s1", Table: "a"},
 				{ConnID: "c1", Schema: "s2", Table: "b"},
 			},
@@ -97,7 +118,7 @@ func TestResourcesFromToolCall(t *testing.T) {
 			name: "list_tables",
 			tool: "list_tables",
 			args: `{}`,
-			want: []ResourceRef{{ConnID: "c1"}},
+			want: []types.ResourceRef{{ConnID: "c1"}},
 		},
 	}
 	for _, tc := range cases {
@@ -110,7 +131,7 @@ func TestResourcesFromToolCall(t *testing.T) {
 				t.Fatalf("资源数量错误：got=%v want=%v", got, tc.want)
 			}
 			// 表名提取来自 map 遍历，顺序不稳定：按集合比较
-			gotSet := make(map[ResourceRef]bool, len(got))
+			gotSet := make(map[types.ResourceRef]bool, len(got))
 			for _, ref := range got {
 				gotSet[ref] = true
 			}

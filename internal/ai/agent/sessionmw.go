@@ -18,6 +18,8 @@ import (
 	"context"
 	"log"
 	"sync"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/schema"
@@ -211,10 +213,10 @@ func schemaMessageToSession(msg *schema.Message, sec *RunSecurityContext, isSumm
 	if isSummary {
 		// 摘要包含历史数据/结论，无法逐列枚举来源：标记为不可溯源，
 		// 权限快照变化后由 filterHistoryForRun 整体隔离。
-		sm.Security = &MessageSecurityMeta{
+		sm.Security = &types.MessageSecurityMeta{
 			Untraceable: true,
 			Sanitized:   true,
-			ContentSHA:  contentSHA(msg.Content),
+			ContentSHA:  guard.ContentSHA(msg.Content),
 		}
 		if sec != nil {
 			sm.Security.ScopeDigest = sec.ScopeDigest

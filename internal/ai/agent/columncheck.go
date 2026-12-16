@@ -15,6 +15,7 @@ package agent
 import (
 	"fmt"
 
+	"websql/internal/ai/agent/types"
 	appperm "websql/internal/app/permission"
 )
 
@@ -41,7 +42,7 @@ func authorizeColumnsInSQL(scope *PermissionScope, sql string, tables []string, 
 	// 不必因「来源不明」误伤普通 JOIN / 派生表查询。
 	restricted := false
 	for _, table := range tables {
-		if scope.GetTableAccessLevel(trimIdent(table)) == "column" {
+		if scope.GetTableAccessLevel(types.TrimIdent(table)) == "column" {
 			restricted = true
 			break
 		}
@@ -58,10 +59,10 @@ func authorizeColumnsInSQL(scope *PermissionScope, sql string, tables []string, 
 			if !opts.RejectStar {
 				continue // query_data 由结果列过滤兜底
 			}
-			table := trimIdent(c.TableName)
+			table := types.TrimIdent(c.TableName)
 			if table != "" {
 				if scope.GetTableAccessLevel(table) == "column" {
-					return &PermissionError{
+					return &types.PermissionError{
 						Message: fmt.Sprintf("表 %s 仅开放部分字段，必须显式列出允许字段，禁止使用 SELECT *", table),
 						Objects: []string{table},
 					}
@@ -70,9 +71,9 @@ func authorizeColumnsInSQL(scope *PermissionScope, sql string, tables []string, 
 			}
 			// 无别名 SELECT *（或 a.* 无法解析）：命中任一列级受限表均拒绝
 			for _, t := range tables {
-				t = trimIdent(t)
+				t = types.TrimIdent(t)
 				if scope.GetTableAccessLevel(t) == "column" {
-					return &PermissionError{
+					return &types.PermissionError{
 						Message: fmt.Sprintf("表 %s 仅开放部分字段，必须显式列出允许字段，禁止使用 SELECT *", t),
 						Objects: []string{t},
 					}
@@ -81,10 +82,10 @@ func authorizeColumnsInSQL(scope *PermissionScope, sql string, tables []string, 
 			continue
 		}
 
-		table := trimIdent(c.TableName)
+		table := types.TrimIdent(c.TableName)
 		if table == "" {
 			if opts.RequireKnownOrigin {
-				return &PermissionError{
+				return &types.PermissionError{
 					Message: fmt.Sprintf("无法确定字段 %s 的来源表（可能存在多表同名列或派生表），请显式使用表别名后重试", c.ColumnName),
 					Objects: []string{c.ColumnName},
 				}
@@ -99,7 +100,7 @@ func authorizeColumnsInSQL(scope *PermissionScope, sql string, tables []string, 
 		}
 	}
 	if len(deniedColumns) > 0 {
-		return &PermissionError{
+		return &types.PermissionError{
 			Message: fmt.Sprintf("无权访问字段 %v", deniedColumns),
 			Objects: deniedColumns,
 		}

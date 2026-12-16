@@ -12,15 +12,16 @@ package modeler
 import (
 	"errors"
 	"log"
+	"net/http"
 	"sort"
 	"strings"
 
 	"websql/internal/app/admin"
 	"websql/internal/app/conn"
 	"websql/internal/pkg/appctx"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
 
-	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -81,25 +82,25 @@ type ERSchemaRelation struct {
 }
 
 // ERSchemaHandler POST /api/er/schema
-func ERSchemaHandler(c *gin.Context) {
+func ERSchemaHandler(w http.ResponseWriter, r *http.Request) {
 	var req ERSchemaRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.WriteErr(c, 200, 500, "参数解析失败："+err.Error())
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		response.WriteErr(w, 200, 500, "参数解析失败："+err.Error())
 		return
 	}
 	connID := strings.TrimSpace(req.ConnID)
 	if connID == "" {
-		connID = appctx.Ctx.GetConnID(c)
+		connID = appctx.GetConnID(r)
 	}
 	if connID == "" {
-		response.WriteErr(c, 200, 500, "缺少连接 ID")
+		response.WriteErr(w, 200, 500, "缺少连接 ID")
 		return
 	}
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	db, connErr := conn.GetConnWithReason(connID, authorization)
 	if connErr != nil {
-		conn.WriteConnError(c, connErr)
+		conn.WriteConnError(w, r, connErr)
 		return
 	}
 	dbType := db.DriverName()
@@ -111,11 +112,11 @@ func ERSchemaHandler(c *gin.Context) {
 	tables, relations, err := loadERSchema(db, dbType, schema)
 	if err != nil {
 		if errors.Is(err, ErrUnsupportedDialect) {
-			response.WriteErr(c, 200, 500, "暂不支持该数据库类型："+dbType)
+			response.WriteErr(w, 200, 500, "暂不支持该数据库类型："+dbType)
 			return
 		}
 		log.Printf("[ER-Schema] 加载失败 connId=%s schema=%s dbType=%s err=%v", connID, schema, dbType, err)
-		response.WriteErr(c, 200, 500, "加载 ER 元数据失败："+err.Error())
+		response.WriteErr(w, 200, 500, "加载 ER 元数据失败："+err.Error())
 		return
 	}
 
@@ -135,7 +136,7 @@ func ERSchemaHandler(c *gin.Context) {
 	}
 	page, nextCursor, loadedCount := paginateTables(visible, req.Cursor, limit)
 
-	response.WriteOK(c, ERSchemaResponse{
+	response.WriteOK(w, ERSchemaResponse{
 		DbType:           dbType,
 		Schema:           schema,
 		Tables:           page,

@@ -21,16 +21,16 @@ func TestRegistryCoversManagedDialects(t *testing.T) {
 // TestConvertValueSafeForUnknownDialect 未注册方言不得 panic（原实现会调用 nil 函数）。
 func TestConvertValueSafeForUnknownDialect(t *testing.T) {
 	colType := "varchar"
-	var val any = "hello"
-	got := ConvertValue("postgres", &colType, &val, true)
-	if got == nil || *got != "hello" {
+	val := any("hello")
+	got := ConvertValue("postgres", &colType, val, true)
+	if got != "hello" {
 		t.Fatalf("未知方言应原样返回，实际 %+v", got)
 	}
 
-	var num any = int64(42)
+	num := any(int64(42))
 	colType = "int"
-	got = ConvertValue("unknown-db", &colType, &num, false)
-	if got == nil || *got != int64(42) {
+	got = ConvertValue("unknown-db", &colType, num, false)
+	if got != int64(42) {
 		t.Fatalf("未知方言应原样返回整数，实际 %+v", got)
 	}
 }
@@ -38,9 +38,8 @@ func TestConvertValueSafeForUnknownDialect(t *testing.T) {
 // TestParseValueSafeForUnknownDialect 同上，解析侧也不能 panic。
 func TestParseValueSafeForUnknownDialect(t *testing.T) {
 	colType := "varchar"
-	in := "abc"
-	got := ParseValue("unknown-db", &colType, &in)
-	if got == nil || *got != "abc" {
+	got := ParseValue("unknown-db", &colType, "abc")
+	if got != "abc" {
 		t.Fatalf("未知方言应原样返回，实际 %+v", got)
 	}
 }
@@ -59,10 +58,10 @@ func TestMapDialectBehavesLikeLegacyMap(t *testing.T) {
 	}
 
 	colType := "INT"
-	var val any = []byte("123")
-	legacy := ConvertColHandler["mysql"](&colType, &val, false)
-	current := d.Convert(&colType, &val, false)
-	if legacy == nil || current == nil || *legacy != *current {
+	val := any([]byte("123"))
+	legacy := ConvertColHandler["mysql"](&colType, val, false)
+	current := d.Convert(&colType, val, false)
+	if legacy != current {
 		t.Fatalf("转换结果与旧实现不一致: %+v vs %+v", legacy, current)
 	}
 

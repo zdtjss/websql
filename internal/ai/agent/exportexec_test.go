@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 )
 
 // TestExportQueryRunner_RejectsBeforeQuery 验证原生导出在取数前完成权限校验。
@@ -15,7 +17,7 @@ func TestExportQueryRunner_RejectsBeforeQuery(t *testing.T) {
 		Profile:       ProfileDesktopLocal,
 		UserID:        "u1",
 		DefaultConnID: "c1",
-		Masker:        NewNoopMasker(),
+		Masker:        guard.NewNoopMasker(),
 	}
 	ctx := WithRunSecurity(context.Background(), sec)
 
@@ -24,7 +26,7 @@ func TestExportQueryRunner_RejectsBeforeQuery(t *testing.T) {
 
 	assertPermissionDenied := func(name string, err error) {
 		t.Helper()
-		var pe *PermissionError
+		var pe *types.PermissionError
 		if err == nil || !errors.As(err, &pe) {
 			t.Fatalf("%s：应因权限拒绝，实际 err=%v", name, err)
 		}
@@ -49,7 +51,7 @@ func TestExportQueryRunner_RejectsBeforeQuery(t *testing.T) {
 	if err == nil {
 		t.Fatal("nil 连接应返回执行错误")
 	}
-	var pe *PermissionError
+	var pe *types.PermissionError
 	if errors.As(err, &pe) {
 		t.Fatalf("授权查询不应被权限拒绝：%v", err)
 	}

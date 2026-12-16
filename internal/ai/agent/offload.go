@@ -23,6 +23,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"websql/internal/ai/agent/guard"
 	"websql/internal/pkg/idgen"
 )
 
@@ -291,17 +292,17 @@ func NewReadOffloadFunc() func(ctx context.Context, input *ReadOffloadInput) (*R
 		}
 		if sec, secErr := RunSecurityFrom(ctx); secErr == nil {
 			if sec.DataEgressBlocked {
-				recordAgentMetric("ai_offload_read_total", "egress_blocked")
+				guard.RecordAgentMetric("ai_offload_read_total", "egress_blocked")
 				return nil, errors.New("数据出域安全依赖不可用，已拒绝 offload 读取")
 			}
 			if !sec.RevisionStillValid() {
-				recordAgentMetric("ai_offload_read_total", "stale_revision")
+				guard.RecordAgentMetric("ai_offload_read_total", "stale_revision")
 				return nil, errors.New("权限已发生变化，offload 读取已失效，请重新发起")
 			}
 		}
 		filePath, err := resolveOffloadPath(ctx, input.Path)
 		if err != nil {
-			recordAgentMetric("ai_offload_read_total", "denied")
+			guard.RecordAgentMetric("ai_offload_read_total", "denied")
 			return nil, err
 		}
 
@@ -419,7 +420,7 @@ func NewReadOffloadFunc() func(ctx context.Context, input *ReadOffloadInput) (*R
 			noticeParts = append(noticeParts, "没有匹配的行")
 		}
 
-		recordAgentMetric("ai_offload_read_total", "success")
+		guard.RecordAgentMetric("ai_offload_read_total", "success")
 		return &ReadOffloadOutput{
 			Path:          filePath,
 			Offset:        offset,

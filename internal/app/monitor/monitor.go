@@ -3,24 +3,35 @@ package monitor
 import (
 	"fmt"
 	"log"
+	"net/http"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/app/conn"
+	"websql/internal/database"
 	"websql/internal/logger"
 	"websql/internal/pkg/appctx"
 	"websql/internal/pkg/dberr"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
 	"websql/internal/pkg/safego"
 	"websql/internal/pkg/sanitize"
 
-	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 )
+
+// execWithRetry 带 SQLite 忙重试的写执行（原 monitor/db.go 中的辅助函数）。
+func execWithRetry(query string, args ...any) error {
+	return database.RetryOnBusy(func() error {
+		_, err := dbaccess.Get().Exec(query, args...)
+		return err
+	}, 3, 50*time.Millisecond)
+}
 
 // 监控指标名常量，对应 t_monitor_metric.metric_name 字段
 const (
@@ -113,7 +124,7 @@ func collectMetricsSnapshot(conn *sqlx.DB, dbType string) MetricsSnapshot {
 		var statusList []statusRow
 		err := conn.Select(&statusList, "SHOW GLOBAL STATUS WHERE Variable_name IN ('Questions','Uptime','Com_select','Com_insert','Com_update','Com_delete','Bytes_received','Bytes_sent','Slow_queries','Threads_connected','Threads_running')")
 		if err != nil {
-			logger.PrintErrf("获取状态变量失败", err)
+			logger.Errorf("获取状态变量失败: %v", err)
 		}
 
 		for _, s := range statusList {
@@ -208,7 +219,7 @@ func collectBufferPoolStats(conn *sqlx.DB, dbType string) bufferPoolStats {
 	}
 	var bufferVars []bufferRow
 	if err := conn.Select(&bufferVars, "SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_buffer_pool_pages_total','Innodb_buffer_pool_pages_free','Innodb_buffer_pool_read_requests','Innodb_buffer_pool_reads','Innodb_rows_read','Innodb_rows_inserted','Innodb_rows_updated','Innodb_rows_deleted')"); err != nil {
-		logger.PrintErrf("获取缓冲池状态失败", err)
+		logger.Errorf("获取缓冲池状态失败: %v", err)
 		return s
 	}
 	var totalPages, freePages, readReqs, reads int64
@@ -242,10 +253,10 @@ func collectBufferPoolStats(conn *sqlx.DB, dbType string) bufferPoolStats {
 }
 
 // GetMetrics 返回当前数据库的核心监控指标快照，并异步持久化到 t_monitor_metric。
-func GetMetrics(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
+func GetMetrics(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 
@@ -255,7 +266,7 @@ func GetMetrics(c *gin.Context) {
 	// 历史趋势查询走 GetMetricHistory（从 DB 读取），无需再维护内存缓存
 	persistMetrics(connId, snapshot, dbType)
 
-	response.WriteOK(c, snapshot)
+	response.WriteOK(w, snapshot)
 }
 
 func countLockWaits(conn *sqlx.DB) int {
@@ -270,11 +281,11 @@ func countLockWaits(conn *sqlx.DB) int {
 // 注：原 GetMetricsHistory（内存版历史）已移除，前端统一使用
 // GET /monitor/history（GetMetricHistory，DB 持久化版本）查询历史趋势。
 
-func GetResources(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	schema := c.Query("schema")
+func GetResources(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	schema := httpx.Query(r, "schema")
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 
@@ -335,7 +346,7 @@ func GetResources(c *gin.Context) {
 		persistSingleMetric(connId, MetricBufferPoolHitRate, snapshot.BufferPoolHitRate)
 	}
 
-	response.WriteOK(c, map[string]any{
+	response.WriteOK(w, map[string]any{
 		"dbResources":    snapshot,
 		"appMemoryAlloc": memStats.Alloc,
 		"appMemoryTotal": memStats.Sys,
@@ -344,13 +355,13 @@ func GetResources(c *gin.Context) {
 	})
 }
 
-func GetProcesses(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
+func GetProcesses(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	dbConn := conn.GetConn(connId, authorization)
 	if dbConn == nil {
-		response.WriteErr(c, 200, 500, "数据库连接不可用")
+		response.WriteErr(w, 200, 500, "数据库连接不可用")
 		return
 	}
 	dbType := dbConn.DriverName()
@@ -362,24 +373,24 @@ func GetProcesses(c *gin.Context) {
 		// 云厂商/新版本会追加扩展列（详见 rowscan.go 注释），一遇未声明列就整批失败。
 		rows, err := dbConn.Queryx("SHOW FULL PROCESSLIST")
 		if err != nil {
-			logger.PrintErrf("获取进程列表失败 - dbType=%s, connId=%s, err=%v", err, dbType, connId)
-			response.WriteErr(c, 200, 500, processListErrMessage(err))
+			logger.Errorf("获取进程列表失败 - dbType=%s, connId=%s, err=%v", dbType, connId, err)
+			response.WriteErr(w, 200, 500, processListErrMessage(err))
 			return
 		}
 		parsed, columns, scanErr := parseProcessRows(rows)
 		rows.Close()
 		if scanErr != nil {
 			// 列名仅用于排障，不含业务数据
-			logger.PrintErrf("解析进程列表失败 - dbType=%s, connId=%s, columns=%v, err=%v", scanErr, dbType, connId, columns)
-			response.WriteErr(c, 200, 500, "获取进程列表失败：服务端返回的结果集结构无法解析")
+			logger.Errorf("解析进程列表失败 - dbType=%s, connId=%s, columns=%v, err=%v", dbType, connId, columns, scanErr)
+			response.WriteErr(w, 200, 500, "获取进程列表失败：服务端返回的结果集结构无法解析")
 			return
 		}
 		processes = parsed
 	} else if dbType == "oracle" {
 		rows, err := dbConn.Queryx("SELECT sid, serial#, username, status, machine, program FROM v$session WHERE type!='BACKGROUND'")
 		if err != nil {
-			logger.PrintErrf("获取 Oracle 会话列表失败 - connId=%s, err=%v", err, connId)
-			response.WriteErr(c, 200, 500, "获取 Oracle 会话列表失败（可能缺少 v$session 查询权限）: "+err.Error())
+			logger.Errorf("获取 Oracle 会话列表失败 - connId=%s, err=%v", connId, err)
+			response.WriteErr(w, 200, 500, "获取 Oracle 会话列表失败（可能缺少 v$session 查询权限）: "+err.Error())
 			return
 		}
 		defer rows.Close()
@@ -399,7 +410,7 @@ func GetProcesses(c *gin.Context) {
 		}
 	}
 
-	response.WriteOK(c, map[string]any{
+	response.WriteOK(w, map[string]any{
 		"processes": processes,
 		"count":     len(processes),
 	})
@@ -424,10 +435,10 @@ func processListErrMessage(err error) string {
 	}
 }
 
-func GetServerVariables(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
+func GetServerVariables(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 
@@ -449,7 +460,7 @@ func GetServerVariables(c *gin.Context) {
 		}
 	}
 
-	response.WriteOK(c, map[string]any{
+	response.WriteOK(w, map[string]any{
 		"variables": variables,
 	})
 }
@@ -514,11 +525,11 @@ func checkMonitorSupported(dbType, version string) (bool, string) {
 // getConnDbVersion 从 t_conn 表读取已保存的数据库版本号。
 // 版本号在连接建立时由 getDbVersionAndSchema 写入，避免每次监控都现查版本。
 func getConnDbVersion(connId string) string {
-	if getDB() == nil || connId == "" {
+	if dbaccess.Get() == nil || connId == "" {
 		return ""
 	}
 	var version string
-	if err := getDB().Get(&version, "SELECT db_version FROM t_conn WHERE id = ?", connId); err != nil {
+	if err := dbaccess.Get().Get(&version, "SELECT db_version FROM t_conn WHERE id = ?", connId); err != nil {
 		return ""
 	}
 	return version
@@ -527,7 +538,7 @@ func getConnDbVersion(connId string) string {
 // getConnDbTypeAndVersion 从 t_conn 表读取已保存的数据库类型、schema、版本号。
 // 用于 AI 分析等需要 dbType/version 上下文但前端未传的场景，避免反复查库。
 func getConnDbTypeAndVersion(connId string) (dbType, schema, version string) {
-	if getDB() == nil || connId == "" {
+	if dbaccess.Get() == nil || connId == "" {
 		return "", "", ""
 	}
 	type connRow struct {
@@ -536,7 +547,7 @@ func getConnDbTypeAndVersion(connId string) (dbType, schema, version string) {
 		DbVersion *string `db:"db_version"`
 	}
 	var r connRow
-	if err := getDB().Get(&r, "SELECT db_type, db_schema, db_version FROM t_conn WHERE id = ?", connId); err != nil {
+	if err := dbaccess.Get().Get(&r, "SELECT db_type, db_schema, db_version FROM t_conn WHERE id = ?", connId); err != nil {
 		return "", "", ""
 	}
 	deref := func(p *string) string {
@@ -553,11 +564,11 @@ func getConnDbTypeAndVersion(connId string) (dbType, schema, version string) {
 //   - MySQL/MariaDB: SHOW GLOBAL/SESSION VARIABLES
 //   - Oracle 10g+: SELECT name, value FROM v$parameter
 //   - SQLite: 不支持，返回 supported:false
-func GetAllServerVariables(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	scope := c.DefaultQuery("scope", "global")
+func GetAllServerVariables(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	scope := httpx.DefaultQuery(r, "scope", "global")
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 	version := getConnDbVersion(connId)
@@ -566,7 +577,7 @@ func GetAllServerVariables(c *gin.Context) {
 
 	if ok, msg := checkMonitorSupported(dbType, version); !ok {
 		result.UnsupportedMessage = msg
-		response.WriteOK(c, result)
+		response.WriteOK(w, result)
 		return
 	}
 
@@ -580,15 +591,15 @@ func GetAllServerVariables(c *gin.Context) {
 		// 按列名取值而非 StructScan：服务端若追加列，不应导致整页不可用（见 rowscan.go）
 		rows, err := conn.Queryx(query)
 		if err != nil {
-			logger.PrintErrf("获取服务器变量失败", err)
-			response.WriteErr(c, 200, 500, "获取服务器变量失败")
+			logger.Errorf("获取服务器变量失败: %v", err)
+			response.WriteErr(w, 200, 500, "获取服务器变量失败")
 			return
 		}
 		items, columns, scanErr := parseNameValueRows(rows, []string{"variable_name", "name"}, []string{"value"})
 		rows.Close()
 		if scanErr != nil {
-			logger.PrintErrf("解析服务器变量失败 - connId=%s, columns=%v, err=%v", scanErr, connId, columns)
-			response.WriteErr(c, 200, 500, "获取服务器变量失败：结果集结构无法解析")
+			logger.Errorf("解析服务器变量失败 - connId=%s, columns=%v, err=%v", connId, columns, scanErr)
+			response.WriteErr(w, 200, 500, "获取服务器变量失败：结果集结构无法解析")
 			return
 		}
 		result.Items = append(result.Items, items...)
@@ -601,8 +612,8 @@ func GetAllServerVariables(c *gin.Context) {
 		var rows []varRow
 		// v$parameter 包含所有初始化参数（10g+），按名称排序便于前端展示
 		if err := conn.Select(&rows, "SELECT name, value FROM v$parameter ORDER BY name"); err != nil {
-			logger.PrintErrf("获取 Oracle 参数失败", err)
-			response.WriteErr(c, 200, 500, "获取 Oracle 参数失败: "+err.Error())
+			logger.Errorf("获取 Oracle 参数失败: %v", err)
+			response.WriteErr(w, 200, 500, "获取 Oracle 参数失败: "+err.Error())
 			return
 		}
 		for _, r := range rows {
@@ -614,7 +625,7 @@ func GetAllServerVariables(c *gin.Context) {
 	}
 
 	result.Count = len(result.Items)
-	response.WriteOK(c, result)
+	response.WriteOK(w, result)
 }
 
 // GetAllServerStatus 返回完整的状态指标列表，按 dbType 适配。
@@ -622,10 +633,10 @@ func GetAllServerVariables(c *gin.Context) {
 //   - MySQL/MariaDB: SHOW GLOBAL STATUS
 //   - Oracle 10g+: SELECT name, value FROM v$sysstat
 //   - SQLite: 不支持，返回 supported:false
-func GetAllServerStatus(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
+func GetAllServerStatus(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 	version := getConnDbVersion(connId)
@@ -634,7 +645,7 @@ func GetAllServerStatus(c *gin.Context) {
 
 	if ok, msg := checkMonitorSupported(dbType, version); !ok {
 		result.UnsupportedMessage = msg
-		response.WriteOK(c, result)
+		response.WriteOK(w, result)
 		return
 	}
 
@@ -647,8 +658,8 @@ func GetAllServerStatus(c *gin.Context) {
 		}
 		var rows []varRow
 		if err := conn.Select(&rows, "SHOW GLOBAL STATUS"); err != nil {
-			logger.PrintErrf("获取状态指标失败", err)
-			response.WriteErr(c, 200, 500, "获取状态指标失败: "+err.Error())
+			logger.Errorf("获取状态指标失败: %v", err)
+			response.WriteErr(w, 200, 500, "获取状态指标失败: "+err.Error())
 			return
 		}
 		for _, r := range rows {
@@ -663,8 +674,8 @@ func GetAllServerStatus(c *gin.Context) {
 		var rows []statRow
 		// v$sysstat 包含所有系统统计信息（10g+），按名称排序便于前端展示
 		if err := conn.Select(&rows, "SELECT name, value FROM v$sysstat ORDER BY name"); err != nil {
-			logger.PrintErrf("获取 Oracle 状态指标失败", err)
-			response.WriteErr(c, 200, 500, "获取 Oracle 状态指标失败: "+err.Error())
+			logger.Errorf("获取 Oracle 状态指标失败: %v", err)
+			response.WriteErr(w, 200, 500, "获取 Oracle 状态指标失败: "+err.Error())
 			return
 		}
 		for _, r := range rows {
@@ -676,7 +687,7 @@ func GetAllServerStatus(c *gin.Context) {
 	}
 
 	result.Count = len(result.Items)
-	response.WriteOK(c, result)
+	response.WriteOK(w, result)
 }
 
 // ===== 增强监控：InnoDB 状态 / 锁 / 慢查询 / 表统计 =====
@@ -688,9 +699,9 @@ type InnoDBStatusResult struct {
 }
 
 // GetInnodbStatus 返回 InnoDB 引擎状态文本（SHOW ENGINE INNODB STATUS），仅 MySQL/MariaDB 支持。
-func GetInnodbStatus(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	authorization := appctx.Ctx.GetAuthorization(c)
+func GetInnodbStatus(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 
@@ -704,12 +715,12 @@ func GetInnodbStatus(c *gin.Context) {
 		var er engineRow
 		// SHOW ENGINE INNODB STATUS 需要 PROCESS 权限；失败仅记录日志，返回空文本
 		if err := conn.Get(&er, "SHOW ENGINE INNODB STATUS"); err != nil {
-			logger.PrintErrf("获取 InnoDB 引擎状态失败（可能缺少 PROCESS 权限）", err)
+			logger.Errorf("获取 InnoDB 引擎状态失败（可能缺少 PROCESS 权限）: %v", err)
 		} else {
 			result.Status = er.Status
 		}
 	}
-	response.WriteOK(c, result)
+	response.WriteOK(w, result)
 }
 
 // LockInfo 锁与事务等待信息（统一字段，跨数据库通用）
@@ -725,9 +736,9 @@ type LockInfo struct {
 // GetLocks 返回当前锁等待与阻塞事务列表。
 // MySQL: information_schema.INNODB_TRX（LOCK WAIT）+ INNODB_LOCK_WAITS 阻塞映射（best-effort）；
 // Oracle: v$session WHERE blocking_session IS NOT NULL；SQLite: 不支持，返回空。
-func GetLocks(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	authorization := appctx.Ctx.GetAuthorization(c)
+func GetLocks(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 
@@ -760,7 +771,7 @@ func GetLocks(c *gin.Context) {
 			WHERE trx_state = 'LOCK WAIT' AND trx_wait_started IS NOT NULL
 			ORDER BY trx_wait_started`)
 		if err != nil {
-			logger.PrintErrf("获取锁等待事务失败", err)
+			logger.Errorf("获取锁等待事务失败: %v", err)
 		} else {
 			for _, r := range rows {
 				q := ""
@@ -791,7 +802,7 @@ func GetLocks(c *gin.Context) {
 			WHERE blocking_session IS NOT NULL
 			ORDER BY seconds_in_wait DESC`)
 		if err != nil {
-			logger.PrintErrf("获取 Oracle 阻塞会话失败", err)
+			logger.Errorf("获取 Oracle 阻塞会话失败: %v", err)
 		} else {
 			for _, r := range rows {
 				evt := ""
@@ -817,7 +828,7 @@ func GetLocks(c *gin.Context) {
 		}
 	}
 
-	response.WriteOK(c, map[string]any{
+	response.WriteOK(w, map[string]any{
 		"locks":     locks,
 		"count":     len(locks),
 		"supported": dbType == "mysql" || dbType == "mariadb" || dbType == "oracle",
@@ -836,17 +847,17 @@ type SlowQueryInfo struct {
 // GetSlowQueries 返回按平均耗时排序的慢查询列表。
 // MySQL: performance_schema.events_statements_summary_by_digest（AVG_TIMER_WAIT 单位皮秒，转 ms）；
 // Oracle: v$sql（elapsed_time 单位微秒，转 ms）；SQLite: 不支持，返回空。
-func GetSlowQueries(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	authorization := appctx.Ctx.GetAuthorization(c)
+func GetSlowQueries(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	authorization := appctx.GetAuthorization(r)
 	dbConn := conn.GetConn(connId, authorization)
 	if dbConn == nil {
-		response.WriteErr(c, 200, 500, "数据库连接不可用")
+		response.WriteErr(w, 200, 500, "数据库连接不可用")
 		return
 	}
 	dbType := dbConn.DriverName()
 
-	limit := parseLimit(c.Query("limit"), 20)
+	limit := parseLimit(httpx.Query(r, "limit"), 20)
 	queries := make([]SlowQueryInfo, 0)
 	supported := false
 	reason := ""
@@ -858,7 +869,7 @@ func GetSlowQueries(c *gin.Context) {
 		diagErr := dbConn.Get(&psEnabled, "SELECT COUNT(*) FROM performance_schema.setup_consumers WHERE NAME = 'events_statements_summary_by_digest' AND ENABLED = 'YES'")
 		if diagErr != nil {
 			reason = "performance_schema 不可用或当前用户无 SELECT 权限，请检查：1) performance_schema 是否启用（SHOW VARIABLES LIKE 'performance_schema'）；2) 当前用户是否拥有 performance_schema 的 SELECT 权限（GRANT SELECT ON performance_schema.* TO user）"
-			logger.PrintErrf("performance_schema 诊断失败", diagErr)
+			logger.Errorf("performance_schema 诊断失败: %v", diagErr)
 		} else if psEnabled == 0 {
 			reason = "performance_schema 已启用但 events_statements_summary_by_digest 消费者未开启，请执行：UPDATE performance_schema.setup_consumers SET ENABLED='YES' WHERE NAME='events_statements_summary_by_digest'"
 		} else {
@@ -877,7 +888,7 @@ func GetSlowQueries(c *gin.Context) {
 				LIMIT ?`, limit)
 			if err != nil {
 				reason = "查询 performance_schema.events_statements_summary_by_digest 失败"
-				logger.PrintErrf("获取慢查询摘要失败", err)
+				logger.Errorf("获取慢查询摘要失败: %v", err)
 			} else {
 				for _, r := range rows {
 					last := ""
@@ -910,7 +921,7 @@ func GetSlowQueries(c *gin.Context) {
 		) WHERE ROWNUM <= %d`, limit))
 		if err != nil {
 			reason = "查询 v$sql 失败"
-			logger.PrintErrf("获取 Oracle 慢查询失败", err)
+			logger.Errorf("获取 Oracle 慢查询失败: %v", err)
 		} else {
 			for _, r := range rows {
 				txt := ""
@@ -935,7 +946,7 @@ func GetSlowQueries(c *gin.Context) {
 	if reason != "" {
 		result["reason"] = reason
 	}
-	response.WriteOK(c, result)
+	response.WriteOK(w, result)
 }
 
 // TopTableInfo 表统计信息
@@ -951,14 +962,14 @@ type TopTableInfo struct {
 // GetTopTables 返回按总大小排序的 TOP N 表统计。
 // MySQL/MariaDB: information_schema.TABLES（按 DATA_LENGTH+INDEX_LENGTH DESC）；
 // Oracle: user_segments（按 bytes DESC）；SQLite: 不支持，返回空。
-func GetTopTables(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	authorization := appctx.Ctx.GetAuthorization(c)
+func GetTopTables(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 
-	schema := c.Query("schema")
-	limit := parseLimit(c.Query("limit"), 20)
+	schema := httpx.Query(r, "schema")
+	limit := parseLimit(httpx.Query(r, "limit"), 20)
 	tables := make([]TopTableInfo, 0)
 
 	if dbType == "mysql" || dbType == "mariadb" {
@@ -987,7 +998,7 @@ func GetTopTables(c *gin.Context) {
 				LIMIT ?`, limit)
 		}
 		if err != nil {
-			logger.PrintErrf("获取表统计失败", err)
+			logger.Errorf("获取表统计失败: %v", err)
 		} else {
 			for _, r := range rows {
 				eng := ""
@@ -1015,7 +1026,7 @@ func GetTopTables(c *gin.Context) {
 			SELECT segment_name, bytes FROM user_segments ORDER BY bytes DESC
 		) WHERE ROWNUM <= %d`, limit))
 		if err != nil {
-			logger.PrintErrf("获取 Oracle 表段统计失败", err)
+			logger.Errorf("获取 Oracle 表段统计失败: %v", err)
 		} else {
 			for _, r := range rows {
 				tables = append(tables, TopTableInfo{
@@ -1027,7 +1038,7 @@ func GetTopTables(c *gin.Context) {
 		}
 	}
 
-	response.WriteOK(c, map[string]any{
+	response.WriteOK(w, map[string]any{
 		"tables":    tables,
 		"count":     len(tables),
 		"supported": dbType == "mysql" || dbType == "mariadb" || dbType == "oracle",
@@ -1061,7 +1072,7 @@ func parseStrToInt(s string) int {
 // 使用 safego.GoWithName 异步执行，写入失败不影响监控 API 的正常响应。
 // connId 为空或管理库未初始化时直接跳过。
 func persistMetrics(connId string, snapshot MetricsSnapshot, dbType string) {
-	if getDB() == nil || connId == "" {
+	if dbaccess.Get() == nil || connId == "" {
 		return
 	}
 	// 采集时间统一取当前时刻，保证一次快照的多个指标时间一致
@@ -1092,7 +1103,7 @@ func persistMetrics(connId string, snapshot MetricsSnapshot, dbType string) {
 			if err := execWithRetry(insertSQL, connId, m.name, m.value, collectedAt); err != nil {
 				// 表不存在时静默跳过（尚未执行初始化脚本），其他错误记录日志
 				if !dberr.IsTableNotExist(err) {
-					logger.PrintErrf("监控指标写入失败: metric=%s", err, m.name)
+					logger.Errorf("监控指标写入失败: metric=%s, err=%v", m.name, err)
 				}
 				return
 			}
@@ -1103,7 +1114,7 @@ func persistMetrics(connId string, snapshot MetricsSnapshot, dbType string) {
 // persistSingleMetric 异步写入单个指标，用于在 GetResources 中持久化缓冲池命中率等
 // 不属于 MetricsSnapshot 的指标。
 func persistSingleMetric(connId, metricName string, value float64) {
-	if getDB() == nil || connId == "" {
+	if dbaccess.Get() == nil || connId == "" {
 		return
 	}
 	collectedAt := time.Now()
@@ -1111,7 +1122,7 @@ func persistSingleMetric(connId, metricName string, value float64) {
 		insertSQL := `INSERT INTO t_monitor_metric (conn_id, metric_name, metric_value, collected_at) VALUES (?, ?, ?, ?)`
 		if err := execWithRetry(insertSQL, connId, metricName, value, collectedAt); err != nil {
 			if !dberr.IsTableNotExist(err) {
-				logger.PrintErrf("监控指标写入失败: metric=%s", err, metricName)
+				logger.Errorf("监控指标写入失败: metric=%s, err=%v", metricName, err)
 			}
 		}
 	})
@@ -1129,26 +1140,26 @@ type metricPoint struct {
 // GET /api/monitor/history?connId=xxx&metric=qps&from=2024-01-01&to=2024-01-02&interval=5min
 // interval 取值：raw（原始）/ 5min（5分钟均值）/ 1hour（1小时均值）
 // 返回格式：{ points: [{ timestamp, value }] }
-func GetMetricHistory(c *gin.Context) {
-	connId := c.Query("connId")
-	metric := c.Query("metric")
-	fromStr := c.Query("from")
-	toStr := c.Query("to")
-	interval := c.DefaultQuery("interval", "raw")
+func GetMetricHistory(w http.ResponseWriter, r *http.Request) {
+	connId := httpx.Query(r, "connId")
+	metric := httpx.Query(r, "metric")
+	fromStr := httpx.Query(r, "from")
+	toStr := httpx.Query(r, "to")
+	interval := httpx.DefaultQuery(r, "interval", "raw")
 
 	// 参数校验
 	if connId == "" || metric == "" {
-		response.WriteErr(c, 200, 400, "缺少必要参数 connId 或 metric")
+		response.WriteErr(w, 200, 400, "缺少必要参数 connId 或 metric")
 		return
 	}
 	// 指标名白名单校验，防止通过 metric 参数注入
 	if !allowedMetrics[metric] {
-		response.WriteErr(c, 200, 400, "非法的指标名: "+metric)
+		response.WriteErr(w, 200, 400, "非法的指标名: "+metric)
 		return
 	}
 	// 指标名标识符校验（双重防护：白名单 + sanitize 标识符规则）
 	if !sanitize.IsValidIdentifier(metric) {
-		response.WriteErr(c, 200, 400, "非法的指标名格式: "+metric)
+		response.WriteErr(w, 200, 400, "非法的指标名格式: "+metric)
 		return
 	}
 
@@ -1157,18 +1168,18 @@ func GetMetricHistory(c *gin.Context) {
 	var ok bool
 	from, ok := parseHistoryTime(fromStr, now.Add(-1*time.Hour))
 	if !ok {
-		response.WriteErr(c, 200, 400, "非法的 from 时间格式，支持 2006-01-02 或 2006-01-02 15:04:05")
+		response.WriteErr(w, 200, 400, "非法的 from 时间格式，支持 2006-01-02 或 2006-01-02 15:04:05")
 		return
 	}
 	var to time.Time
 	to, ok = parseHistoryTime(toStr, now)
 	if !ok {
-		response.WriteErr(c, 200, 400, "非法的 to 时间格式，支持 2006-01-02 或 2006-01-02 15:04:05")
+		response.WriteErr(w, 200, 400, "非法的 to 时间格式，支持 2006-01-02 或 2006-01-02 15:04:05")
 		return
 	}
 
-	if getDB() == nil {
-		response.WriteOK(c, map[string]any{"points": []metricPoint{}})
+	if dbaccess.Get() == nil {
+		response.WriteOK(w, map[string]any{"points": []metricPoint{}})
 		return
 	}
 
@@ -1176,21 +1187,21 @@ func GetMetricHistory(c *gin.Context) {
 	if err != nil {
 		// 表不存在时返回空结果（尚未执行初始化脚本）
 		if dberr.IsTableNotExist(err) {
-			response.WriteOK(c, map[string]any{"points": []metricPoint{}})
+			response.WriteOK(w, map[string]any{"points": []metricPoint{}})
 			return
 		}
-		logger.PrintErrf("查询监控指标历史失败: metric=%s", err, metric)
-		response.WriteErr(c, 200, 500, "查询历史指标失败")
+		logger.Errorf("查询监控指标历史失败: metric=%s, err=%v", metric, err)
+		response.WriteErr(w, 200, 500, "查询历史指标失败")
 		return
 	}
 
-	response.WriteOK(c, map[string]any{"points": points})
+	response.WriteOK(w, map[string]any{"points": points})
 }
 
 // queryMetricHistory 根据降采样粒度查询历史指标。
 // raw: 返回原始数据点；5min/1hour: 按时间桶聚合取平均值。
 func queryMetricHistory(connId, metric string, from, to time.Time, interval string) ([]metricPoint, error) {
-	dbType := getDB().DriverName()
+	dbType := dbaccess.Get().DriverName()
 	var query string
 	args := []any{connId, metric, from, to}
 
@@ -1206,7 +1217,7 @@ func queryMetricHistory(connId, metric string, from, to time.Time, interval stri
 		query = `SELECT collected_at, metric_value FROM t_monitor_metric WHERE conn_id = ? AND metric_name = ? AND collected_at >= ? AND collected_at <= ? ORDER BY collected_at`
 	}
 
-	rows, err := getDB().Query(query, args...)
+	rows, err := dbaccess.Get().Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1276,11 +1287,11 @@ func StartMetricCleaner() {
 
 // cleanExpiredMetrics 删除 30 天前的监控指标数据
 func cleanExpiredMetrics() {
-	if getDB() == nil {
+	if dbaccess.Get() == nil {
 		return
 	}
 	cutoff := time.Now().AddDate(0, 0, -metricRetentionDays)
-	result, err := getDB().Exec("DELETE FROM t_monitor_metric WHERE collected_at < ?", cutoff)
+	result, err := dbaccess.Get().Exec("DELETE FROM t_monitor_metric WHERE collected_at < ?", cutoff)
 	if err != nil {
 		// 表不存在时静默跳过
 		if !dberr.IsTableNotExist(err) {
@@ -1315,7 +1326,7 @@ func StartMetricCollector() {
 // collectAllMetrics 枚举所有连接并采集指标。
 // SQLite 无 QPS/TPS/缓冲池指标，跳过；连接失败（GetConnNoCheck 返回 nil）跳过。
 func collectAllMetrics() {
-	if getDB() == nil {
+	if dbaccess.Get() == nil {
 		return
 	}
 	type connRow struct {
@@ -1323,10 +1334,10 @@ func collectAllMetrics() {
 		DbType string `db:"db_type"`
 	}
 	var list []connRow
-	if err := getDB().Select(&list, "SELECT id, db_type FROM t_conn"); err != nil {
+	if err := dbaccess.Get().Select(&list, "SELECT id, db_type FROM t_conn"); err != nil {
 		// 表不存在时静默跳过（与 cleanExpiredMetrics 一致）
 		if !dberr.IsTableNotExist(err) {
-			logger.PrintErrf("采集器查询连接列表失败", err)
+			logger.Errorf("采集器查询连接列表失败: %v", err)
 		}
 		return
 	}

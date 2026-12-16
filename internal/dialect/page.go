@@ -4,7 +4,7 @@ import "strings"
 
 // 分页包装。
 //
-// 现有执行路径（internal/app/sql/exec.go 的 page）只追加一个 LIMIT，
+// 现有执行路径（internal/app/sqleditor/exec.go 的 page）只追加一个 LIMIT，
 // 无法表达 offset，前端也就无法做「继续加载」。
 // 这里集中实现方言分页，供 /api/query/page 使用。
 // 后续方言注册表重构（Dialect 接口）时，这两个函数会成为接口方法。

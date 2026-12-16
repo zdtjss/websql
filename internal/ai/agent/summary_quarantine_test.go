@@ -2,6 +2,8 @@ package agent
 
 import (
 	"testing"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 )
 
 // summary_quarantine_test.go 覆盖一处实测暴露的隔离缺口（整改文档 §九-B）：
@@ -23,8 +25,8 @@ func newRevokeScopes() *RunSecurityContext {
 	}
 	oldSec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
-		Scopes:  map[string]*PermissionScope{"c1": scopeA, "c2": scopeBOld},
-		Masker:  NewNoopMasker(),
+		Scopes: map[string]*PermissionScope{"c1": scopeA, "c2": scopeBOld},
+		Masker: guard.NewNoopMasker(),
 	}
 	oldSec.ScopeDigest = "digest-old"
 	return oldSec
@@ -39,7 +41,7 @@ func newShrunkSec() *RunSecurityContext {
 	sec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
 		Scopes: map[string]*PermissionScope{"c1": scopeA},
-		Masker: NewNoopMasker(),
+		Masker: guard.NewNoopMasker(),
 	}
 	sec.ScopeDigest = "digest-new"
 	return sec
@@ -59,7 +61,7 @@ func newKeepingSec() *RunSecurityContext {
 	sec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
 		Scopes: map[string]*PermissionScope{"c1": scopeA, "c2": scopeB},
-		Masker: NewNoopMasker(),
+		Masker: guard.NewNoopMasker(),
 	}
 	sec.ScopeDigest = "digest-new" // 快照变了，但资源仍被授权
 	return sec
@@ -73,7 +75,7 @@ func TestPersistAttempt_TextSummaryCarriesRunResources(t *testing.T) {
 	var att streamAttempt
 	att.safeContent.WriteString("汇总：notes 共 8 行")
 	pending := map[string]pendingResourceInfo{
-		"call-1": {refs: []ResourceRef{{ConnID: "c2", Schema: "s2", Table: "notes"}}, complete: true},
+		"call-1": {refs: []types.ResourceRef{{ConnID: "c2", Schema: "s2", Table: "notes"}}, complete: true},
 	}
 	a := &SQLAgent{}
 	a.persistAttempt(&att, sess, oldSec, pending)
@@ -101,7 +103,7 @@ func TestPersistAttempt_IncompleteSourcesMarkUntraceable(t *testing.T) {
 	var att streamAttempt
 	att.safeContent.WriteString("汇总：复杂 SQL 结果")
 	pending := map[string]pendingResourceInfo{
-		"call-2": {refs: []ResourceRef{{ConnID: "c2", Schema: "s2", Table: "notes"}}, complete: false},
+		"call-2": {refs: []types.ResourceRef{{ConnID: "c2", Schema: "s2", Table: "notes"}}, complete: false},
 	}
 	a := &SQLAgent{}
 	a.persistAttempt(&att, sess, oldSec, pending)
@@ -119,18 +121,18 @@ func TestFilterHistory_QuarantinesSummaryAfterRevocation(t *testing.T) {
 		{Role: "user", Content: "统计两个库", Security: newMessageSecurity(oldSec, "统计两个库", nil)},
 		{Role: "tool", Content: `{"rows":[8]}`, ToolCallID: "c1", ToolName: "query_data",
 			Security: newMessageSecurityWithTrace(oldSec, `{"rows":[8]}`,
-				[]ResourceRef{{ConnID: "c2", Schema: "s2", Table: "notes"}}, false)},
+				[]types.ResourceRef{{ConnID: "c2", Schema: "s2", Table: "notes"}}, false)},
 		{Role: "assistant", Content: summary,
 			Security: newMessageSecurityWithTrace(oldSec, summary,
-				[]ResourceRef{{ConnID: "c2", Schema: "s2", Table: "notes"}}, false)},
+				[]types.ResourceRef{{ConnID: "c2", Schema: "s2", Table: "notes"}}, false)},
 	}
 
 	shrunk := newShrunkSec()
 	out := filterHistoryForRun(append([]SessionMessage(nil), msgs...), shrunk)
-	if got := out[1].Content; got != HistoryQuarantinePlaceholder {
+	if got := out[1].Content; got != types.HistoryQuarantinePlaceholder {
 		t.Fatalf("回收后工具结果应被占位，实际 %q", got)
 	}
-	if got := out[2].Content; got != HistoryQuarantinePlaceholder {
+	if got := out[2].Content; got != types.HistoryQuarantinePlaceholder {
 		t.Fatalf("回收后汇总正文必须被占位（修复前这里会原样保留并被子模型引用），实际 %q", got)
 	}
 

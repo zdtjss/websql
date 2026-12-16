@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 	appperm "websql/internal/app/permission"
 	"websql/internal/audit"
 
@@ -19,11 +21,11 @@ func guardWholeText(sec *RunSecurityContext, text string) (string, error) {
 	if text == "" {
 		return "", nil
 	}
-	masker := NewNoopMasker()
+	masker := guard.NewNoopMasker()
 	if sec != nil && sec.Masker != nil {
 		masker = sec.Masker
 	}
-	guard := NewOutputGuard(masker, 0)
+	guard := guard.NewOutputGuard(masker, 0)
 	// Push 只能释放「非 holdback」前缀，holdback 尾部由 Close 释放；
 	// 两段必须拼接，否则长文本会只剩末尾 holdback 个字符（工具结果被截断）。
 	safe, err := guard.Push(text)
@@ -73,23 +75,23 @@ func sanitizeToolCallsForPersist(sec *RunSecurityContext, calls []schema.ToolCal
 // 返回值 complete 表示「是否完整枚举了数据来源」：
 //   - false 时调用方必须把消息标记为 Untraceable，权限快照变化后隔离；
 //   - 只做结构化解析 + 表名提取，不重新执行权限判断。
-func resourcesFromToolCall(name, args string, sec *RunSecurityContext) (refs []ResourceRef, complete bool) {
+func resourcesFromToolCall(name, args string, sec *RunSecurityContext) (refs []types.ResourceRef, complete bool) {
 	connID := ""
 	if sec != nil {
 		connID = sec.DefaultConnID
 	}
-	addTables := func(sqlText string) ([]ResourceRef, bool) {
+	addTables := func(sqlText string) ([]types.ResourceRef, bool) {
 		tables := appperm.ExtractTablesFromSQL(sqlText)
 		if len(tables) == 0 {
 			return nil, false
 		}
-		out := make([]ResourceRef, 0, len(tables))
+		out := make([]types.ResourceRef, 0, len(tables))
 		for _, table := range tables {
 			schemaName, tableName := splitSchemaTable(table, "")
 			if tableName == "" {
 				continue
 			}
-			out = append(out, ResourceRef{ConnID: connID, Schema: schemaName, Table: tableName})
+			out = append(out, types.ResourceRef{ConnID: connID, Schema: schemaName, Table: tableName})
 		}
 		return out, len(out) > 0
 	}
@@ -121,13 +123,13 @@ func resourcesFromToolCall(name, args string, sec *RunSecurityContext) (refs []R
 		if len(in.Tables) == 0 {
 			return nil, true
 		}
-		out := make([]ResourceRef, 0, len(in.Tables))
+		out := make([]types.ResourceRef, 0, len(in.Tables))
 		for _, table := range in.Tables {
 			schemaName, tableName := splitSchemaTable(table, "")
 			if tableName == "" {
 				continue
 			}
-			out = append(out, ResourceRef{ConnID: connID, Schema: schemaName, Table: tableName})
+			out = append(out, types.ResourceRef{ConnID: connID, Schema: schemaName, Table: tableName})
 		}
 		return out, len(out) == len(in.Tables)
 	case "cross_db_join":
@@ -138,18 +140,18 @@ func resourcesFromToolCall(name, args string, sec *RunSecurityContext) (refs []R
 		if err := json.Unmarshal([]byte(args), &in); err != nil {
 			return nil, false
 		}
-		out := make([]ResourceRef, 0, 2)
+		out := make([]types.ResourceRef, 0, 2)
 		for _, table := range []string{in.LeftTable, in.RightTable} {
 			schemaName, tableName := splitSchemaTable(table, "")
 			if tableName == "" {
 				continue
 			}
-			out = append(out, ResourceRef{ConnID: connID, Schema: schemaName, Table: tableName})
+			out = append(out, types.ResourceRef{ConnID: connID, Schema: schemaName, Table: tableName})
 		}
 		return out, len(out) == 2
 	case "list_tables":
 		// 连接级来源：无具体表，仅用于审计与再授权时的连接归属校验
-		return []ResourceRef{{ConnID: connID}}, true
+		return []types.ResourceRef{{ConnID: connID}}, true
 	default:
 		// 非数据工具（文件/命令/时间等）：不依赖数据库 Scope
 		return nil, true
@@ -159,7 +161,7 @@ func resourcesFromToolCall(name, args string, sec *RunSecurityContext) (refs []R
 // normalizeResourceConnID 把工具参数里的连接标识归一化为真实 ConnID。
 //
 // 系统提示允许模型把 Schema 名当 connId 传入（自动路由）；若直接写入
-// ResourceRef.ConnID，后续 sec.Authorize 会因找不到连接而误隔离历史。
+// types.ResourceRef.ConnID，后续 sec.Authorize 会因找不到连接而误隔离历史。
 func normalizeResourceConnID(sec *RunSecurityContext, raw string) string {
 	if sec == nil {
 		return strings.TrimSpace(raw)
@@ -184,12 +186,12 @@ func normalizeResourceConnID(sec *RunSecurityContext, raw string) string {
 			}
 		}
 		for key := range scope.AllowedTables {
-			if strings.EqualFold(splitScopeKey(key).schema, raw) {
+			if strings.EqualFold(types.SplitScopeKey(key).Schema, raw) {
 				return scope.ConnID
 			}
 		}
 		for key := range scope.AllowedColumns {
-			if strings.EqualFold(splitScopeKey(key).schema, raw) {
+			if strings.EqualFold(types.SplitScopeKey(key).Schema, raw) {
 				return scope.ConnID
 			}
 		}

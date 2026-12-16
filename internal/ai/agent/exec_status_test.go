@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"websql/internal/ai/agent/types"
 )
 
 // exec_status_test.go 覆盖 exec_sql 的 tool_status 三态映射。
@@ -21,7 +22,7 @@ func TestExecToolStatusForErr(t *testing.T) {
 		want string
 	}{
 		{"成功上报 executed", ctx, nil, toolStatusExecuted},
-		{"权限拒绝上报 denied", ctx, &PermissionError{Message: "无权访问该表"}, toolStatusDenied},
+		{"权限拒绝上报 denied", ctx, &types.PermissionError{Message: "无权访问该表"}, toolStatusDenied},
 		{"安全作用域缺失上报 denied", ctx, ErrSecurityScope, toolStatusDenied},
 		{"显式取消上报 cancelled", ctx, context.Canceled, toolStatusCancelled},
 		{"超时上报 cancelled", ctx, context.DeadlineExceeded, toolStatusCancelled},

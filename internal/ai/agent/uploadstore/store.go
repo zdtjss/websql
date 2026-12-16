@@ -43,8 +43,7 @@ type Store struct {
 
 // NewStore 创建暂存库。
 //
-// dir 为落盘目录（不存在时自动创建，创建失败仅记录日志：
-// 真正落盘失败会在上传时以明确错误返回）；
+// dir 为落盘目录（首次写入文件时再创建，避免包初始化阶段在源码/工作目录留下空数据目录）；
 // ttl 为文件有效期；cleanInterval 为后台清理周期；maxEntries 为容量上限（0 表示不限）。
 func NewStore(dir string, ttl, cleanInterval time.Duration, maxEntries int) *Store {
 	s := &Store{dir: dir, ttl: ttl}
@@ -61,9 +60,6 @@ func NewStore(dir string, ttl, cleanInterval time.Duration, maxEntries int) *Sto
 	})
 	if maxEntries > 0 {
 		s.cache.SetMaxEntries(maxEntries)
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		log.Printf("[UploadStore] 创建暂存目录失败 - dir=%s, err=%v\n", dir, err)
 	}
 	return s
 }

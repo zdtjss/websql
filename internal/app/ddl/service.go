@@ -14,11 +14,11 @@ import (
 	"websql/internal/app/permission"
 	"websql/internal/audit"
 	"websql/internal/pkg/appctx"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/idgen"
 	"websql/internal/pkg/jsonutil"
 	"websql/internal/pkg/response"
 
-	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -161,28 +161,28 @@ func auditPlan(connID, schema string, stmts []PlannedStatement, user *admin.User
 }
 
 // PlanHandler POST /api/ddl/plan：只生成 SQL 供预览，不改库。
-func PlanHandler(c *gin.Context) {
+func PlanHandler(w http.ResponseWriter, r *http.Request) {
 	req := &PlanRequest{}
-	if err := jsonutil.UnmarshalJson(c.Request.Body, req); err != nil {
-		response.WriteErr(c, 200, 400, "请求参数解析失败")
+	if err := jsonutil.UnmarshalJson(r.Body, req); err != nil {
+		response.WriteErr(w, 200, 400, "请求参数解析失败")
 		return
 	}
 	if strings.TrimSpace(req.ConnId) == "" || strings.TrimSpace(req.Table) == "" {
-		response.WriteErr(c, 200, 400, "缺少连接或表名")
+		response.WriteErr(w, 200, 400, "缺少连接或表名")
 		return
 	}
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	db, connErr := conn.GetConnWithReason(req.ConnId, authorization)
 	if connErr != nil {
-		conn.WriteConnError(c, connErr)
+		conn.WriteConnError(w, r, connErr)
 		return
 	}
 
 	plan, err := BuildPlan(db.DriverName(), req.Table, req.Changes)
 	if err != nil {
 		log.Printf("[DDL] 生成变更计划失败 - connId=%s, table=%s, err=%v", req.ConnId, req.Table, err)
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 
@@ -193,45 +193,45 @@ func PlanHandler(c *gin.Context) {
 	}
 	if len(sqls) > 0 {
 		if denied := permission.CheckBatchSQLPermission(sqls, req.ConnId, req.Schema, authorization); denied != nil {
-			response.WriteErr(c, 200, 500, denied.Message)
+			response.WriteErr(w, 200, 500, denied.Message)
 			return
 		}
 	}
 
 	storePlan(plan, req.ConnId)
-	response.WriteOK(c, plan)
+	response.WriteOK(w, plan)
 }
 
 // ApplyHandler POST /api/ddl/apply：按计划 ID 执行。
-func ApplyHandler(c *gin.Context) {
+func ApplyHandler(w http.ResponseWriter, r *http.Request) {
 	req := &ApplyRequest{}
-	if err := jsonutil.UnmarshalJson(c.Request.Body, req); err != nil {
-		response.WriteErr(c, 200, 400, "请求参数解析失败")
+	if err := jsonutil.UnmarshalJson(r.Body, req); err != nil {
+		response.WriteErr(w, 200, 400, "请求参数解析失败")
 		return
 	}
 	if strings.TrimSpace(req.PlanId) == "" || strings.TrimSpace(req.ConnId) == "" {
-		response.WriteErr(c, 200, 400, "缺少计划或连接")
+		response.WriteErr(w, 200, 400, "缺少计划或连接")
 		return
 	}
 
-	authorization := appctx.Ctx.GetAuthorization(c)
-	userVal, _ := c.Get("currentUser")
+	authorization := appctx.GetAuthorization(r)
+	userVal, _ := appctx.GetCurrentUser(r)
 	user, _ := userVal.(*admin.User)
 
 	db, connErr := conn.GetConnWithReason(req.ConnId, authorization)
 	if connErr != nil {
-		conn.WriteConnError(c, connErr)
+		conn.WriteConnError(w, r, connErr)
 		return
 	}
 
 	plan, err := takePlan(req.PlanId, req.ConnId)
 	if err != nil {
-		response.WriteErr(c, 200, 400, err.Error())
+		response.WriteErr(w, 200, 400, err.Error())
 		return
 	}
 	// 只读连接：DDL 属于写操作，需处于解锁窗口内
 	if allowed, reason := conn.CheckWritable(req.ConnId); !allowed {
-		response.WriteErr(c, http.StatusForbidden, http.StatusForbidden, reason)
+		response.WriteErr(w, http.StatusForbidden, http.StatusForbidden, reason)
 		return
 	}
 	if len(plan.Statements) == 0 {
@@ -239,7 +239,7 @@ func ApplyHandler(c *gin.Context) {
 		if len(plan.Unsupported) > 0 {
 			msg = "以下变更当前数据库不支持：" + strings.Join(plan.Unsupported, ", ")
 		}
-		response.WriteErr(c, 200, 400, msg)
+		response.WriteErr(w, 200, 400, msg)
 		return
 	}
 
@@ -249,12 +249,12 @@ func ApplyHandler(c *gin.Context) {
 		sqls = append(sqls, s.SQL)
 	}
 	if denied := permission.CheckBatchSQLPermission(sqls, req.ConnId, req.Schema, authorization); denied != nil {
-		response.WriteErr(c, 200, 500, denied.Message)
+		response.WriteErr(w, 200, 500, denied.Message)
 		return
 	}
 
 	start := time.Now()
-	result, applyErr := applyPlan(c.Request.Context(), db, plan)
+	result, applyErr := applyPlan(r.Context(), db, plan)
 	elapsed := time.Since(start)
 
 	if applyErr != nil {
@@ -264,9 +264,9 @@ func ApplyHandler(c *gin.Context) {
 			errMsg = fmt.Sprintf("%d 条执行成功，第 %d 条失败: %v", len(result.Executed), len(result.Executed)+1, applyErr)
 		}
 		log.Printf("[DDL] 执行变更失败 - connId=%s, table=%s, executed=%d, err=%v", req.ConnId, plan.Table, len(result.Executed), applyErr)
-		auditPlan(req.ConnId, req.Schema, plan.Statements, user, c.ClientIP(), status, errMsg, elapsed)
+		auditPlan(req.ConnId, req.Schema, plan.Statements, user, httpx.ClientIP(r), status, errMsg, elapsed)
 		// DDL 已部分生效时同样按 200 返回，让前端展示已执行/失败明细
-		response.WriteOK(c, gin.H{
+		response.WriteOK(w, map[string]any{
 			"executed": result.Executed,
 			"failed":   result.Failed,
 			"error":    errMsg,
@@ -275,8 +275,8 @@ func ApplyHandler(c *gin.Context) {
 		return
 	}
 
-	auditPlan(req.ConnId, req.Schema, plan.Statements, user, c.ClientIP(), "success", "", elapsed)
-	response.WriteOK(c, gin.H{
+	auditPlan(req.ConnId, req.Schema, plan.Statements, user, httpx.ClientIP(r), "success", "", elapsed)
+	response.WriteOK(w, map[string]any{
 		"executed": result.Executed,
 		"partial":  false,
 	})

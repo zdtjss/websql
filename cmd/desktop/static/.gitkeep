@@ -1,0 +1,1 @@
+# 占位文件：构建脚本会把 web-src/dist 复制到本目录；保留此文件确保 go:embed all:static 在未构建前端时也可编译。

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/pkg/idgen"
 )
@@ -59,7 +60,7 @@ func ValidMaskAction(action string) bool {
 
 // ListMaskRules 返回全部生效中的脱敏规则（按资源路径稳定排序，便于生成摘要）。
 func ListMaskRules() ([]*MaskRuleRecord, error) {
-	db := getDB()
+	db := dbaccess.Get()
 	rules := []*MaskRuleRecord{}
 	err := db.Select(&rules, `
 		select id, conn_id, schema_name, table_name, column_name, action, enabled, updated_at
@@ -126,7 +127,7 @@ func SaveMaskRule(rule *MaskRuleRecord) error {
 		return errors.New("脱敏规则启用状态无效")
 	}
 
-	db := getDB()
+	db := dbaccess.Get()
 	if count, err := countMaskRules(); err != nil {
 		return err
 	} else if rule.ID == "" && count >= maskRuleMaxNumRules {
@@ -179,7 +180,7 @@ func DeleteMaskRule(id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("缺少脱敏规则 ID")
 	}
-	_, err := getDB().Exec("delete from t_data_mask_rule where id = ?", id)
+	_, err := dbaccess.Get().Exec("delete from t_data_mask_rule where id = ?", id)
 	if err != nil {
 		return err
 	}
@@ -189,7 +190,7 @@ func DeleteMaskRule(id string) error {
 
 func countMaskRules() (int, error) {
 	var count int
-	if err := getDB().Get(&count, "select count(1) from t_data_mask_rule"); err != nil {
+	if err := dbaccess.Get().Get(&count, "select count(1) from t_data_mask_rule"); err != nil {
 		return 0, err
 	}
 	return count, nil
@@ -219,7 +220,7 @@ func MaskRulesDigest() (string, error) {
 // 密钥保存在管理库 t_system_config，仅在服务端使用：不进入 Prompt、日志与会话。
 // 版本号随密钥轮换递增，用于隔离旧 token 历史。
 func EnsureMaskKey() ([]byte, string, error) {
-	db := getDB()
+	db := dbaccess.Get()
 
 	var encoded string
 	err := db.Get(&encoded, "select config_value from t_system_config where config_key = ?", maskKeyConfigKey)
@@ -258,7 +259,7 @@ func EnsureMaskKey() ([]byte, string, error) {
 
 func maskKeyVersion() string {
 	var version string
-	if err := getDB().Get(&version, "select config_value from t_system_config where config_key = ?", maskKeyVersionKey); err != nil || strings.TrimSpace(version) == "" {
+	if err := dbaccess.Get().Get(&version, "select config_value from t_system_config where config_key = ?", maskKeyVersionKey); err != nil || strings.TrimSpace(version) == "" {
 		return "v1"
 	}
 	return strings.TrimSpace(version)

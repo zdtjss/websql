@@ -15,6 +15,8 @@ import (
 
 	"websql/internal/ai/agent/export"
 	"websql/internal/ai/agent/export/report"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 	appperm "websql/internal/app/permission"
 	"websql/internal/pkg/sqlguard"
 )
@@ -44,7 +46,7 @@ func newReportDataSource(defaultConnID, userID string, schemas []SchemaRef) expo
 		}
 		targetConnID := resolveConnID(defaultConnID, ref.ConnID, connLookup)
 		if len(allowedConns) > 0 && !allowedConns[strings.ToUpper(targetConnID)] {
-			return nil, &PermissionError{
+			return nil, &types.PermissionError{
 				Message: fmt.Sprintf("连接 %s 不在本次会话授权范围内，无法取数", ref.ConnID),
 				Objects: []string{ref.ConnID},
 			}
@@ -97,7 +99,7 @@ func (m *PermissionMiddleware) maskExportArgs(ctx context.Context, args string) 
 		return "", err
 	}
 	if sec.Masker == nil {
-		return "", &PermissionError{Message: "脱敏规则不可用，已阻止导出"}
+		return "", &types.PermissionError{Message: "脱敏规则不可用，已阻止导出"}
 	}
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(args), &raw); err != nil {
@@ -122,7 +124,7 @@ func (m *PermissionMiddleware) maskExportArgs(ctx context.Context, args string) 
 	if payload, ok := raw["payload"].(string); ok && strings.TrimSpace(payload) != "" {
 		masked, maskErr := export.MaskJSONStrings(payload, mask)
 		if maskErr != nil {
-			return "", &PermissionError{Message: "Skill payload 脱敏失败，已阻止导出", Objects: []string{maskErr.Error()}}
+			return "", &types.PermissionError{Message: "Skill payload 脱敏失败，已阻止导出", Objects: []string{maskErr.Error()}}
 		}
 		raw["payload"] = masked
 	}
@@ -155,7 +157,7 @@ func (m *PermissionMiddleware) maskExportArgs(ctx context.Context, args string) 
 	if !changed {
 		return args, nil
 	}
-	recordMaskEvent(StageExport, "export_args")
+	guard.RecordMaskEvent(guard.StageExport, "export_args")
 	out, marshalErr := json.Marshal(raw)
 	if marshalErr != nil {
 		return "", marshalErr
@@ -211,7 +213,7 @@ func validateExportReadSQL(scope *PermissionScope, sql string) error {
 		return nil
 	}
 	if !sqlguard.IsReadOnlyStatement(sql) {
-		return &PermissionError{
+		return &types.PermissionError{
 			Message: "导出仅支持只读查询（SELECT/SHOW/DESCRIBE/EXPLAIN/WITH），不允许写操作",
 			Objects: []string{},
 		}
@@ -224,7 +226,7 @@ func validateExportReadSQL(scope *PermissionScope, sql string) error {
 		}
 	}
 	if len(denied) > 0 {
-		return &PermissionError{
+		return &types.PermissionError{
 			Message: fmt.Sprintf("无权访问表 %v，请改用您有权限的表重新生成查询。", denied),
 			Objects: denied,
 		}

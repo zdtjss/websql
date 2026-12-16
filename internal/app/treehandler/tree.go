@@ -6,27 +6,32 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/app/admin"
 	"websql/internal/app/conn"
 	"websql/internal/app/dbops"
 	"websql/internal/app/permission"
 	"websql/internal/pkg/appctx"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
+	"websql/internal/pkg/safego"
 	"websql/internal/pkg/strutil"
-
-	"github.com/gin-gonic/gin"
 )
 
-func ShowTree(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	key := c.Query("key")
-	curType := c.Query("type")
-	level := c.Query("level")
-	schema := c.Query("schema")
-	authorization := appctx.Ctx.GetAuthorization(c)
+// maxSchemaStreamConcurrency 树形流式接口同时查询元数据的连接数上限。
+const maxSchemaStreamConcurrency = 4
+
+func ShowTree(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	key := httpx.Query(r, "key")
+	curType := httpx.Query(r, "type")
+	level := httpx.Query(r, "level")
+	schema := httpx.Query(r, "schema")
+	authorization := appctx.GetAuthorization(r)
 	userPower := admin.GetUserPower(authorization)
 
 	nextType := getNextType(curType)
@@ -56,21 +61,24 @@ func ShowTree(c *gin.Context) {
 	case conn.TREE_NODE_TYPE_ALLCOLUMN:
 		data = dbops.ListAllColumns(connId, key, authorization)
 	}
-	response.WriteOK(c, data)
+	response.WriteOK(w, data)
 }
 
-func ListTableColumns(c *gin.Context) {
-	authorization := appctx.Ctx.GetAuthorization(c)
+func ListTableColumns(w http.ResponseWriter, r *http.Request) {
+	authorization := appctx.GetAuthorization(r)
 
 	param := conn.ColumnsQuery{}
-	c.ShouldBindJSON(&param)
+	if err := httpx.DecodeJSON(r, &param); err != nil {
+		response.WriteErr(w, http.StatusBadRequest, 400, "请求参数解析失败")
+		return
+	}
 
 	columns := dbops.ListTableColumns(param.ConnId, param.TableName, param.Schema, authorization)
-	response.WriteOK(c, strutil.SnakeToCamel(columns))
+	response.WriteOK(w, strutil.SnakeToCamel(columns))
 }
 
-func ListUserConnSchemasStream(c *gin.Context) {
-	authorization := appctx.Ctx.GetAuthorization(c)
+func ListUserConnSchemasStream(w http.ResponseWriter, r *http.Request) {
+	authorization := appctx.GetAuthorization(r)
 	userPower := admin.GetUserPower(authorization)
 
 	type SchemaDTO struct {
@@ -87,10 +95,10 @@ func ListUserConnSchemasStream(c *gin.Context) {
 		Available bool        `json:"available"`
 	}
 
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Writer.Flush()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	httpx.Flush(w)
 
 	param := []any{}
 	sql := bytes.Buffer{}
@@ -106,79 +114,101 @@ func ListUserConnSchemasStream(c *gin.Context) {
 		DirName  *string `db:"dir_name"`
 	}
 	rows := []rawRow{}
-	err := getDB().Select(&rows, sql.String(), param...)
+	err := dbaccess.Get().Select(&rows, sql.String(), param...)
 	if err != nil {
 		return
 	}
 
 	if len(rows) == 0 {
-		fmt.Fprintf(c.Writer, "event: done\ndata: \"empty\"\n\n")
-		c.Writer.Flush()
+		fmt.Fprintf(w, "event: done\ndata: \"empty\"\n\n")
+		httpx.Flush(w)
 		return
 	}
 
-	queryCtx, queryCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// 与请求上下文关联（客户端断开可及时取消），并叠加 60s 超时
+	queryCtx, queryCancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer queryCancel()
 
 	ch := make(chan json.RawMessage, len(rows))
+	sem := make(chan struct{}, maxSchemaStreamConcurrency)
+	launched := 0
 
-	for i, row := range rows {
-		go func(idx int, r rawRow) {
-			func() {
-				defer func() {
-					if rc := recover(); rc != nil {
-						log.Printf("[ListUserConnSchemasStream] goroutine panic %s %s: %v", r.ConnId, r.Name, rc)
-						data, _ := json.Marshal(UserConnSchemaDTO{
-							ConnId:    r.ConnId,
-							Name:      r.Name,
-							DbSchema:  r.DbSchema,
-							DirName:   r.DirName,
-							DbType:    r.DbType,
-							Schemas:   []SchemaDTO{},
-							Available: false,
-						})
-						ch <- json.RawMessage(data)
-					}
-				}()
+launchLoop:
+	for _, row := range rows {
+		select {
+		case sem <- struct{}{}:
+		case <-queryCtx.Done():
+			break launchLoop
+		}
+		row := row
+		launched++
+		safego.GoWithName("tree-schema-stream", func() {
+			defer func() { <-sem }()
+			defer func() {
+				if rc := recover(); rc != nil {
+					log.Printf("[ListUserConnSchemasStream] goroutine panic %s %s: %v", row.ConnId, row.Name, rc)
+					data, _ := json.Marshal(UserConnSchemaDTO{
+						ConnId:    row.ConnId,
+						Name:      row.Name,
+						DbSchema:  row.DbSchema,
+						DirName:   row.DirName,
+						DbType:    row.DbType,
+						Schemas:   []SchemaDTO{},
+						Available: false,
+					})
+					ch <- json.RawMessage(data)
+				}
+			}()
 
 			schemas := []SchemaDTO{}
 			// 与 ShowTree 保持一致：使用 permission.FilterSchemasWithPermission
 			// 该方法在本地/桌面模式下跳过权限过滤，返回所有 schema；
 			// 而 dbops.ListSchema 内部的 filterSchemasByPermission 未处理本地模式，
 			// 会导致本地模式下 userPower 为空时返回空列表，schema 不完整。
-			schemaTrees := permission.FilterSchemasWithPermission(r.ConnId, authorization)
+			schemaTrees := permission.FilterSchemasWithPermission(row.ConnId, authorization)
 			for _, st := range schemaTrees {
 				schemas = append(schemas, SchemaDTO{Name: st.Label})
 			}
 
 			data, _ := json.Marshal(UserConnSchemaDTO{
-				ConnId:    r.ConnId,
-				Name:      r.Name,
-				DbSchema:  r.DbSchema,
-				DirName:   r.DirName,
-				DbType:    r.DbType,
+				ConnId:    row.ConnId,
+				Name:      row.Name,
+				DbSchema:  row.DbSchema,
+				DirName:   row.DirName,
+				DbType:    row.DbType,
 				Schemas:   schemas,
 				Available: true,
 			})
 			ch <- json.RawMessage(data)
-		}()
-		}(i, row)
+		})
 	}
 
-	for i := 0; i < len(rows); i++ {
+	timeout := func() {
+		log.Printf("[ListUserConnSchemasStream] 查询超时或已取消")
+		fmt.Fprintf(w, "event: schema\ndata: {\"err\":\"timeout\"}\n\n")
+		httpx.Flush(w)
+		fmt.Fprintf(w, "event: done\ndata: \"timeout\"\n\n")
+		httpx.Flush(w)
+	}
+
+	if launched < len(rows) {
+		timeout()
+		return
+	}
+	for received := 0; received < launched; received++ {
 		select {
 		case data := <-ch:
-			fmt.Fprintf(c.Writer, "event: schema\ndata: %s\n\n", string(data))
-			c.Writer.Flush()
+			fmt.Fprintf(w, "event: schema\ndata: %s\n\n", string(data))
+			httpx.Flush(w)
 		case <-queryCtx.Done():
-			log.Printf("[ListUserConnSchemasStream] 查询超时")
-			fmt.Fprintf(c.Writer, "event: schema\ndata: {\"err\":\"timeout\"}\n\n")
-			c.Writer.Flush()
+			// 写一次超时事件后立即结束，避免在已取消 context 上每轮都命中 Done
+			timeout()
+			return
 		}
 	}
 
-	fmt.Fprintf(c.Writer, "event: done\ndata: \"ok\"\n\n")
-	c.Writer.Flush()
+	fmt.Fprintf(w, "event: done\ndata: \"ok\"\n\n")
+	httpx.Flush(w)
 }
 
 type SchemaRef struct {
@@ -192,16 +222,16 @@ type tableNameDTO struct {
 	Schema  string `json:"schema,omitempty"`
 }
 
-func ListTableNames(c *gin.Context) {
-	authorization := appctx.Ctx.GetAuthorization(c)
-	connId := appctx.Ctx.GetConnID(c)
-	schema := c.Query("schema")
-	schemasJSON := c.Query("schemas")
+func ListTableNames(w http.ResponseWriter, r *http.Request) {
+	authorization := appctx.GetAuthorization(r)
+	connId := appctx.GetConnID(r)
+	schema := httpx.Query(r, "schema")
+	schemasJSON := httpx.Query(r, "schemas")
 
 	if schemasJSON != "" {
 		var refs []SchemaRef
 		if err := json.Unmarshal([]byte(schemasJSON), &refs); err != nil || len(refs) == 0 {
-			response.WriteOK(c, []any{})
+			response.WriteOK(w, []any{})
 			return
 		}
 		userPower := admin.GetUserPower(authorization)
@@ -226,12 +256,12 @@ func ListTableNames(c *gin.Context) {
 				})
 			}
 		}
-		response.WriteOK(c, result)
+		response.WriteOK(w, result)
 		return
 	}
 
 	if connId == "" {
-		response.WriteOK(c, []any{})
+		response.WriteOK(w, []any{})
 		return
 	}
 
@@ -258,7 +288,7 @@ func ListTableNames(c *gin.Context) {
 		result[i] = tableNameDTO{Name: table.Name, Comment: table.Comment}
 	}
 
-	response.WriteOK(c, result)
+	response.WriteOK(w, result)
 }
 
 func getNextType(curType string) string {

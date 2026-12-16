@@ -1,65 +1,107 @@
 package appctx
 
-import "github.com/gin-gonic/gin"
+import (
+	"context"
+	"net/http"
 
-// gin.Context 键名常量。userID 与 middleware/auth.go 的 "userId" 对齐。
-const (
-	KeyAuthorization = "app.authorization"
-	KeyConnID        = "app.connID"
-	KeyUserID        = "userId" // AuthMiddleware 已写入此键，此处仅复用
-	KeyConn          = "app.conn"
+	"websql/internal/pkg/httpx"
 )
 
-// Ctx 提供类型安全的上下文读取 helper，避免 handler 中反复 c.GetHeader/c.Get。
-type AppCtx struct{}
+// 请求上下文键（私有强类型，替代原 gin.Context 的字符串键）。
+type ctxKey int
 
-// Ctx 是 AppCtx 的单例，通过 appctx.Ctx.GetAuthorization(c) 等方式调用。
-var Ctx = AppCtx{}
+const (
+	keyAuthorization ctxKey = iota + 1
+	keyConnID
+	keyUserID
+	keyUserName
+	keyUserPower
+	keyCurrentUser
+)
 
-// GetAuthorization 从上下文获取 Authorization token。
-func (AppCtx) GetAuthorization(c *gin.Context) string {
-	if v, ok := c.Get(KeyAuthorization); ok {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return c.GetHeader("Authorization")
+// WithAuthorization 将 Authorization token 注入请求上下文。
+func WithAuthorization(r *http.Request, authorization string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), keyAuthorization, authorization))
 }
 
-// GetConnID 从上下文获取连接 ID。优先 query 参数，兜底 PostForm。
-func (AppCtx) GetConnID(c *gin.Context) string {
-	if v, ok := c.Get(KeyConnID); ok {
-		if s, ok := v.(string); ok {
-			return s
-		}
+// WithConnID 将连接 ID 注入请求上下文。
+func WithConnID(r *http.Request, connID string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), keyConnID, connID))
+}
+
+// WithUser 注入当前登录用户信息（由 AuthMiddleware 调用）。
+// gin 的 c.Set 允许 nil，而 context.WithValue 不允许 nil，故此处做空值保护。
+func WithUser(r *http.Request, currentUser any, userID, userName string, userPower any) *http.Request {
+	ctx := r.Context()
+	if currentUser != nil {
+		ctx = context.WithValue(ctx, keyCurrentUser, currentUser)
 	}
-	connID := c.Query("connId")
+	if userPower != nil {
+		ctx = context.WithValue(ctx, keyUserPower, userPower)
+	}
+	ctx = context.WithValue(ctx, keyUserID, userID)
+	ctx = context.WithValue(ctx, keyUserName, userName)
+	return r.WithContext(ctx)
+}
+
+// GetAuthorization 从上下文获取 Authorization token，缺失时回退请求头。
+func GetAuthorization(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if s, ok := r.Context().Value(keyAuthorization).(string); ok && s != "" {
+		return s
+	}
+	return r.Header.Get("Authorization")
+}
+
+// GetConnID 从上下文获取连接 ID。优先上下文，兜底 query 参数与 PostForm。
+func GetConnID(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if s, ok := r.Context().Value(keyConnID).(string); ok && s != "" {
+		return s
+	}
+	connID := httpx.Query(r, "connId")
 	if connID == "" {
-		connID = c.PostForm("connId")
+		connID = httpx.PostForm(r, "connId")
 	}
 	return connID
 }
 
-// GetUserID 从上下文获取当前用户 ID（由 AuthMiddleware 写入）。
-func (AppCtx) GetUserID(c *gin.Context) string {
-	if v, ok := c.Get(KeyUserID); ok {
-		if s, ok := v.(string); ok {
-			return s
-		}
+// GetUserID 从上下文获取当前用户 ID（由 AuthMiddleware 注入）。
+func GetUserID(r *http.Request) string {
+	if r == nil {
+		return ""
 	}
-	return ""
+	s, _ := r.Context().Value(keyUserID).(string)
+	return s
 }
 
-// SetConn 将数据库连接缓存到请求上下文，避免同一请求内重复获取。
-func (AppCtx) SetConn(c *gin.Context, db any) {
-	c.Set(KeyConn, db)
+// GetUserName 从上下文获取当前用户名（由 AuthMiddleware 注入）。
+func GetUserName(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	s, _ := r.Context().Value(keyUserName).(string)
+	return s
 }
 
-// GetCachedConn 获取已缓存的数据库连接（同一请求内多次调用时复用）。
-// 返回 nil 表示尚未缓存。
-func (AppCtx) GetCachedConn(c *gin.Context) any {
-	if v, ok := c.Get(KeyConn); ok {
-		return v
+// GetCurrentUser 从上下文获取当前用户对象（类型由注入方决定）。
+func GetCurrentUser(r *http.Request) (any, bool) {
+	if r == nil {
+		return nil, false
 	}
-	return nil
+	v := r.Context().Value(keyCurrentUser)
+	return v, v != nil
+}
+
+// GetUserPower 从上下文获取当前用户权限快照。
+func GetUserPower(r *http.Request) (any, bool) {
+	if r == nil {
+		return nil, false
+	}
+	v := r.Context().Value(keyUserPower)
+	return v, v != nil
 }

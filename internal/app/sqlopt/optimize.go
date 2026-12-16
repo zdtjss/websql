@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"websql/internal/app/system"
 	"websql/internal/logger"
 	"websql/internal/pkg/appctx"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
 	"websql/internal/pkg/safego"
 
@@ -23,7 +26,6 @@ import (
 	toolutils "github.com/cloudwego/eino/components/tool/utils"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
-	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -38,17 +40,17 @@ type ExplainColumn struct {
 	Align string `json:"align"`
 }
 
-func ExplainSQL(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	_ = c.PostForm("schema")
-	sqlStr := c.PostForm("sql")
+func ExplainSQL(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	_ = httpx.PostForm(r, "schema")
+	sqlStr := httpx.PostForm(r, "sql")
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 
 	if strings.TrimSpace(sqlStr) == "" {
-		response.WriteErr(c, 200, 500, "SQL不能为空")
+		response.WriteErr(w, 200, 500, "SQL不能为空")
 		return
 	}
 
@@ -57,8 +59,8 @@ func ExplainSQL(c *gin.Context) {
 		explainSQL = "EXPLAIN PLAN FOR " + sqlStr
 		_, execErr := conn.Exec(explainSQL)
 		if execErr != nil {
-			logger.PrintErrf("EXPLAIN失败", execErr)
-			response.WriteErr(c, 200, 500, "EXPLAIN失败: "+execErr.Error())
+			logger.Errorf("EXPLAIN失败: %v", execErr)
+			response.WriteErr(w, 200, 500, "EXPLAIN失败: "+execErr.Error())
 			return
 		}
 		explainSQL = "SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY())"
@@ -66,8 +68,8 @@ func ExplainSQL(c *gin.Context) {
 
 	rows, err := conn.Queryx(explainSQL)
 	if err != nil {
-		logger.PrintErrf("EXPLAIN失败", err)
-		response.WriteErr(c, 200, 500, "EXPLAIN失败: "+err.Error())
+		logger.Errorf("EXPLAIN失败: %v", err)
+		response.WriteErr(w, 200, 500, "EXPLAIN失败: "+err.Error())
 		return
 	}
 	defer rows.Close()
@@ -125,7 +127,7 @@ func ExplainSQL(c *gin.Context) {
 	}
 	result.Raw = strings.Join(simpleLines, "\n")
 
-	response.WriteOK(c, result)
+	response.WriteOK(w, result)
 }
 
 func keep(val *any) {}
@@ -178,10 +180,10 @@ func execExplain(conn *sqlx.DB, dbType, sql string) (*ExplainResult, error) {
 	return result, nil
 }
 
-func OptimizeSQLStream(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	dbSchema := c.PostForm("schema")
-	sqlStr := c.PostForm("sql")
+func OptimizeSQLStream(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	dbSchema := httpx.PostForm(r, "schema")
+	sqlStr := httpx.PostForm(r, "sql")
 
 	dbType, cfgSchema, dbVersion := agentv2.GetDBInfo(connId)
 	if dbSchema == "" {
@@ -191,26 +193,26 @@ func OptimizeSQLStream(c *gin.Context) {
 	log.Printf("[OptAgent] 开始优化 - connID=%s, dbType=%s, schema=%s, sqlLen=%d\n", connId, dbType, dbSchema, len(sqlStr))
 
 	if strings.TrimSpace(sqlStr) == "" {
-		response.WriteErr(c, 200, 500, "SQL不能为空")
+		response.WriteErr(w, 200, 500, "SQL不能为空")
 		return
 	}
 
 	aiCfg := system.GetSelectedModelConfig("")
 	if aiCfg == nil || aiCfg.ApiKey == "" || aiCfg.BaseURL == "" {
-		response.WriteErr(c, 200, 500, "AI 模型未配置，请先在系统设置中配置 AI 模型")
+		response.WriteErr(w, 200, 500, "AI 模型未配置，请先在系统设置中配置 AI 模型")
 		return
 	}
 
 	var explainResult *ExplainResult
-	if explainResultJSON := c.PostForm("explainResult"); explainResultJSON != "" {
+	if explainResultJSON := httpx.PostForm(r, "explainResult"); explainResultJSON != "" {
 		json.Unmarshal([]byte(explainResultJSON), &explainResult)
 	}
 
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Header("X-Accel-Buffering", "no")
-	c.Writer.Flush()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	httpx.Flush(w)
 
 	var mu sync.Mutex
 	dead := false
@@ -221,8 +223,8 @@ func OptimizeSQLStream(c *gin.Context) {
 		if dead {
 			return
 		}
-		fmt.Fprintf(c.Writer, "data: %s\n\n", data)
-		c.Writer.Flush()
+		fmt.Fprintf(w, "data: %s\n\n", data)
+		httpx.Flush(w)
 	}
 
 	flush := func(chunk agentv2.StreamChunk) {
@@ -242,19 +244,19 @@ func OptimizeSQLStream(c *gin.Context) {
 			case <-ticker.C:
 				mu.Lock()
 				if !dead {
-					c.Writer.WriteString("data: \n\n")
-					c.Writer.Flush()
+					_, _ = io.WriteString(w, "data: \n\n")
+					httpx.Flush(w)
 				}
 				mu.Unlock()
 			}
 		}
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 
 	safego.GoWithName("sqlopt-ctx-watch", func() {
-		<-c.Request.Context().Done()
+		<-r.Context().Done()
 		mu.Lock()
 		dead = true
 		mu.Unlock()
@@ -263,7 +265,7 @@ func OptimizeSQLStream(c *gin.Context) {
 
 	cm, err := agentv2.BuildChatModel(ctx, aiCfg)
 	if err != nil {
-		logger.PrintErrf("创建优化Agent模型失败", err)
+		logger.Errorf("创建优化Agent模型失败: %v", err)
 		flush(agentv2.StreamChunk{Type: "error", Content: "AI 模型初始化失败: " + err.Error()})
 		flush(agentv2.StreamChunk{Type: "done"})
 		return
@@ -271,7 +273,7 @@ func OptimizeSQLStream(c *gin.Context) {
 	log.Printf("[OptAgent] 模型初始化成功 - provider=%s, model=%s\n", aiCfg.Provider, aiCfg.Model)
 
 	schemas := []agentv2.SchemaRef{{ConnID: connId, Schema: dbSchema}}
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	var optUserId string
 	if authorization != "" {
 		if user := admin.GetUser(authorization); user != nil {
@@ -280,7 +282,7 @@ func OptimizeSQLStream(c *gin.Context) {
 	}
 	optTools, err := buildOptTools(connId, dbType, dbSchema, schemas, optUserId)
 	if err != nil {
-		logger.PrintErrf("创建优化Agent工具失败", err)
+		logger.Errorf("创建优化Agent工具失败: %v", err)
 		flush(agentv2.StreamChunk{Type: "error", Content: "工具初始化失败: " + err.Error()})
 		flush(agentv2.StreamChunk{Type: "done"})
 		return
@@ -300,7 +302,7 @@ func OptimizeSQLStream(c *gin.Context) {
 		MaxIterations: 10,
 	})
 	if err != nil {
-		logger.PrintErrf("创建优化Agent失败", err)
+		logger.Errorf("创建优化Agent失败: %v", err)
 		flush(agentv2.StreamChunk{Type: "error", Content: "Agent 创建失败: " + err.Error()})
 		flush(agentv2.StreamChunk{Type: "done"})
 		return
@@ -329,7 +331,7 @@ func OptimizeSQLStream(c *gin.Context) {
 		}
 		if event.Err != nil {
 			log.Printf("[OptAgent] 事件错误 - err=%+v\n", event.Err)
-			logger.PrintErrf("优化Agent事件错误", event.Err)
+			logger.Errorf("优化Agent事件错误: %v", event.Err)
 			flush(agentv2.StreamChunk{Type: "error", Content: "AI 处理出错: " + event.Err.Error()})
 			break
 		}

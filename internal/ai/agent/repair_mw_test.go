@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"testing"
+	"websql/internal/ai/agent/guard"
 
 	"github.com/cloudwego/eino/components/tool"
 )
@@ -14,7 +15,7 @@ func TestCheckExportAccess_RepairFromArtifact(t *testing.T) {
 	sec := &RunSecurityContext{
 		UserID: "u1", DefaultConnID: "c1",
 		Scopes: map[string]*PermissionScope{"c1": scope},
-		Masker: NewNoopMasker(),
+		Masker: guard.NewNoopMasker(),
 	}
 	ctx := WithRunSecurity(context.Background(), sec)
 	mw := &PermissionMiddleware{Scope: scope, ConnID: "c1"}

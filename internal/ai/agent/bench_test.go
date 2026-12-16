@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 )
 
 func BenchmarkSecurityPreprocessQuestion32KiB(b *testing.B) {
@@ -17,7 +19,7 @@ func BenchmarkSecurityPreprocessQuestion32KiB(b *testing.B) {
 	b.SetBytes(int64(len(raw)))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := PreprocessQuestion(raw, nil); err != nil {
+		if _, err := guard.PreprocessQuestion(raw, nil); err != nil {
 			b.Fatalf("预处理失败：%v", err)
 		}
 	}
@@ -25,9 +27,9 @@ func BenchmarkSecurityPreprocessQuestion32KiB(b *testing.B) {
 
 func BenchmarkSecurityMaskQueryResult1000x50(b *testing.B) {
 	key := []byte("01234567890123456789012345678901")
-	m, err := NewDataMasker([]MaskRule{
-		{ConnID: "c1", Schema: "s1", Table: "t", Column: "col_10", Action: MaskPartial},
-		{ConnID: "c1", Schema: "s1", Table: "t", Column: "col_20", Action: MaskRedact},
+	m, err := guard.NewDataMasker([]guard.MaskRule{
+		{ConnID: "c1", Schema: "s1", Table: "t", Column: "col_10", Action: guard.MaskPartial},
+		{ConnID: "c1", Schema: "s1", Table: "t", Column: "col_20", Action: guard.MaskRedact},
 	}, key, "v1")
 	if err != nil {
 		b.Fatalf("构建脱敏器失败：%v", err)
@@ -45,8 +47,8 @@ func BenchmarkSecurityMaskQueryResult1000x50(b *testing.B) {
 		}
 		rows[r] = row
 	}
-	payload, _ := json.Marshal(QueryOutput{Columns: columns, Data: rows, Count: len(rows)})
-	origins := map[string]ResourceRef{
+	payload, _ := json.Marshal(types.QueryOutput{Columns: columns, Data: rows, Count: len(rows)})
+	origins := map[string]types.ResourceRef{
 		"col_10": {ConnID: "c1", Schema: "s1", Table: "t", Column: "col_10"},
 		"col_20": {ConnID: "c1", Schema: "s1", Table: "t", Column: "col_20"},
 	}
@@ -64,9 +66,9 @@ func BenchmarkSecurityMaskQueryResult1000x50(b *testing.B) {
 // 每次迭代都对原始 JSON 重新解析，避免复用已脱敏结果造成低估。
 func BenchmarkSecurityFilterMaskOnly1000x50(b *testing.B) {
 	key := []byte("01234567890123456789012345678901")
-	m, err := NewDataMasker([]MaskRule{
-		{ConnID: "c1", Schema: "s1", Table: "t", Column: "col_10", Action: MaskPartial},
-		{ConnID: "c1", Schema: "s1", Table: "t", Column: "col_20", Action: MaskRedact},
+	m, err := guard.NewDataMasker([]guard.MaskRule{
+		{ConnID: "c1", Schema: "s1", Table: "t", Column: "col_10", Action: guard.MaskPartial},
+		{ConnID: "c1", Schema: "s1", Table: "t", Column: "col_20", Action: guard.MaskRedact},
 	}, key, "v1")
 	if err != nil {
 		b.Fatalf("构建脱敏器失败：%v", err)
@@ -83,14 +85,14 @@ func BenchmarkSecurityFilterMaskOnly1000x50(b *testing.B) {
 		}
 		rows[r] = row
 	}
-	raw, _ := json.Marshal(QueryOutput{Columns: columns, Data: rows, Count: len(rows)})
-	origins := map[string]ResourceRef{
+	raw, _ := json.Marshal(types.QueryOutput{Columns: columns, Data: rows, Count: len(rows)})
+	origins := map[string]types.ResourceRef{
 		"col_10": {ConnID: "c1", Schema: "s1", Table: "t", Column: "col_10"},
 		"col_20": {ConnID: "c1", Schema: "s1", Table: "t", Column: "col_20"},
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		var out QueryOutput
+		var out types.QueryOutput
 		if err := json.Unmarshal(raw, &out); err != nil {
 			b.Fatalf("解析失败：%v", err)
 		}
@@ -103,8 +105,8 @@ func BenchmarkSecurityFilterMaskOnly1000x50(b *testing.B) {
 // 与全列敏感的压力上界（BenchmarkSecurityFilterMaskOnly1000x50）共同用于预算校准。
 func BenchmarkSecurityFilterMaskTypical1000x50(b *testing.B) {
 	key := []byte("01234567890123456789012345678901")
-	m, err := NewDataMasker([]MaskRule{
-		{ConnID: "c1", Schema: "s1", Table: "t", Column: "col_0", Action: MaskPartial},
+	m, err := guard.NewDataMasker([]guard.MaskRule{
+		{ConnID: "c1", Schema: "s1", Table: "t", Column: "col_0", Action: guard.MaskPartial},
 	}, key, "v1")
 	if err != nil {
 		b.Fatalf("构建脱敏器失败：%v", err)
@@ -128,13 +130,13 @@ func BenchmarkSecurityFilterMaskTypical1000x50(b *testing.B) {
 		}
 		rows[r] = row
 	}
-	raw, _ := json.Marshal(QueryOutput{Columns: columns, Data: rows, Count: len(rows)})
-	origins := map[string]ResourceRef{
+	raw, _ := json.Marshal(types.QueryOutput{Columns: columns, Data: rows, Count: len(rows)})
+	origins := map[string]types.ResourceRef{
 		"col_0": {ConnID: "c1", Schema: "s1", Table: "t", Column: "col_0"},
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		var out QueryOutput
+		var out types.QueryOutput
 		if err := json.Unmarshal(raw, &out); err != nil {
 			b.Fatalf("解析失败：%v", err)
 		}
@@ -147,7 +149,7 @@ func BenchmarkSecurityOutputGuardChunk(b *testing.B) {
 	b.SetBytes(int64(len(chunk)))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		guard := NewOutputGuard(NewNoopMasker(), 0)
+		guard := guard.NewOutputGuard(guard.NewNoopMasker(), 0)
 		if _, err := guard.Push(chunk); err != nil {
 			b.Fatalf("guard 失败：%v", err)
 		}
@@ -167,7 +169,7 @@ func BenchmarkSecurityScopeAuthorize(b *testing.B) {
 		UserID:        "u1",
 		DefaultConnID: "c1",
 		Scopes:        map[string]*PermissionScope{"c1": scope},
-		Masker:        NewNoopMasker(),
+		Masker:        guard.NewNoopMasker(),
 	}
 	req := AccessRequest{Action: ActionRead, ConnID: "c1", Schema: "s1", Table: "orders", Column: "id"}
 	b.ResetTimer()

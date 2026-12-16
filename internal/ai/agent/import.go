@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"log"
 	"net/http"
 	"os"
@@ -12,9 +11,8 @@ import (
 	"websql/internal/ai/agent/fileparse"
 	"websql/internal/ai/agent/uploadstore"
 	admin "websql/internal/app/admin"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
-
-	"github.com/gin-gonic/gin"
 )
 
 // legacy 上传接口（deprecated）。
@@ -46,32 +44,32 @@ func legacyUploadFileType(ext string) (string, bool) {
 }
 
 // HandleUploadExcel POST /ai/agent/uploadExcel（deprecated，保持旧契约）
-func HandleUploadExcel(c *gin.Context) {
-	ownerID := uploaderID(c)
-	fileHeader, err := c.FormFile("file")
+func HandleUploadExcel(w http.ResponseWriter, r *http.Request) {
+	ownerID := uploaderID(w, r)
+	fileHeader, err := httpx.FormFile(r, "file")
 	if err != nil {
 		log.Printf("[Upload] 文件上传失败 - err=%v\n", err)
-		response.WriteErr(c, http.StatusBadRequest, 400, "文件上传失败，请检查文件是否正确选择")
+		response.WriteErr(w, http.StatusBadRequest, 400, "文件上传失败，请检查文件是否正确选择")
 		return
 	}
 
 	ext := fileparse.NormalizeExt(filepath.Ext(fileHeader.Filename))
 	fileType, ok := legacyUploadFileType(ext)
 	if !ok {
-		response.WriteErr(c, http.StatusBadRequest, 400, "仅支持 .xlsx/.xls/.csv/.md/.markdown 格式的文件")
+		response.WriteErr(w, http.StatusBadRequest, 400, "仅支持 .xlsx/.xls/.csv/.md/.markdown 格式的文件")
 		return
 	}
 
 	isMarkdown := fileType == "markdown"
 	if !isMarkdown && fileHeader.Size > legacyUploadMaxSize {
-		response.WriteErr(c, http.StatusBadRequest, 400, "文件大小不能超过 20MB")
+		response.WriteErr(w, http.StatusBadRequest, 400, "文件大小不能超过 20MB")
 		return
 	}
 
 	src, err := fileHeader.Open()
 	if err != nil {
 		log.Printf("[Upload] 打开文件失败 - err=%v\n", err)
-		response.WriteErr(c, http.StatusBadRequest, 400, "打开文件失败，请重试")
+		response.WriteErr(w, http.StatusBadRequest, 400, "打开文件失败，请重试")
 		return
 	}
 	defer src.Close()
@@ -83,16 +81,16 @@ func HandleUploadExcel(c *gin.Context) {
 	fileID, diskPath, size, err := saveUploadedTemp(src, ext, limit)
 	if err != nil {
 		if err == errFileTooLarge {
-			response.WriteErr(c, http.StatusBadRequest, 400, "文件大小不能超过 20MB")
+			response.WriteErr(w, http.StatusBadRequest, 400, "文件大小不能超过 20MB")
 			return
 		}
 		log.Printf("[Upload] 保存文件失败 - name=%s, err=%v\n", fileHeader.Filename, err)
-		response.WriteErr(c, http.StatusInternalServerError, 500, err.Error())
+		response.WriteErr(w, http.StatusInternalServerError, 500, err.Error())
 		return
 	}
 
 	// legacy 行为：上传即解析，用于返回列名/行数/字符数/预览
-	res, parseErr := fileparse.Parse(context.Background(), fileparse.Source{
+	res, parseErr := fileparse.Parse(r.Context(), fileparse.Source{
 		Path:     diskPath,
 		FileName: fileHeader.Filename,
 		Ext:      ext,
@@ -101,7 +99,7 @@ func HandleUploadExcel(c *gin.Context) {
 	if parseErr != nil {
 		os.Remove(diskPath)
 		log.Printf("[Upload] legacy 解析失败 - id=%s, name=%s, err=%v\n", fileID, fileHeader.Filename, parseErr)
-		response.WriteErr(c, http.StatusBadRequest, 400, parseErr.Error())
+		response.WriteErr(w, http.StatusBadRequest, 400, parseErr.Error())
 		return
 	}
 
@@ -120,7 +118,7 @@ func HandleUploadExcel(c *gin.Context) {
 
 	if res.Kind == fileparse.KindText {
 		log.Printf("[Upload] Markdown 已暂存 - id=%s, name=%s, chars=%d\n", fileID, fileHeader.Filename, res.TotalChars)
-		response.WriteOK(c, gin.H{
+		response.WriteOK(w, map[string]any{
 			"fileId":      fileID,
 			"fileName":    fileHeader.Filename,
 			"fileType":    fileType,
@@ -136,7 +134,7 @@ func HandleUploadExcel(c *gin.Context) {
 	}
 	log.Printf("[Upload] 表格文件已暂存 - id=%s, name=%s, type=%s, columns=%v, rows=%d\n",
 		fileID, fileHeader.Filename, fileType, res.Columns, res.TotalRows)
-	response.WriteOK(c, gin.H{
+	response.WriteOK(w, map[string]any{
 		"fileId":    fileID,
 		"fileName":  fileHeader.Filename,
 		"fileType":  fileType,
@@ -151,18 +149,18 @@ func HandleUploadExcel(c *gin.Context) {
 // 按上传文件的列名与目标表列做预匹配。
 // 说明：解析改为按需触发（GetUploadedFile），因此这里也会执行一次归属校验——
 // 旧实现只按 fileId 取缓存、未校验归属，属于 IDOR 面，本次一并收紧。
-func HandlePreMatchColumns(c *gin.Context) {
+func HandlePreMatchColumns(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		FileID    string `json:"fileId"`
 		ConnID    string `json:"connId"`
 		TableName string `json:"tableName"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.WriteErr(c, http.StatusBadRequest, 400, "参数格式错误")
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		response.WriteErr(w, http.StatusBadRequest, 400, "参数格式错误")
 		return
 	}
 	if req.FileID == "" || req.ConnID == "" || req.TableName == "" {
-		response.WriteErr(c, http.StatusBadRequest, 400, "fileId、connId、tableName 不能为空")
+		response.WriteErr(w, http.StatusBadRequest, 400, "fileId、connId、tableName 不能为空")
 		return
 	}
 
@@ -171,31 +169,31 @@ func HandlePreMatchColumns(c *gin.Context) {
 	// 上传者为 local、校验方解析为 "" 而误判为非本人文件）；
 	// 取不到时回退到 Authorization 头解析。连接访问控制沿用既有身份来源。
 	authUserID := ""
-	if authorization := c.GetHeader("Authorization"); authorization != "" {
+	if authorization := r.Header.Get("Authorization"); authorization != "" {
 		if user := admin.GetUser(authorization); user != nil {
 			authUserID = user.Id
 		}
 	}
-	fileOwner := uploaderID(c)
+	fileOwner := uploaderID(w, r)
 	if fileOwner == "" {
 		fileOwner = authUserID
 	}
 
-	upload, err := GetUploadedFile(c.Request.Context(), req.FileID, fileOwner)
+	upload, err := GetUploadedFile(r.Context(), req.FileID, fileOwner)
 	if err != nil {
 		log.Printf("[Upload] 列预匹配读取文件失败 - id=%s, user=%s, err=%v\n", req.FileID, fileOwner, err)
-		response.WriteErr(c, http.StatusBadRequest, 400, "上传文件不存在或已过期，请重新上传")
+		response.WriteErr(w, http.StatusBadRequest, 400, "上传文件不存在或已过期，请重新上传")
 		return
 	}
 	if !upload.IsTabular() {
-		response.WriteErr(c, http.StatusBadRequest, 400, "该文件不是表格数据，无法进行列匹配")
+		response.WriteErr(w, http.StatusBadRequest, 400, "该文件不是表格数据，无法进行列匹配")
 		return
 	}
 	columns := upload.Columns
 
 	conn, dbType := GetConn(req.ConnID, authUserID)
 	if conn == nil {
-		response.WriteErr(c, http.StatusBadRequest, 400, "数据库连接不存在")
+		response.WriteErr(w, http.StatusBadRequest, 400, "数据库连接不存在")
 		return
 	}
 
@@ -203,7 +201,7 @@ func HandlePreMatchColumns(c *gin.Context) {
 
 	tableColumns, err := getTableColumns(conn, dbType, dbSchema, req.TableName)
 	if err != nil || len(tableColumns) == 0 {
-		response.WriteErrf(c, http.StatusBadRequest, 400, "获取表 %s 的列信息失败", req.TableName)
+		response.WriteErrf(w, http.StatusBadRequest, 400, "获取表 %s 的列信息失败", req.TableName)
 		return
 	}
 
@@ -223,7 +221,7 @@ func HandlePreMatchColumns(c *gin.Context) {
 		}
 	}
 
-	response.WriteOK(c, gin.H{
+	response.WriteOK(w, map[string]any{
 		"matches":      matches,
 		"matchedCount": len(mapping),
 		"totalExcel":   len(columns),

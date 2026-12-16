@@ -10,8 +10,8 @@ import (
 // 且用户文案需带上数据库返回的具体原因，便于页面直接展示与自助排查。
 func TestFromDatabase(t *testing.T) {
 	cases := []struct {
-		name    string
-		err     error
+		name     string
+		err      error
 		wantCode string
 	}{
 		{"nil", nil, ""},

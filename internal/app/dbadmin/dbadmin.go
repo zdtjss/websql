@@ -6,6 +6,7 @@ package dbadmin
 import (
 	"fmt"
 	"log"
+	"net/http"
 	"regexp"
 	"runtime/debug"
 	"strings"
@@ -14,10 +15,10 @@ import (
 	"websql/internal/app/conn"
 	"websql/internal/audit"
 	"websql/internal/pkg/appctx"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
 	"websql/internal/pkg/sanitize"
 
-	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -26,8 +27,8 @@ import (
 // 这些接口直接执行 CREATE/ALTER/DROP USER、GRANT/REVOKE、CREATE/DROP DATABASE，
 // 此前既不经 sqlguard 也无审计记录，属最高危的不可追溯操作。
 // 在 Exec 之后记录并携带真实终态（success/failed），detail 不含密码。
-func recordDbAdminAudit(c *gin.Context, toolName, connID, detail string, execErr error) {
-	op := audit.OpFromContext(c, "dbadmin", toolName, "DB_PRIVILEGE", "high")
+func recordDbAdminAudit(w http.ResponseWriter, r *http.Request, toolName, connID, detail string, execErr error) {
+	op := audit.OpFromContext(r, "dbadmin", toolName, "DB_PRIVILEGE", "high")
 	op.ConnID = connID
 	op.Detail = detail
 	if execErr != nil {
@@ -69,7 +70,7 @@ var (
 	nameOptionPattern = regexp.MustCompile(`^[A-Za-z0-9_]{1,60}$`)
 )
 
-// quoteMySQLString 单引号字符串转义（' → ''，两种 sql_mode 下均安全）
+// quoteMySQLString 单引号字符串转义（' → ”，两种 sql_mode 下均安全）
 func quoteMySQLString(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
@@ -154,20 +155,20 @@ func checkSupported(dc *sqlx.DB) (string, error) {
 // ListDbUsers 列出连接内数据库用户。GET /api/db/admin/users?connId=xxx
 // 返回 {users: [...], restricted: bool}：
 // MySQL 普通账号无 mysql.user 系统表查询权限（Error 1142）时降级为仅显示当前连接账号，restricted=true。
-func ListDbUsers(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func ListDbUsers(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
-	authorization := appctx.Ctx.GetAuthorization(c)
-	connId := appctx.Ctx.GetConnID(c)
+	authorization := appctx.GetAuthorization(r)
+	connId := appctx.GetConnID(r)
 	dc, err := getDBOrErr(connId, authorization)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	dbType, err := checkSupported(dc)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 
@@ -180,7 +181,7 @@ func ListDbUsers(c *gin.Context) {
 			// 普通业务账号通常无 mysql.user 查询权限，降级为仅显示当前连接账号
 			currentUser, cErr := queryCurrentUser(dc)
 			if cErr != nil {
-				response.WriteErr(c, 200, 500, "查询数据库用户失败，当前连接账号无 mysql.user 系统表权限")
+				response.WriteErr(w, 200, 500, "查询数据库用户失败，当前连接账号无 mysql.user 系统表权限")
 				return
 			}
 			users = append(users, currentUser)
@@ -192,13 +193,13 @@ func ListDbUsers(c *gin.Context) {
 	case "oracle":
 		rows, qErr := dc.Queryx("SELECT username, NULL AS host FROM all_users ORDER BY username")
 		if qErr != nil {
-			response.WriteErr(c, 200, 500, "查询数据库用户失败，请确认当前连接账号具有相应权限")
+			response.WriteErr(w, 200, 500, "查询数据库用户失败，请确认当前连接账号具有相应权限")
 			return
 		}
 		defer rows.Close()
 		users = scanUserRows(rows)
 	}
-	response.WriteOK(c, gin.H{"users": users, "restricted": restricted})
+	response.WriteOK(w, map[string]any{"users": users, "restricted": restricted})
 }
 
 // scanUserRows 统一扫描用户列表行
@@ -238,34 +239,34 @@ func queryCurrentUser(dc *sqlx.DB) (map[string]any, error) {
 
 // SaveDbUser 创建数据库用户或重置密码。POST /api/db/admin/user/save
 // mode=create 创建用户；mode=resetpwd 仅重置密码。
-func SaveDbUser(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func SaveDbUser(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	param := DbUserParam{}
-	if err := c.ShouldBindJSON(&param); err != nil {
-		response.WriteErr(c, 200, 500, "参数错误")
+	if err := httpx.DecodeJSON(r, &param); err != nil {
+		response.WriteErr(w, 200, 500, "参数错误")
 		return
 	}
-	mode := c.DefaultQuery("mode", "create")
+	mode := httpx.DefaultQuery(r, "mode", "create")
 
 	dc, err := getDBOrErr(param.ConnId, authorization)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	dbType, err := checkSupported(dc)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	if err := sanitize.ValidateIdentifier(param.Username, "用户名"); err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	if err := validatePassword(param.Password); err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 
@@ -273,7 +274,7 @@ func SaveDbUser(c *gin.Context) {
 	switch dbType {
 	case "mysql", "mariadb":
 		if err := validateHost(param.Host); err != nil {
-			response.WriteErr(c, 200, 500, err.Error())
+			response.WriteErr(w, 200, 500, err.Error())
 			return
 		}
 		if mode == "resetpwd" {
@@ -289,39 +290,39 @@ func SaveDbUser(c *gin.Context) {
 		}
 	}
 	_, execErr := dc.Exec(sqlStr)
-	recordDbAdminAudit(c, "saveDbUser", param.ConnId,
+	recordDbAdminAudit(w, r, "saveDbUser", param.ConnId,
 		fmt.Sprintf("mode=%s user=%s host=%s", mode, param.Username, param.Host), execErr)
 	if execErr != nil {
-		response.WriteErr(c, 200, 500, friendlyExecErr(mode, execErr))
+		response.WriteErr(w, 200, 500, friendlyExecErr(mode, execErr))
 		return
 	}
-	response.WriteOK(c, nil)
+	response.WriteOK(w, nil)
 }
 
 // DropDbUser 删除数据库用户。POST /api/db/admin/user/drop
 // Oracle 使用 CASCADE 连同用户对象一并删除（前端已有明确二次确认）。
-func DropDbUser(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func DropDbUser(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	param := DbUserParam{}
-	if err := c.ShouldBindJSON(&param); err != nil {
-		response.WriteErr(c, 200, 500, "参数错误")
+	if err := httpx.DecodeJSON(r, &param); err != nil {
+		response.WriteErr(w, 200, 500, "参数错误")
 		return
 	}
 	dc, err := getDBOrErr(param.ConnId, authorization)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	dbType, err := checkSupported(dc)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	if err := sanitize.ValidateIdentifier(param.Username, "用户名"); err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 
@@ -329,7 +330,7 @@ func DropDbUser(c *gin.Context) {
 	switch dbType {
 	case "mysql", "mariadb":
 		if err := validateHost(param.Host); err != nil {
-			response.WriteErr(c, 200, 500, err.Error())
+			response.WriteErr(w, 200, 500, err.Error())
 			return
 		}
 		sqlStr = "DROP USER " + quoteMySQLString(param.Username) + "@" + quoteMySQLString(param.Host)
@@ -337,31 +338,31 @@ func DropDbUser(c *gin.Context) {
 		sqlStr = "DROP USER " + sanitize.QuoteIdentifier(param.Username, "oracle") + " CASCADE"
 	}
 	_, execErr := dc.Exec(sqlStr)
-	recordDbAdminAudit(c, "dropDbUser", param.ConnId,
+	recordDbAdminAudit(w, r, "dropDbUser", param.ConnId,
 		fmt.Sprintf("user=%s host=%s", param.Username, param.Host), execErr)
 	if execErr != nil {
-		response.WriteErr(c, 200, 500, friendlyExecErr("drop-user", execErr))
+		response.WriteErr(w, 200, 500, friendlyExecErr("drop-user", execErr))
 		return
 	}
-	response.WriteOK(c, nil)
+	response.WriteOK(w, nil)
 }
 
 // ListAdminSchemas 列出连接内所有库/schema（管理员视角，不做权限过滤）。
 // GET /api/db/admin/schemas?connId=xxx
-func ListAdminSchemas(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func ListAdminSchemas(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
-	authorization := appctx.Ctx.GetAuthorization(c)
-	connId := appctx.Ctx.GetConnID(c)
+	authorization := appctx.GetAuthorization(r)
+	connId := appctx.GetConnID(r)
 	dc, err := getDBOrErr(connId, authorization)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	dbType, err := checkSupported(dc)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 
@@ -374,7 +375,7 @@ func ListAdminSchemas(c *gin.Context) {
 	}
 	rows, err := dc.Queryx(sqlStr)
 	if err != nil {
-		response.WriteErr(c, 200, 500, "查询库列表失败")
+		response.WriteErr(w, 200, 500, "查询库列表失败")
 		return
 	}
 	defer rows.Close()
@@ -387,33 +388,33 @@ func ListAdminSchemas(c *gin.Context) {
 		}
 		schemas = append(schemas, name)
 	}
-	response.WriteOK(c, schemas)
+	response.WriteOK(w, schemas)
 }
 
 // CreateSchema 创建库（MySQL/MariaDB）或 schema（Oracle，等价于创建用户）。
 // POST /api/db/admin/schema/create
-func CreateSchema(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func CreateSchema(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	param := SchemaParam{}
-	if err := c.ShouldBindJSON(&param); err != nil {
-		response.WriteErr(c, 200, 500, "参数错误")
+	if err := httpx.DecodeJSON(r, &param); err != nil {
+		response.WriteErr(w, 200, 500, "参数错误")
 		return
 	}
 	dc, err := getDBOrErr(param.ConnId, authorization)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	dbType, err := checkSupported(dc)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	if err := sanitize.ValidateIdentifier(param.Schema, "库名"); err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 
@@ -421,11 +422,11 @@ func CreateSchema(c *gin.Context) {
 	switch dbType {
 	case "mysql", "mariadb":
 		if err := validateNameOption(param.Charset, "字符集"); err != nil {
-			response.WriteErr(c, 200, 500, err.Error())
+			response.WriteErr(w, 200, 500, err.Error())
 			return
 		}
 		if err := validateNameOption(param.Collation, "排序规则"); err != nil {
-			response.WriteErr(c, 200, 500, err.Error())
+			response.WriteErr(w, 200, 500, err.Error())
 			return
 		}
 		sqlStr = "CREATE DATABASE " + sanitize.QuoteIdentifier(param.Schema, "mysql")
@@ -437,7 +438,7 @@ func CreateSchema(c *gin.Context) {
 		}
 	case "oracle":
 		if err := validatePassword(param.Password); err != nil {
-			response.WriteErr(c, 200, 500, err.Error())
+			response.WriteErr(w, 200, 500, err.Error())
 			return
 		}
 		tableSpace := param.TableSpace
@@ -445,7 +446,7 @@ func CreateSchema(c *gin.Context) {
 			tableSpace = "users"
 		}
 		if err := validateNameOption(tableSpace, "表空间名"); err != nil {
-			response.WriteErr(c, 200, 500, err.Error())
+			response.WriteErr(w, 200, 500, err.Error())
 			return
 		}
 		sqlStr = "CREATE USER " + sanitize.QuoteIdentifier(param.Schema, "oracle") +
@@ -453,39 +454,39 @@ func CreateSchema(c *gin.Context) {
 			" DEFAULT TABLESPACE " + tableSpace
 	}
 	_, execErr := dc.Exec(sqlStr)
-	recordDbAdminAudit(c, "createSchema", param.ConnId,
+	recordDbAdminAudit(w, r, "createSchema", param.ConnId,
 		fmt.Sprintf("schema/user=%s charset=%s collation=%s", param.Schema, param.Charset, param.Collation), execErr)
 	if execErr != nil {
-		response.WriteErr(c, 200, 500, friendlyExecErr("create-schema", execErr))
+		response.WriteErr(w, 200, 500, friendlyExecErr("create-schema", execErr))
 		return
 	}
-	response.WriteOK(c, nil)
+	response.WriteOK(w, nil)
 }
 
 // DropSchema 删除库（MySQL DROP DATABASE）或 schema（Oracle DROP USER CASCADE）。
 // POST /api/db/admin/schema/drop
-func DropSchema(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func DropSchema(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	param := SchemaParam{}
-	if err := c.ShouldBindJSON(&param); err != nil {
-		response.WriteErr(c, 200, 500, "参数错误")
+	if err := httpx.DecodeJSON(r, &param); err != nil {
+		response.WriteErr(w, 200, 500, "参数错误")
 		return
 	}
 	dc, err := getDBOrErr(param.ConnId, authorization)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	dbType, err := checkSupported(dc)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	if err := sanitize.ValidateIdentifier(param.Schema, "库名"); err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 
@@ -495,25 +496,25 @@ func DropSchema(c *gin.Context) {
 	case "mysql", "mariadb":
 		var current string
 		if err := dc.Get(&current, "SELECT DATABASE()"); err == nil && strings.EqualFold(current, param.Schema) {
-			response.WriteErr(c, 200, 500, "不能删除连接当前正在使用的库")
+			response.WriteErr(w, 200, 500, "不能删除连接当前正在使用的库")
 			return
 		}
 		sqlStr = "DROP DATABASE " + sanitize.QuoteIdentifier(param.Schema, "mysql")
 	case "oracle":
 		var current string
 		if err := dc.Get(&current, "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM DUAL"); err == nil && strings.EqualFold(current, param.Schema) {
-			response.WriteErr(c, 200, 500, "不能删除连接当前正在使用的 schema")
+			response.WriteErr(w, 200, 500, "不能删除连接当前正在使用的 schema")
 			return
 		}
 		sqlStr = "DROP USER " + sanitize.QuoteIdentifier(param.Schema, "oracle") + " CASCADE"
 	}
 	_, execErr := dc.Exec(sqlStr)
-	recordDbAdminAudit(c, "dropSchema", param.ConnId, fmt.Sprintf("schema/user=%s", param.Schema), execErr)
+	recordDbAdminAudit(w, r, "dropSchema", param.ConnId, fmt.Sprintf("schema/user=%s", param.Schema), execErr)
 	if execErr != nil {
-		response.WriteErr(c, 200, 500, friendlyExecErr("drop-schema", execErr))
+		response.WriteErr(w, 200, 500, friendlyExecErr("drop-schema", execErr))
 		return
 	}
-	response.WriteOK(c, nil)
+	response.WriteOK(w, nil)
 }
 
 // ===== 用户权限管理 =====
@@ -536,31 +537,31 @@ type privilegeItem struct {
 }
 
 // ListUserPrivileges 列出用户权限。GET /api/db/admin/user/privileges?connId=xxx&username=xxx&host=xxx
-func ListUserPrivileges(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func ListUserPrivileges(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
-	authorization := appctx.Ctx.GetAuthorization(c)
-	connId := appctx.Ctx.GetConnID(c)
-	username := c.Query("username")
-	host := c.Query("host")
+	authorization := appctx.GetAuthorization(r)
+	connId := appctx.GetConnID(r)
+	username := httpx.Query(r, "username")
+	host := httpx.Query(r, "host")
 	if username == "" {
-		response.WriteErr(c, 200, 500, "缺少用户名参数")
+		response.WriteErr(w, 200, 500, "缺少用户名参数")
 		return
 	}
 	if err := sanitize.ValidateIdentifier(username, "用户名"); err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 
 	dc, err := getDBOrErr(connId, authorization)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	dbType, err := checkSupported(dc)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 
@@ -570,7 +571,7 @@ func ListUserPrivileges(c *gin.Context) {
 	case "mysql", "mariadb":
 		if host != "" {
 			if err := validateHost(host); err != nil {
-				response.WriteErr(c, 200, 500, err.Error())
+				response.WriteErr(w, 200, 500, err.Error())
 				return
 			}
 		}
@@ -585,7 +586,7 @@ func ListUserPrivileges(c *gin.Context) {
 		privs = appendOraclePrivs(dc, username, privs)
 	}
 
-	response.WriteOK(c, gin.H{"privileges": privs})
+	response.WriteOK(w, map[string]any{"privileges": privs})
 }
 
 func appendGlobalPrivs(dc *sqlx.DB, grantee string, privs []privilegeItem) []privilegeItem {
@@ -677,93 +678,93 @@ func appendOraclePrivs(dc *sqlx.DB, username string, privs []privilegeItem) []pr
 }
 
 // GrantPrivilege 授予用户权限。POST /api/db/admin/user/privilege/grant
-func GrantPrivilege(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func GrantPrivilege(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	param := PrivilegeParam{}
-	if err := c.ShouldBindJSON(&param); err != nil {
-		response.WriteErr(c, 200, 500, "参数错误")
+	if err := httpx.DecodeJSON(r, &param); err != nil {
+		response.WriteErr(w, 200, 500, "参数错误")
 		return
 	}
 	dc, err := getDBOrErr(param.ConnId, authorization)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	dbType, err := checkSupported(dc)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	if err := sanitize.ValidateIdentifier(param.Username, "用户名"); err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	if err := validatePrivilegeParam(param.Privileges, param.Object); err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 
 	sqlStr := buildGrantSQL(dbType, param)
 	if sqlStr == "" {
-		response.WriteErr(c, 200, 500, "无法构建授权语句")
+		response.WriteErr(w, 200, 500, "无法构建授权语句")
 		return
 	}
 	_, execErr := dc.Exec(sqlStr)
-	recordDbAdminAudit(c, "grantPrivilege", param.ConnId,
+	recordDbAdminAudit(w, r, "grantPrivilege", param.ConnId,
 		fmt.Sprintf("user=%s privileges=%v object=%s", param.Username, param.Privileges, param.Object), execErr)
 	if execErr != nil {
-		response.WriteErr(c, 200, 500, "授权失败，请检查权限与对象是否存在")
+		response.WriteErr(w, 200, 500, "授权失败，请检查权限与对象是否存在")
 		return
 	}
-	response.WriteOK(c, nil)
+	response.WriteOK(w, nil)
 }
 
 // RevokePrivilege 撤销用户权限。POST /api/db/admin/user/privilege/revoke
-func RevokePrivilege(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func RevokePrivilege(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	param := PrivilegeParam{}
-	if err := c.ShouldBindJSON(&param); err != nil {
-		response.WriteErr(c, 200, 500, "参数错误")
+	if err := httpx.DecodeJSON(r, &param); err != nil {
+		response.WriteErr(w, 200, 500, "参数错误")
 		return
 	}
 	dc, err := getDBOrErr(param.ConnId, authorization)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	dbType, err := checkSupported(dc)
 	if err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	if err := sanitize.ValidateIdentifier(param.Username, "用户名"); err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 	if err := validatePrivilegeParam(param.Privileges, param.Object); err != nil {
-		response.WriteErr(c, 200, 500, err.Error())
+		response.WriteErr(w, 200, 500, err.Error())
 		return
 	}
 
 	sqlStr := buildRevokeSQL(dbType, param)
 	if sqlStr == "" {
-		response.WriteErr(c, 200, 500, "无法构建撤销语句")
+		response.WriteErr(w, 200, 500, "无法构建撤销语句")
 		return
 	}
 	_, execErr := dc.Exec(sqlStr)
-	recordDbAdminAudit(c, "revokePrivilege", param.ConnId,
+	recordDbAdminAudit(w, r, "revokePrivilege", param.ConnId,
 		fmt.Sprintf("user=%s privileges=%v object=%s", param.Username, param.Privileges, param.Object), execErr)
 	if execErr != nil {
-		response.WriteErr(c, 200, 500, "撤销权限失败，请检查权限是否存在")
+		response.WriteErr(w, 200, 500, "撤销权限失败，请检查权限是否存在")
 		return
 	}
-	response.WriteOK(c, nil)
+	response.WriteOK(w, nil)
 }
 
 // privilegePattern 权限名白名单（字母、数字、空格，1-30 字符）

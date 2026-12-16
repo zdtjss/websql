@@ -86,3 +86,17 @@ func TestExtractTablesFromSQL_CommentVariant(t *testing.T) {
 		}
 	}
 }
+
+const benchmarkAnalyzeSQL = "SELECT u.id, u.name, o.total FROM orders o JOIN users u ON o.user_id = u.id WHERE o.status = 'PAID' AND o.created_at >= '2026-01-01' ORDER BY o.id DESC LIMIT 100"
+
+func BenchmarkAnalyzeSQL(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		_ = AnalyzeSQL(benchmarkAnalyzeSQL, "s1")
+	}
+}
+
+func BenchmarkExtractTablesFromSQL(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		_ = ExtractTablesFromSQL(benchmarkAnalyzeSQL)
+	}
+}

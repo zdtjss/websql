@@ -18,11 +18,13 @@ import (
 	"time"
 
 	"websql/internal/ai/agent/fileparse"
+	"websql/internal/ai/agent/guard"
 	"websql/internal/ai/agent/uploadstore"
 	admin "websql/internal/app/admin"
 	system "websql/internal/app/system"
+	"websql/internal/pkg/appctx"
 
-	"github.com/gin-gonic/gin"
+	"github.com/go-chi/chi/v5"
 	"github.com/xuri/excelize/v2"
 )
 
@@ -40,22 +42,22 @@ func withTempUploadStore(t *testing.T) {
 }
 
 // newUploadTestRouter 构造带身份注入的测试路由（X-Test-User 指定当前用户）。
-func newUploadTestRouter() *gin.Engine {
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	g := r.Group("/ai/agent")
-	g.Use(func(c *gin.Context) {
-		userID := c.GetHeader("X-Test-User")
-		if userID == "" {
-			userID = "u1"
-		}
-		c.Set("currentUser", &admin.User{Id: userID})
-		c.Next()
+func newUploadTestRouter() http.Handler {
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			userID := req.Header.Get("X-Test-User")
+			if userID == "" {
+				userID = "u1"
+			}
+			req = appctx.WithUser(req, &admin.User{Id: userID}, userID, "", nil)
+			next.ServeHTTP(w, req)
+		})
 	})
-	g.POST("/uploadFile", HandleUploadFile)
-	g.POST("/uploadFile/delete", HandleDeleteUploadFile)
-	g.GET("/uploadFile/content", HandleUploadFileContent)
-	g.GET("/fileSupport", HandleFileSupport)
+	r.Post("/ai/agent/uploadFile", HandleUploadFile)
+	r.Post("/ai/agent/uploadFile/delete", HandleDeleteUploadFile)
+	r.Get("/ai/agent/uploadFile/content", HandleUploadFileContent)
+	r.Get("/ai/agent/fileSupport", HandleFileSupport)
 	return r
 }
 
@@ -81,7 +83,7 @@ func multipartFile(t *testing.T, field, filename string, content []byte, extra m
 }
 
 // doUpload 发起上传请求并返回响应与解析后的 data
-func doUpload(t *testing.T, r *gin.Engine, user, filename string, content []byte, extra map[string]string) (*httptest.ResponseRecorder, map[string]any, string) {
+func doUpload(t *testing.T, r http.Handler, user, filename string, content []byte, extra map[string]string) (*httptest.ResponseRecorder, map[string]any, string) {
 	t.Helper()
 	body, ct := multipartFile(t, "file", filename, content, extra)
 	req := httptest.NewRequest(http.MethodPost, "/ai/agent/uploadFile", body)
@@ -296,11 +298,11 @@ func TestHandleUploadFile_ImageRequiresVisionModel(t *testing.T) {
 	withTempUploadStore(t)
 	r := newUploadTestRouter()
 
-	orig := resolveModelCapabilities
-	defer func() { resolveModelCapabilities = orig }()
+	orig := guard.ResolveModelCapabilities
+	defer func() { guard.ResolveModelCapabilities = orig }()
 
 	// 文本模型：图片被拒绝
-	resolveModelCapabilities = func(string) map[string]bool { return map[string]bool{} }
+	guard.ResolveModelCapabilities = func(string) map[string]bool { return map[string]bool{} }
 	_, data, msg := doUpload(t, r, "u1", "shot.png", pngFixture(t), nil)
 	if data != nil {
 		t.Error("文本模型下图片应被拒绝")
@@ -310,7 +312,7 @@ func TestHandleUploadFile_ImageRequiresVisionModel(t *testing.T) {
 	}
 
 	// 视觉模型：图片通过，且不解析内容
-	resolveModelCapabilities = func(string) map[string]bool { return map[string]bool{CapVision: true} }
+	guard.ResolveModelCapabilities = func(string) map[string]bool { return map[string]bool{guard.CapVision: true} }
 	_, data, _ = doUpload(t, r, "u1", "shot.png", pngFixture(t), map[string]string{"modelId": "m-vision"})
 	if data == nil {
 		t.Fatal("视觉模型下图片应可上传")
@@ -517,16 +519,16 @@ func TestCapabilitiesForModelName(t *testing.T) {
 }
 
 func TestRequiredCapabilityAndText(t *testing.T) {
-	if RequiredCapability("image") != CapVision {
+	if guard.RequiredCapability("image") != guard.CapVision {
 		t.Error("图片应要求 vision 能力")
 	}
-	if RequiredCapability("video") != CapVideo {
+	if guard.RequiredCapability("video") != guard.CapVideo {
 		t.Error("视频应要求 video 能力")
 	}
-	if RequiredCapability("table") != "" {
+	if guard.RequiredCapability("table") != "" {
 		t.Error("表格不应有额外能力要求")
 	}
-	if !strings.Contains(CapabilityRejectText("image"), "视觉模型") {
+	if !strings.Contains(guard.CapabilityRejectText("image"), "视觉模型") {
 		t.Error("图片拒绝文案应给出可操作指引")
 	}
 }

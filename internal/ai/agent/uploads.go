@@ -6,17 +6,18 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	promptpkg "websql/internal/ai/agent/prompt"
 
 	"websql/internal/ai/agent/fileparse"
 	"websql/internal/ai/agent/uploadstore"
 	admin "websql/internal/app/admin"
+	"websql/internal/pkg/appctx"
 	"websql/internal/pkg/idgen"
-
-	"github.com/gin-gonic/gin"
 )
 
 // 上传暂存域的 Agent 侧装配与共享辅助函数。
@@ -45,8 +46,8 @@ func InitUploadStoreLog() {
 }
 
 // uploaderID 从请求上下文取上传者用户 ID（AuthMiddleware 已注入 currentUser）。
-func uploaderID(c *gin.Context) string {
-	if v, ok := c.Get("currentUser"); ok {
+func uploaderID(w http.ResponseWriter, r *http.Request) string {
+	if v, ok := appctx.GetCurrentUser(r); ok {
 		if u, ok := v.(*admin.User); ok && u != nil {
 			return u.Id
 		}
@@ -152,7 +153,7 @@ func SanitizeChatAttachments(refs []AttachmentRef, userID string) []AttachmentRe
 		seen[id] = true
 		out = append(out, AttachmentRef{
 			FileID:   id,
-			FileName: sanitizePromptLabel(meta.FileName, "未命名文件"),
+			FileName: promptpkg.SanitizePromptLabel(meta.FileName, "未命名文件"),
 			FileKind: meta.Kind,
 			FileExt:  meta.Ext,
 			FileSize: meta.Size,
@@ -175,6 +176,9 @@ func saveUploadedTemp(src io.Reader, ext string, limit int64) (fileID, diskPath 
 	fileID = idgen.SecureRandomToken()
 	diskPath = filepath.Join(globalUploadStore.Dir(), fileID+ext)
 
+	if err := os.MkdirAll(globalUploadStore.Dir(), 0o755); err != nil {
+		return "", "", 0, fmt.Errorf("保存文件失败，请重试")
+	}
 	dst, err := os.Create(diskPath)
 	if err != nil {
 		return "", "", 0, fmt.Errorf("保存文件失败，请重试")

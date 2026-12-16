@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"websql/internal/ai/agent/export"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 	conn "websql/internal/app/conn"
 	appperm "websql/internal/app/permission"
 	"websql/internal/audit"
@@ -69,7 +71,7 @@ func (m *PermissionMiddleware) checkConnAllowed(raw string) error {
 		return nil
 	}
 	log.Printf("%s [拒绝] connId=%s 不在会话授权连接范围内（授权：%v）\n", m.logPrefix(), raw, keysOf(allowed))
-	return &PermissionError{
+	return &types.PermissionError{
 		Message: fmt.Sprintf("连接 %s 不在本次会话授权范围内，请仅使用会话已选择的连接（%v）", raw, keysOf(allowed)),
 		Objects: []string{raw},
 	}
@@ -164,7 +166,7 @@ func (m *PermissionMiddleware) verifyTablesStrict(toolName string, tables []stri
 	for _, table := range tables {
 		if !m.tableAllowedStrict(table) {
 			m.logDeny(toolName, "快速路径表权限拦截", []string{table})
-			return &PermissionError{
+			return &types.PermissionError{
 				Message: fmt.Sprintf("无权访问表 %s", table),
 				Objects: []string{table},
 			}
@@ -181,8 +183,8 @@ var fsWriteTools = map[string]bool{"write_file": true, "edit_file": true}
 // 保留注释供历史对照：未登记工具一律拒绝（fail-closed）。
 
 // unregisteredToolError 构造未登记工具的统一拒绝错误
-func unregisteredToolError(name string) *PermissionError {
-	return &PermissionError{
+func unregisteredToolError(name string) *types.PermissionError {
+	return &types.PermissionError{
 		Message: fmt.Sprintf("工具 %s 未登记权限策略，已被安全策略拒绝执行", name),
 		Objects: []string{name},
 	}
@@ -234,10 +236,10 @@ func extractFilePathFromArgs(args string) string {
 	return strutil.TruncateBytes(args, 200)
 }
 
-// permErrorObjects 安全提取 PermissionError 携带的对象列表。
+// permErrorObjects 安全提取 types.PermissionError 携带的对象列表。
 // 使用 errors.As 而非裸类型断言，避免断言失败 panic 打断工具调用链路。
 func permErrorObjects(err error) []string {
-	var pe *PermissionError
+	var pe *types.PermissionError
 	if errors.As(err, &pe) {
 		return pe.Objects
 	}
@@ -253,7 +255,7 @@ func isPermissionDenial(err error) bool {
 	if err == nil {
 		return false
 	}
-	var pe *PermissionError
+	var pe *types.PermissionError
 	if errors.As(err, &pe) {
 		return true
 	}
@@ -377,7 +379,7 @@ func (m *PermissionMiddleware) WrapInvokableToolCall(
 			// 必须与内置导出同规——脱敏规则不可用时禁止出域，payload 正文必须脱敏。
 			if sec != nil && sec.DataEgressBlocked {
 				m.logDeny(tCtx.Name, "脱敏规则不可用", nil)
-				return "", &PermissionError{Message: "脱敏规则不可用，已阻止导出", Objects: []string{}}
+				return "", &types.PermissionError{Message: "脱敏规则不可用，已阻止导出", Objects: []string{}}
 			}
 			maskedArgs, maskErr := scoped.maskExportArgs(ctx, argumentsInJSON)
 			if maskErr != nil {
@@ -477,7 +479,7 @@ func (m *PermissionMiddleware) checkCodegenExportAccess(ctx context.Context, too
 	// 防御性重算：Agent 可能来自缓存，构建后部署模式/权限变化不应被旧实例绕过。
 	if !exportByCodeAllowed(m.Scope) {
 		m.logDeny(toolName, "高级导出条件不满足（非桌面/本地模式 / 代码执行 / AI 数据写 / Python / OS 隔离）", nil)
-		return "", &PermissionError{
+		return "", &types.PermissionError{
 			Message: "高级导出仅在桌面/本地模式下、且具备 AI 数据修改与代码执行权限时开放",
 			Objects: []string{},
 		}
@@ -519,7 +521,7 @@ func (m *PermissionMiddleware) checkStreamRepairExportByCodeAccess(ctx context.C
 func (m *PermissionMiddleware) checkStreamCodegenExportAccess(ctx context.Context, toolName, args string, endpoint adk.StreamableToolCallEndpoint, opts ...tool.Option) (*schema.StreamReader[string], error) {
 	if !exportByCodeAllowed(m.Scope) {
 		m.logDeny(toolName+"(stream)", "高级导出条件不满足", nil)
-		return nil, &PermissionError{
+		return nil, &types.PermissionError{
 			Message: "高级导出仅在桌面/本地模式下、且具备 AI 数据修改与代码执行权限时开放",
 			Objects: []string{},
 		}
@@ -640,16 +642,16 @@ func (m *PermissionMiddleware) validateContentSQLBindings(ctx context.Context, t
 			m.auditPermDenied(toolName, "embedded_sql_blocked: "+err.Error(), objects)
 			return err
 		}
-		m.logInfo(toolName, "内嵌SQL校验通过 - sql{%s}", safeSQLSummary(ref.SQL))
+		m.logInfo(toolName, "内嵌SQL校验通过 - sql{%s}", guard.SafeSQLSummary(ref.SQL))
 	}
 	return nil
 }
 
-func (m *PermissionMiddleware) buildPermError(decision *PermDecisionOutput) *PermissionError {
+func (m *PermissionMiddleware) buildPermError(decision *PermDecisionOutput) *types.PermissionError {
 	var objects []string
 	objects = append(objects, decision.DeniedTables...)
 	objects = append(objects, decision.DeniedColumns...)
-	return &PermissionError{
+	return &types.PermissionError{
 		Message: decision.Reason,
 		Objects: objects,
 	}
@@ -657,8 +659,8 @@ func (m *PermissionMiddleware) buildPermError(decision *PermDecisionOutput) *Per
 
 func (m *PermissionMiddleware) denyEmptySQL(toolName string, args string) error {
 	m.logDeny(toolName, "无法解析SQL参数，拒绝执行", nil)
-	log.Printf("%s [安全] 参数解析失败 - args{%s}\n", m.logPrefix(), safeTextSummary(args))
-	return &PermissionError{
+	log.Printf("%s [安全] 参数解析失败 - args{%s}\n", m.logPrefix(), guard.SafeTextSummary(args))
+	return &types.PermissionError{
 		Message: "权限检查失败：无法解析SQL语句，已拒绝执行",
 		Objects: nil,
 	}
@@ -752,14 +754,14 @@ func (m *PermissionMiddleware) checkSchemaAccess(ctx context.Context, args strin
 func (m *PermissionMiddleware) checkQueryAccess(ctx context.Context, args string, endpoint adk.InvokableToolCallEndpoint, opts ...tool.Option) (string, error) {
 	if err := m.checkConnScope(args); err != nil {
 		m.logDeny("query_data", err.Error(), nil)
-		return "", &PermissionError{Message: err.Error(), Objects: []string{}}
+		return "", &types.PermissionError{Message: err.Error(), Objects: []string{}}
 	}
 	sql := m.extractSQLFromArgs(args)
 	if sql == "" {
 		return "", m.denyEmptySQL("query_data", args)
 	}
 
-	m.logInfo("query_data", "sql{%s}", safeSQLSummary(sql))
+	m.logInfo("query_data", "sql{%s}", guard.SafeSQLSummary(sql))
 
 	if m.Scope.AllSchemasFull {
 		m.logAllow("query_data", "schema_full(fast)")
@@ -853,7 +855,7 @@ func (m *PermissionMiddleware) doubleCheckReadAccess(ctx context.Context, sql st
 		// 其余一律拒绝，不能依赖「查完再过滤」兜底。
 		if !m.Scope.SkipChecks() && !appperm.IsVerifiedNoResourceQuery(sql) {
 			m.logDeny("query_data", "无法确认 SQL 的数据访问范围", nil)
-			return &PermissionError{
+			return &types.PermissionError{
 				Message: "无法确认 SQL 的数据访问范围，已拒绝执行。请改写为明确的单表查询。",
 				Objects: []string{},
 			}
@@ -870,8 +872,8 @@ func (m *PermissionMiddleware) doubleCheckReadAccess(ctx context.Context, sql st
 	}
 	if len(deniedTables) > 0 {
 		log.Printf("%s [双重验证] query_data Permission Agent 允许但程序化检查拦截 - sql{%s}, deniedTables=%v\n",
-			m.logPrefix(), safeSQLSummary(sql), deniedTables)
-		return &PermissionError{
+			m.logPrefix(), guard.SafeSQLSummary(sql), deniedTables)
+		return &types.PermissionError{
 			Message: fmt.Sprintf("双重验证拦截：无权限访问表 %v，请改用您有权限的表重新生成查询。", deniedTables),
 			Objects: deniedTables,
 		}
@@ -937,7 +939,7 @@ func (m *PermissionMiddleware) checkCrossDBJoinAccess(ctx context.Context, args 
 	}
 	if len(deniedTables) > 0 {
 		m.logDeny("cross_db_join", "无权访问表", deniedTables)
-		return "", &PermissionError{
+		return "", &types.PermissionError{
 			Message: fmt.Sprintf("权限不足：无权访问表 %v，请使用您有权限的表重新发起关联分析。", deniedTables),
 			Objects: deniedTables,
 		}
@@ -945,7 +947,7 @@ func (m *PermissionMiddleware) checkCrossDBJoinAccess(ctx context.Context, args 
 
 	// 列级校验：显式 select 列、join key、where 列、metrics 列，分别用各自连接 Scope
 	if err := checkCrossDBJoinColumnsWithScopes(&input, leftScope, rightScope); err != nil {
-		if pe, ok := err.(*PermissionError); ok {
+		if pe, ok := err.(*types.PermissionError); ok {
 			m.logDeny("cross_db_join", "无权访问字段", pe.Objects)
 		} else {
 			m.logDeny("cross_db_join", "列权限校验失败", nil)
@@ -975,7 +977,7 @@ func checkCrossDBJoinColumnsWithScopes(input *CrossDBJoinInput, leftScope, right
 			return nil
 		}
 		if scope.GetTableAccessLevel(table) == "column" && !scope.IsColumnAllowed(table, col) {
-			return &PermissionError{
+			return &types.PermissionError{
 				Message: fmt.Sprintf("无权访问字段 %s.%s", table, col),
 				Objects: []string{table + "." + col},
 			}
@@ -1000,7 +1002,7 @@ func checkCrossDBJoinColumnsWithScopes(input *CrossDBJoinInput, leftScope, right
 			continue
 		}
 		if len(t.selectCols) == 0 || containsStarColumn(t.selectCols) {
-			return &PermissionError{
+			return &types.PermissionError{
 				Message: fmt.Sprintf("表 %s 存在列级权限限制，必须通过 %s 显式列出有权限的列（禁止省略或使用 *）", t.table, t.label),
 				Objects: []string{t.table},
 			}
@@ -1050,7 +1052,7 @@ func checkCrossDBJoinColumnsWithScopes(input *CrossDBJoinInput, leftScope, right
 			continue
 		}
 		if err := validateWhereClause(w.where); err != nil {
-			return &PermissionError{
+			return &types.PermissionError{
 				Message: err.Error(),
 				Objects: []string{w.table},
 			}
@@ -1101,7 +1103,7 @@ func (m *PermissionMiddleware) checkQueryAccessFallback(ctx context.Context, arg
 		// 仅放行已证明不访问任何资源的常量查询，避免 CTE/复杂语法绕过表权限。
 		if !m.Scope.SkipChecks() && !appperm.IsVerifiedNoResourceQuery(input.SQL) {
 			m.logDeny("query_data", "无法确认 SQL 的数据访问范围", nil)
-			return "", &PermissionError{
+			return "", &types.PermissionError{
 				Message: "无法确认 SQL 的数据访问范围，已拒绝执行。请改写为明确的单表查询。",
 				Objects: []string{},
 			}
@@ -1110,7 +1112,7 @@ func (m *PermissionMiddleware) checkQueryAccessFallback(ctx context.Context, arg
 	for _, table := range tables {
 		if !m.tableAllowedStrict(table) {
 			m.logDeny("query_data", "无权访问表", []string{table})
-			return "", &PermissionError{Message: "无权访问表", Objects: []string{table}}
+			return "", &types.PermissionError{Message: "无权访问表", Objects: []string{table}}
 		}
 	}
 
@@ -1129,14 +1131,14 @@ func (m *PermissionMiddleware) checkQueryAccessFallback(ctx context.Context, arg
 func (m *PermissionMiddleware) checkExecAccess(ctx context.Context, args string, endpoint adk.InvokableToolCallEndpoint, opts ...tool.Option) (string, error) {
 	if err := m.checkConnScope(args); err != nil {
 		m.logDeny("exec_sql", err.Error(), nil)
-		return "", &PermissionError{Message: err.Error(), Objects: []string{}}
+		return "", &types.PermissionError{Message: err.Error(), Objects: []string{}}
 	}
 	sql := m.extractSQLFromArgs(args)
 	if sql == "" {
 		return "", m.denyEmptySQL("exec_sql", args)
 	}
 
-	m.logInfo("exec_sql", "sql{%s}", safeSQLSummary(sql))
+	m.logInfo("exec_sql", "sql{%s}", guard.SafeSQLSummary(sql))
 
 	// 写范围校验必须先于任何快速路径：读范围可以由角色并集放大，
 	// 但写目标表只能由具备写能力的角色授予，不能由只读角色的连接级授权放大。
@@ -1228,7 +1230,7 @@ func (m *PermissionMiddleware) checkExecAccessFallback(ctx context.Context, args
 	for _, table := range appperm.ExtractTablesFromSQL(input.SQL) {
 		if !m.tableAllowedStrict(table) {
 			m.logDeny("exec_sql", "无权访问表", []string{table})
-			return "", &PermissionError{Message: fmt.Sprintf("无权访问表 %s", table), Objects: []string{table}}
+			return "", &types.PermissionError{Message: fmt.Sprintf("无权访问表 %s", table), Objects: []string{table}}
 		}
 	}
 
@@ -1266,8 +1268,8 @@ func (m *PermissionMiddleware) doubleCheckHighRiskExec(sql string, tables []stri
 
 	if len(deniedTables) > 0 {
 		log.Printf("%s [双重验证] Permission Agent 允许但程序化检查拦截 - sql{%s}, deniedTables=%v\n",
-			m.logPrefix(), safeSQLSummary(sql), deniedTables)
-		return &PermissionError{
+			m.logPrefix(), guard.SafeSQLSummary(sql), deniedTables)
+		return &types.PermissionError{
 			Message: fmt.Sprintf("双重验证拦截：Permission Agent 判定允许，但程序化检查发现无权访问表 %v", deniedTables),
 			Objects: deniedTables,
 		}
@@ -1329,13 +1331,13 @@ func (m *PermissionMiddleware) checkExportAccess(ctx context.Context, args strin
 	// （同时阻止 CTE 包裹的写操作借导出链路执行）
 	if !sqlguard.IsReadOnlyStatement(sql) {
 		m.logDeny(toolName, "导出仅支持只读查询", nil)
-		return "", &PermissionError{
+		return "", &types.PermissionError{
 			Message: "导出仅支持只读查询（SELECT/SHOW/DESCRIBE/EXPLAIN/WITH），不允许写操作",
 			Objects: []string{},
 		}
 	}
 
-	m.logInfo("export", "sql{%s}", safeSQLSummary(sql))
+	m.logInfo("export", "sql{%s}", guard.SafeSQLSummary(sql))
 	tables := appperm.ExtractTablesFromSQL(sql)
 
 	if m.Scope.AllSchemasFull {
@@ -1402,7 +1404,7 @@ func (m *PermissionMiddleware) checkExportAccessFallback(ctx context.Context, ar
 	for _, table := range tables {
 		if !m.Scope.IsTableRefAllowed(table) {
 			m.logDeny("export", "无权访问表", []string{table})
-			return "", &PermissionError{Message: fmt.Sprintf("无权访问表 %s", table), Objects: []string{table}}
+			return "", &types.PermissionError{Message: fmt.Sprintf("无权访问表 %s", table), Objects: []string{table}}
 		}
 	}
 
@@ -1593,7 +1595,7 @@ func (m *PermissionMiddleware) checkSelectColumnAccessWithStar(sql string, table
 	if err == nil {
 		return nil
 	}
-	var pe *PermissionError
+	var pe *types.PermissionError
 	if errors.As(err, &pe) {
 		m.logDeny(toolName, pe.Message, pe.Objects)
 	}
@@ -1611,7 +1613,7 @@ func (m *PermissionMiddleware) checkWriteScope(sql string) error {
 			return nil // 纯读语句走读范围校验
 		}
 		// 非只读但无法解析写目标（fail-closed）：不允许在无法判定表范围时执行写操作。
-		return &PermissionError{
+		return &types.PermissionError{
 			Message: "无法确定写操作的目标表，已按权限策略拒绝执行",
 			Objects: []string{},
 		}
@@ -1623,7 +1625,7 @@ func (m *PermissionMiddleware) checkWriteScope(sql string) error {
 			ref = t.Schema + "." + t.Name
 		}
 		if !m.Scope.CanWriteTableRef(ref) {
-			return &PermissionError{
+			return &types.PermissionError{
 				Message: fmt.Sprintf("当前可写角色未授予表 %s 的写权限", ref),
 				Objects: []string{ref},
 			}
@@ -1666,7 +1668,7 @@ func (m *PermissionMiddleware) checkWriteColumnAccess(sql string) error {
 	}
 	if len(deniedCols) > 0 {
 		m.logDeny("exec_sql", "无权操作字段", deniedCols)
-		return &PermissionError{
+		return &types.PermissionError{
 			Message: fmt.Sprintf("无权写入字段 %v", deniedCols),
 			Objects: deniedCols,
 		}
@@ -1712,11 +1714,11 @@ func (m *PermissionMiddleware) checkStreamSQLAccess(ctx context.Context, args st
 			return endpoint(ctx, checkedArgs, opts...)
 		}
 		m.logDeny(toolName+"(stream)", "无法解析SQL参数，拒绝执行", nil)
-		log.Printf("%s [安全] 参数解析失败 - args{%s}\n", m.logPrefix(), safeTextSummary(args))
+		log.Printf("%s [安全] 参数解析失败 - args{%s}\n", m.logPrefix(), guard.SafeTextSummary(args))
 		return streamFromStr("权限检查失败：无法解析SQL语句，已拒绝执行"), nil
 	}
 
-	m.logInfo(toolName+"(stream)", "sql{%s}", safeSQLSummary(sql))
+	m.logInfo(toolName+"(stream)", "sql{%s}", guard.SafeSQLSummary(sql))
 
 	checkFunc := m.getPermCheckFunc(toolName)
 	result, err := checkFunc(ctx, sql)
@@ -1807,7 +1809,7 @@ func (m *PermissionMiddleware) checkStreamSQLAccessFallback(ctx context.Context,
 	return reader, nil
 }
 
-// 日志中的 SQL / 参数一律使用 safeSQLSummary / safeTextSummary（只记录长度与哈希）。
+// 日志中的 SQL / 参数一律使用 guard.SafeSQLSummary / guard.SafeTextSummary（只记录长度与哈希）。
 
 // ──────────────────────────────────────────────
 // execute 工具审计与安全增强
@@ -1823,7 +1825,7 @@ func (m *PermissionMiddleware) checkExecuteAccess(ctx context.Context, args stri
 	if warning := detectIndirectDangerousCommand(command); warning != "" {
 		m.logDeny("execute", "间接危险命令检测", []string{warning})
 		m.auditExecute(command, "denied", warning)
-		return "", &PermissionError{
+		return "", &types.PermissionError{
 			Message: fmt.Sprintf("execute 安全检查拦截：%s", warning),
 			Objects: []string{command},
 		}
@@ -1851,7 +1853,7 @@ func (m *PermissionMiddleware) checkStreamExecuteAccess(ctx context.Context, arg
 	if warning := detectIndirectDangerousCommand(command); warning != "" {
 		m.logDeny("execute(stream)", "间接危险命令检测", []string{warning})
 		m.auditExecute(command, "denied", warning)
-		return nil, &PermissionError{
+		return nil, &types.PermissionError{
 			Message: fmt.Sprintf("execute 安全检查拦截：%s", warning),
 			Objects: []string{command},
 		}

@@ -11,10 +11,10 @@ import (
 	agent "websql/internal/ai/agent"
 	admin "websql/internal/app/admin"
 	system "websql/internal/app/system"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
 
 	"github.com/cloudwego/eino/schema"
-	"github.com/gin-gonic/gin"
 )
 
 func SaveAIConfig(cfg system.AIConfig) error {
@@ -38,78 +38,78 @@ func GetAIConfig() (*system.AIConfig, error) {
 	return cfg, nil
 }
 
-func HandleSaveConfig(c *gin.Context) {
+func HandleSaveConfig(w http.ResponseWriter, r *http.Request) {
 	// 安全：修改全局模型地址/密钥会让所有用户的提示词、表结构与查询结果发往新地址，
 	// 必须仅管理员可操作（与 system.SaveAIConfigHandler 保持一致）
-	if !admin.CheckAdminPower(c) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
 	var cfg system.AIConfig
-	if err := c.ShouldBindJSON(&cfg); err != nil {
+	if err := httpx.DecodeJSON(r, &cfg); err != nil {
 		log.Printf("[AI] 参数解析失败 - err=%v\n", err)
-		response.WriteErr(c, http.StatusOK, 500, "参数解析失败")
+		response.WriteErr(w, http.StatusOK, 500, "参数解析失败")
 		return
 	}
 	if err := SaveAIConfig(cfg); err != nil {
 		log.Printf("[AI] 保存配置失败 - err=%v\n", err)
-		response.WriteErr(c, http.StatusOK, 500, "保存配置失败")
+		response.WriteErr(w, http.StatusOK, 500, "保存配置失败")
 		return
 	}
-	response.WriteOK(c, "保存成功")
+	response.WriteOK(w, "保存成功")
 }
 
-func HandleGetConfig(c *gin.Context) {
+func HandleGetConfig(w http.ResponseWriter, r *http.Request) {
 	// AI 配置包含明文 apiKey，仅管理员可读取（与 SaveAIConfigHandler 保持一致）
-	if !admin.CheckAdminPower(c) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
 	cfg, err := GetAIConfig()
 	if err != nil {
 		log.Printf("[AI] 获取配置失败 - err=%v\n", err)
-		response.WriteErr(c, http.StatusOK, 500, "获取配置失败")
+		response.WriteErr(w, http.StatusOK, 500, "获取配置失败")
 		return
 	}
 	if cfg == nil {
-		response.WriteOK(c, nil)
+		response.WriteOK(w, nil)
 		return
 	}
-	response.WriteOK(c, cfg)
+	response.WriteOK(w, cfg)
 }
 
 // HandleTestConfig 使用 Eino 组件测试 AI 连接，与 Agent 实际运行路径一致
-func HandleTestConfig(c *gin.Context) {
+func HandleTestConfig(w http.ResponseWriter, r *http.Request) {
 	// 安全：连接测试会由服务端向任意 baseUrl 发起请求（可被用作内网探测），仅管理员可用
-	if !admin.CheckAdminPower(c) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
 	var cfg system.AIConfig
-	if err := c.ShouldBindJSON(&cfg); err != nil {
+	if err := httpx.DecodeJSON(r, &cfg); err != nil {
 		log.Printf("[AI] 参数解析失败 - err=%v\n", err)
-		response.WriteErr(c, http.StatusOK, 500, "参数解析失败")
+		response.WriteErr(w, http.StatusOK, 500, "参数解析失败")
 		return
 	}
 	if cfg.Provider == "" || cfg.BaseURL == "" || cfg.Model == "" {
-		response.WriteErr(c, http.StatusOK, 500, "请填写完整的 AI 配置（provider、baseUrl、model）")
+		response.WriteErr(w, http.StatusOK, 500, "请填写完整的 AI 配置（provider、baseUrl、model）")
 		return
 	}
 
 	// 使用与 Agent 相同的 BuildChatModel 创建模型，确保测试路径与实际运行路径一致
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
 	if cfg.Provider != "openai" && cfg.Provider != "ollama" {
-		response.WriteErr(c, http.StatusOK, 500, "不支持的 AI 提供商")
+		response.WriteErr(w, http.StatusOK, 500, "不支持的 AI 提供商")
 		return
 	}
 	if u, perr := url.Parse(cfg.BaseURL); perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		response.WriteErr(c, http.StatusOK, 500, "baseUrl 必须是 http:// 或 https:// 开头的有效地址")
+		response.WriteErr(w, http.StatusOK, 500, "baseUrl 必须是 http:// 或 https:// 开头的有效地址")
 		return
 	}
 
 	cm, err := agent.BuildChatModel(ctx, &cfg)
 	if err != nil {
 		log.Printf("[AI] 创建模型失败 - err=%v\n", err)
-		response.WriteErr(c, http.StatusOK, 500, "创建模型失败，请检查 AI 配置")
+		response.WriteErr(w, http.StatusOK, 500, "创建模型失败，请检查 AI 配置")
 		return
 	}
 
@@ -119,10 +119,10 @@ func HandleTestConfig(c *gin.Context) {
 		log.Printf("[AI] 连接测试失败 - err=%v\n", err)
 		// 脱敏：错误原文可能包含内网地址、请求路径、密钥前缀等，不回显原文，
 		// 仅按错误类型给出可自助排查的提示（完整错误见服务端日志）
-		response.WriteErr(c, http.StatusOK, 500, classifyTestConfigError(err))
+		response.WriteErr(w, http.StatusOK, 500, classifyTestConfigError(err))
 		return
 	}
-	response.WriteOK(c, "连接成功")
+	response.WriteOK(w, "连接成功")
 }
 
 // classifyTestConfigError 把连接测试错误归类为可自助排查的提示文案（不回显原始错误）。

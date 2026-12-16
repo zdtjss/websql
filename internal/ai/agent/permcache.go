@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	admin "websql/internal/app/admin"
+	"websql/internal/ai/agent/guard"
 	appperm "websql/internal/app/permission"
 	system "websql/internal/app/system"
 	"websql/internal/pkg/ttlcache"
@@ -43,20 +43,6 @@ var globalPermAgentCache = func() *PermissionAgentCache {
 	cache.SetMaxEntries(maxCachedPermAgents)
 	return &PermissionAgentCache{cache: cache}
 }()
-
-func init() {
-	// 注册权限变更回调。
-	//
-	// 不再全量清空 SQLAgent / PermissionAgent 缓存：
-	//   - SQLAgent 缓存 key 已包含 ScopeDigest（含权限修订号），权限变化后的新请求
-	//     自然命中新 key，旧实例在 TTL 内不会被复用；
-	//   - PermissionAgent 的权限视图由工具实时查询（get_user_permissions），
-	//     不在实例内烘焙权限快照。
-	// 全量重建会让一次角色变更触发所有在线用户重新建 Agent，形成风暴。
-	admin.OnPermissionChanged(func() {
-		globalPermDecisionCache.Clear()
-	})
-}
 
 func GetPermissionAgentCache() *PermissionAgentCache {
 	return globalPermAgentCache
@@ -216,14 +202,14 @@ func permAgentMode() string {
 func (m *PermissionMiddleware) shadowPermAgent(ctx context.Context, toolName, sql string) {
 	decision, err := m.checkSQLPermissionViaAgent(ctx, sql, toolName)
 	if err != nil {
-		recordAgentMetric("ai_perm_agent_shadow_total", toolName, "error")
+		guard.RecordAgentMetric("ai_perm_agent_shadow_total", toolName, "error")
 		return
 	}
 	if decision.Allowed {
-		recordAgentMetric("ai_perm_agent_shadow_total", toolName, "allow")
+		guard.RecordAgentMetric("ai_perm_agent_shadow_total", toolName, "allow")
 		return
 	}
-	recordAgentMetric("ai_perm_agent_shadow_total", toolName, "deny")
+	guard.RecordAgentMetric("ai_perm_agent_shadow_total", toolName, "deny")
 }
 
 // needsPermAgentFallback 判断程序化校验是否无法判定，需要 LLM 权限 Agent 兜底。

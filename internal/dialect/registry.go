@@ -19,10 +19,10 @@ type Dialect interface {
 	Name() string
 	// Template 返回元数据查询模板；ok=false 表示该方言不支持这条查询。
 	Template(key string) (sql string, ok bool)
-	// Convert 把驱动返回值归一化为 JSON 友好的类型。
-	Convert(colType *string, val *any, overSign bool) *any
+	// Convert 把驱动返回值归一化为 JSON 友好的类型（值语义，避免单元格堆逃逸）。
+	Convert(colType *string, val any, overSign bool) any
 	// Parse 把用户输入解析为驱动参数。
-	Parse(colType *string, val *string) *any
+	Parse(colType *string, val string) any
 	// SupportsPaging 是否支持按 offset 分页。
 	SupportsPaging() bool
 	// WrapPage 生成分页 SQL 与参数。
@@ -60,9 +60,9 @@ func normalizeName(dbType string) string {
 }
 
 // ConvertValue 安全的值转换：方言或转换器缺失时原样返回，不会 panic。
-func ConvertValue(dbType string, colType *string, val *any, overSign bool) *any {
-	if val == nil {
-		return nil
+func ConvertValue(dbType string, colType *string, val any, overSign bool) any {
+	if val == nil || colType == nil {
+		return val
 	}
 	if d, ok := Get(dbType); ok {
 		if out := d.Convert(colType, val, overSign); out != nil {
@@ -73,17 +73,16 @@ func ConvertValue(dbType string, colType *string, val *any, overSign bool) *any 
 }
 
 // ParseValue 安全的参数解析：方言或解析器缺失时原样返回。
-func ParseValue(dbType string, colType *string, val *string) *any {
-	if val == nil {
-		return nil
+func ParseValue(dbType string, colType *string, val string) any {
+	if colType == nil {
+		return val
 	}
 	if d, ok := Get(dbType); ok {
 		if out := d.Parse(colType, val); out != nil {
 			return out
 		}
 	}
-	var raw any = *val
-	return &raw
+	return val
 }
 
 // Template 取元数据 SQL 模板（未注册或未定义时 ok=false）。
@@ -116,22 +115,18 @@ func (d mapDialect) Template(key string) (string, bool) {
 	return sql, exists
 }
 
-func (d mapDialect) Convert(colType *string, val *any, overSign bool) *any {
+func (d mapDialect) Convert(colType *string, val any, overSign bool) any {
 	if fn, ok := ConvertColHandler[d.name]; ok && fn != nil {
 		return fn(colType, val, overSign)
 	}
 	return val
 }
 
-func (d mapDialect) Parse(colType *string, val *string) *any {
+func (d mapDialect) Parse(colType *string, val string) any {
 	if fn, ok := ParseValHandler[d.name]; ok && fn != nil {
 		return fn(colType, val)
 	}
-	if val == nil {
-		return nil
-	}
-	var raw any = *val
-	return &raw
+	return val
 }
 
 func (d mapDialect) SupportsPaging() bool { return d.paging }

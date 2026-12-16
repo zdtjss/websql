@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  backend:
+    name: Go 构建与测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 生成依赖校验文件
+        run: go mod download
+
+      # Web 版为纯 Go 构建（CGO_ENABLED=0）；桌面端依赖 CGO 与 Wails，
+      # 不在 CI 内构建，避免因缺少 WebKitGTK 导致流水线不可用。
+      - name: 编译（不含桌面端入口）
+        env:
+          CGO_ENABLED: 0
+        run: |
+          go build ./internal/...
+          # hashpwd 目录可能为空（工具未入库），存在 Go 文件才构建
+          if ls cmd/hashpwd/*.go >/dev/null 2>&1; then go build ./cmd/hashpwd/...; fi
+
+      - name: gofmt 检查
+        run: |
+          unformatted=$(gofmt -l internal cmd)
+          if [ -n "$unformatted" ]; then
+            echo "以下文件未 gofmt："
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./internal/...
+
+      - name: 单元测试
+        run: go test ./internal/... -count=1
+
+      - name: 竞态测试（关键包）
+        run: |
+          go test -race ./internal/database/ ./internal/app/sql/ ./internal/pkg/... -count=1
+          go test -race ./internal/ai/agent/ ./internal/app/admin/ ./internal/app/permission/ ./internal/migration/ -count=1
+
+      # 安全链路重复运行：捕获增量输出审计器的边界抖动与状态机竞态。
+      - name: 安全链路重复测试
+        run: |
+          go test ./internal/ai/agent/ -count=100 -run 'Test(OutputGuard|BuildPermissionScope|PermissionScope|PermissionContract|ApplyRoleCapabilities|CanAIModifyData|DoSave|SessionBelongsTo|HistoryTrust|FilterHistoryForRun|Sanitize|Candidate|DenyByCapability|LookupToolPolicy|ToolDispatch|Recheck)'
+          go test ./internal/app/admin/ -count=100 -run 'Test(RoleAllowsAIModify|RolesAllow)'
+          go test ./internal/ai/agent/ -count=20 -run 'Test(ResourcesFromToolCall|ExportQueryRunner|PreprocessQuestion|MaskText|MaskQueryResult)'
+
+      - name: 模糊测试（短时长）
+        run: |
+          go test ./internal/ai/agent/ -run=^$ -fuzz=FuzzPreprocessQuestion -fuzztime=10s
+          go test ./internal/ai/agent/ -run=^$ -fuzz=FuzzOutputGuard -fuzztime=10s
+
+  frontend:
+    name: 前端类型检查与单测
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-src
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 安装依赖
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+      - name: 类型检查
+        run: npm run type-check
+
+      - name: 单元测试
+        run: npm test
+
+      - name: 构建
+        run: npm run build-only
+
+  docker:
+    name: Docker 镜像构建校验
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 构建镜像（不推送）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: websql:ci
+          build-args: VERSION=ci

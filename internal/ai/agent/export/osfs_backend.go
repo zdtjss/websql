@@ -108,7 +108,7 @@ func (b *OSFilesystemBackend) LsInfo(ctx context.Context, req *filesystem.LsInfo
 	if err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(dir)
+	entries, err := readDirSandbox(b.userID, dir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read directory %s: %w", req.Path, err)
 	}
@@ -139,7 +139,7 @@ func (b *OSFilesystemBackend) Read(ctx context.Context, req *filesystem.ReadRequ
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filePath)
+	data, err := readSandboxFile(b.userID, filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read file %s: %w", req.FilePath, err)
 	}
@@ -224,7 +224,7 @@ func (b *OSFilesystemBackend) GrepRaw(ctx context.Context, req *filesystem.GrepR
 
 	var matches []filesystem.GrepMatch
 	for _, filePath := range filesToSearch {
-		data, err := os.ReadFile(filePath)
+		data, err := readSandboxFile(b.userID, filePath)
 		if err != nil {
 			continue
 		}
@@ -271,7 +271,7 @@ func (b *OSFilesystemBackend) GlobInfo(ctx context.Context, req *filesystem.Glob
 
 	var infos []filesystem.FileInfo
 	for _, m := range matches {
-		info, err := os.Stat(m)
+		info, err := statSandboxPath(b.userID, m)
 		if err != nil {
 			continue
 		}
@@ -296,12 +296,7 @@ func (b *OSFilesystemBackend) Write(ctx context.Context, req *filesystem.WriteRe
 		return err
 	}
 
-	dir := filepath.Dir(filePath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("failed to create directory %s: %w", dir, err)
-	}
-
-	if err := os.WriteFile(filePath, []byte(req.Content), 0644); err != nil {
+	if err := writeSandboxFile(b.userID, filePath, []byte(req.Content)); err != nil {
 		return fmt.Errorf("failed to write file %s: %w", req.FilePath, err)
 	}
 
@@ -324,7 +319,7 @@ func (b *OSFilesystemBackend) Edit(ctx context.Context, req *filesystem.EditRequ
 		return err
 	}
 
-	data, err := os.ReadFile(filePath)
+	data, err := readSandboxFile(b.userID, filePath)
 	if err != nil {
 		return fmt.Errorf("failed to read file: %w", err)
 	}
@@ -345,7 +340,7 @@ func (b *OSFilesystemBackend) Edit(ctx context.Context, req *filesystem.EditRequ
 		content = strings.Replace(content, req.OldString, req.NewString, 1)
 	}
 
-	if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+	if err := writeSandboxFile(b.userID, filePath, []byte(content)); err != nil {
 		return fmt.Errorf("failed to write edited file: %w", err)
 	}
 

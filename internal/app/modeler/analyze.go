@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -18,11 +19,14 @@ import (
 	agent "websql/internal/ai/agent"
 	system "websql/internal/app/system"
 	"websql/internal/pkg/appctx"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
 
 	"github.com/cloudwego/eino/schema"
-	"github.com/gin-gonic/gin"
 )
+
+// analyzeJSONArrayRE 兜底提取 AI 响应中的首个 JSON 数组（包级编译一次）。
+var analyzeJSONArrayRE = regexp.MustCompile(`(?s)\[\s*\{.*?\}\s*\]`)
 
 // erAnalyzeSystemPrompt ER 关系推断的系统提示词。
 // 表名/字段名/注释均为不可信数据，明确禁止把其中内容当作指令。
@@ -77,20 +81,20 @@ type AnalyzeResponse struct {
 //   - AI 超时 60 秒，超时返回 503 而非阻塞前端
 //   - AI 输出强制 JSON 格式，使用正则提取首个 JSON 数组
 //   - 任何错误都不影响前端已有 ER 图，前端会保留原状态
-func AnalyzeRelationsHandler(c *gin.Context) {
+func AnalyzeRelationsHandler(w http.ResponseWriter, r *http.Request) {
 	var req AnalyzeTableRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.WriteErr(c, 200, 500, "参数解析失败："+err.Error())
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		response.WriteErr(w, 200, 500, "参数解析失败："+err.Error())
 		return
 	}
 	if len(req.Tables) == 0 {
-		response.WriteOK(c, AnalyzeResponse{Relations: []AnalyzeRelation{}})
+		response.WriteOK(w, AnalyzeResponse{Relations: []AnalyzeRelation{}})
 		return
 	}
 
 	cfg := system.GetAIConfigFromDB()
 	if cfg == nil || cfg.Provider == "" || cfg.Model == "" {
-		response.WriteErr(c, 200, 500, "AI 未配置，请联系管理员在系统设置中配置 AI")
+		response.WriteErr(w, 200, 500, "AI 未配置，请联系管理员在系统设置中配置 AI")
 		return
 	}
 
@@ -103,13 +107,13 @@ func AnalyzeRelationsHandler(c *gin.Context) {
 
 	prompt := buildAnalyzePrompt(tables, req.ExistingRelations)
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 
 	cm, err := agent.BuildChatModel(ctx, cfg)
 	if err != nil {
 		log.Printf("[ER-Analyze] 创建模型失败 - err=%v\n", err)
-		response.WriteInternalErr(c, "AI 模型创建失败")
+		response.WriteInternalErr(w, "AI 模型创建失败")
 		return
 	}
 
@@ -121,15 +125,15 @@ func AnalyzeRelationsHandler(c *gin.Context) {
 	resp, err := cm.Generate(ctx, msgs)
 	if err != nil {
 		log.Printf("[ER-Analyze] AI 调用失败 - err=%v\n", err)
-		response.WriteErr(c, 200, 500, "AI 分析失败："+err.Error())
+		response.WriteErr(w, 200, 500, "AI 分析失败："+err.Error())
 		return
 	}
 
 	relations := parseAnalyzeResponse(resp.Content, tables)
 	log.Printf("[ER-Analyze] connId=%s schema=%s tables=%d inferred=%d\n",
-		appctx.Ctx.GetConnID(c), req.Schema, len(tables), len(relations))
+		appctx.GetConnID(r), req.Schema, len(tables), len(relations))
 
-	response.WriteOK(c, AnalyzeResponse{Relations: relations})
+	response.WriteOK(w, AnalyzeResponse{Relations: relations})
 }
 
 // buildAnalyzePrompt 构造 AI 提示词，紧凑表示表结构以节省 token
@@ -219,8 +223,7 @@ func parseAnalyzeResponse(content string, tables []AnalyzeTable) []AnalyzeRelati
 	}
 
 	// 兜底：用正则提取首个 JSON 数组
-	re := regexp.MustCompile(`(?s)\[\s*\{.*?\}\s*\]`)
-	match := re.FindString(cleaned)
+	match := analyzeJSONArrayRE.FindString(cleaned)
 	if match == "" {
 		log.Printf("[ER-Analyze] 未能从 AI 响应中提取 JSON，原始输出前 200 字: %s\n", truncForLog(content, 200))
 		return []AnalyzeRelation{}

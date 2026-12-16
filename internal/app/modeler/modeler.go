@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 
 	"websql/internal/app/conn"
@@ -11,11 +12,11 @@ import (
 	"websql/internal/dialect"
 	"websql/internal/logger"
 	"websql/internal/pkg/appctx"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
 	"websql/internal/pkg/sanitize"
 	"websql/internal/pkg/sqlguard"
 
-	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -57,15 +58,15 @@ type ERRelation struct {
 	RelationName string `json:"relationName"`
 }
 
-func ReverseEngineer(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	schema := c.PostForm("schema")
-	includeRelations := c.DefaultPostForm("includeRelations", "true")
+func ReverseEngineer(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	schema := httpx.PostForm(r, "schema")
+	includeRelations := httpx.DefaultPostForm(r, "includeRelations", "true")
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	connDB, connErr := conn.GetConnWithReason(connId, authorization)
 	if connErr != nil {
-		conn.WriteConnError(c, connErr)
+		conn.WriteConnError(w, r, connErr)
 		return
 	}
 	conn := connDB
@@ -86,7 +87,7 @@ func ReverseEngineer(c *gin.Context) {
 		model.Relations = extractRelations(conn, dbType, schema)
 	}
 
-	response.WriteOK(c, model)
+	response.WriteOK(w, model)
 }
 
 func buildERTable(conn *sqlx.DB, dbType, schema, tableName string) ERTable {
@@ -261,7 +262,7 @@ func extractRelations(conn *sqlx.DB, dbType, schema string) []ERRelation {
 		WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_SCHEMA IS NOT NULL`
 	rows, err := conn.Queryx(sql, schema)
 	if err != nil {
-		logger.PrintErrf("获取外键关系失败", err)
+		logger.Errorf("获取外键关系失败: %v", err)
 		return relations
 	}
 	defer rows.Close()
@@ -293,7 +294,7 @@ func getSyncTableList(conn *sqlx.DB, dbType, schema string) []string {
 	case "oracle":
 		rows, err := conn.Query(sqlTmpl, "notexists")
 		if err != nil {
-			logger.PrintErrf("获取表列表失败: %v", err)
+			logger.Errorf("获取表列表失败: %v", err)
 			return result
 		}
 		defer rows.Close()
@@ -309,7 +310,7 @@ func getSyncTableList(conn *sqlx.DB, dbType, schema string) []string {
 	default:
 		rows, err := conn.Query(sqlTmpl, schema)
 		if err != nil {
-			logger.PrintErrf("获取表列表失败: %v", err)
+			logger.Errorf("获取表列表失败: %v", err)
 			return result
 		}
 		defer rows.Close()
@@ -326,25 +327,25 @@ func getSyncTableList(conn *sqlx.DB, dbType, schema string) []string {
 	return result
 }
 
-func ForwardEngineer(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	ddlSql := c.PostForm("ddl")
+func ForwardEngineer(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	ddlSql := httpx.PostForm(r, "ddl")
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	connDB, connErr := conn.GetConnWithReason(connId, authorization)
 	if connErr != nil {
-		conn.WriteConnError(c, connErr)
+		conn.WriteConnError(w, r, connErr)
 		return
 	}
 	conn := connDB
 
 	if strings.TrimSpace(ddlSql) == "" {
-		response.WriteErr(c, 200, 400, "DDL不能为空")
+		response.WriteErr(w, 200, 400, "DDL不能为空")
 		return
 	}
 
 	// 正向工程会按 DDL 直接改库结构：执行结束后记录真实终态
-	modelerOp := audit.OpFromContext(c, "modeler", "forwardEngineer", "DDL", "high")
+	modelerOp := audit.OpFromContext(r, "modeler", "forwardEngineer", "DDL", "high")
 	modelerOp.ConnID = connId
 	modelerOp.Detail = ddlSql
 
@@ -385,7 +386,7 @@ func ForwardEngineer(c *gin.Context) {
 		}
 	}
 
-	response.WriteOK(c, map[string]any{
+	response.WriteOK(w, map[string]any{
 		"successCount": successCount,
 		"failCount":    failCount,
 		"results":      results,
@@ -436,15 +437,15 @@ func splitDDL(ddl string) []string {
 	return statements
 }
 
-func ExportModel(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	schema := c.PostForm("schema")
-	format := c.DefaultPostForm("format", "json")
+func ExportModel(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	schema := httpx.PostForm(r, "schema")
+	format := httpx.DefaultPostForm(r, "format", "json")
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	connDB, connErr := conn.GetConnWithReason(connId, authorization)
 	if connErr != nil {
-		conn.WriteConnError(c, connErr)
+		conn.WriteConnError(w, r, connErr)
 		return
 	}
 	conn := connDB
@@ -466,11 +467,11 @@ func ExportModel(c *gin.Context) {
 	switch format {
 	case "ddl":
 		ddl := generateDDLExport(model)
-		response.WriteOK(c, map[string]any{"ddl": ddl, "format": "ddl"})
+		response.WriteOK(w, map[string]any{"ddl": ddl, "format": "ddl"})
 	case "json":
-		response.WriteOK(c, map[string]any{"model": model, "format": "json"})
+		response.WriteOK(w, map[string]any{"model": model, "format": "json"})
 	default:
-		response.WriteOK(c, map[string]any{"model": model, "format": format})
+		response.WriteOK(w, map[string]any{"model": model, "format": format})
 	}
 }
 

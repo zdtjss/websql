@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 	admin "websql/internal/app/admin"
 )
 
@@ -38,15 +40,6 @@ type PermissionScope struct {
 	// 否则「角色 A 连接级只读 + 角色 B 两表可写」会被放大为可写全库。
 	// nil 表示当前没有可写角色（远程模式下写操作一律拒绝）。
 	WriteScope *PermissionScope
-}
-
-type PermissionError struct {
-	Message string
-	Objects []string
-}
-
-func (e *PermissionError) Error() string {
-	return fmt.Sprintf("%s: %v", e.Message, e.Objects)
 }
 
 func BuildPermissionScope(userId, connId string, schemaNames []string) *PermissionScope {
@@ -94,7 +87,7 @@ func buildPermissionScopeWithData(userId, connId string, schemaNames []string, r
 	// allow_modify=1 && ai_allow_modify=0 的角色会重新获得 AI 写能力）。
 	enforced, enforceErr := admin.AIPolicyEnforcedState()
 	if enforceErr != nil {
-		recordDegraded("ai_policy", "read_failed")
+		guard.RecordDegraded("ai_policy", "read_failed")
 		log.Printf("[PermScope] AI 写策略开关读取失败，按已启用处理 - user=%s, err=%v\n", userId, enforceErr)
 	}
 	scope.AIPolicyEnforce = enforced
@@ -151,7 +144,7 @@ func buildPermissionScopeWithData(userId, connId string, schemaNames []string, r
 				continue
 			}
 			for tableName, tp := range sp.ByTable {
-				key := scopeKey(s, tableName)
+				key := types.ScopeKey(s, tableName)
 				// 最具体优先：如果有 column 级配置，即使同时有 table 级也以 column 级为准
 				if len(tp.Columns) > 0 {
 					for col := range tp.Columns {
@@ -364,44 +357,6 @@ func (s *PermissionScope) IsWriteRestrictedByInput() bool {
 	return s != nil && !s.AllowModify
 }
 
-// scopeKey 构造权限键「schema.table」（权限配置与判定共用同一规则，保留原始大小写）。
-func scopeKey(schema, table string) string {
-	schema = trimIdent(schema)
-	table = trimIdent(table)
-	if schema == "" {
-		return table
-	}
-	if table == "" {
-		return schema
-	}
-	return schema + "." + table
-}
-
-// trimIdent 去掉标识符两侧的引号/反引号/方括号与空白
-func trimIdent(s string) string {
-	return strings.Trim(strings.TrimSpace(s), "`\"[]")
-}
-
-// scopeKeyParts 权限键的两段（schema / table），保留原始大小写
-type scopeKeyParts struct {
-	schema string
-	table  string
-}
-
-// splitScopeKey 拆分权限键：去引号/空白，三段式（db.schema.table）取后两段
-func splitScopeKey(key string) scopeKeyParts {
-	key = trimIdent(key)
-	parts := strings.Split(key, ".")
-	switch len(parts) {
-	case 1:
-		return scopeKeyParts{table: parts[0]}
-	case 2:
-		return scopeKeyParts{schema: parts[0], table: parts[1]}
-	default:
-		return scopeKeyParts{schema: parts[len(parts)-2], table: parts[len(parts)-1]}
-	}
-}
-
 // scopeKeys 返回该表名命中的权限配置键（表名部分严格大小写匹配，延续历史 fail-closed 口径）。
 //
 // 语义：裸表名在「多 schema 会话」下可能命中多个 schema 的同名表配置，
@@ -420,14 +375,14 @@ func (s *PermissionScope) scopeKeysFold(table string) []string {
 }
 
 func (s *PermissionScope) collectKeys(table string, fold bool) []string {
-	t := trimIdent(table)
+	t := types.TrimIdent(table)
 	if t == "" {
 		return nil
 	}
 	qualified := strings.Contains(t, ".")
-	want := splitScopeKey(t)
+	want := types.SplitScopeKey(t)
 	// 空表名或形如 ".orders" 的畸形限定名：不匹配任何配置（fail-closed）
-	if want.table == "" || (qualified && want.schema == "") {
+	if want.Table == "" || (qualified && want.Schema == "") {
 		return nil
 	}
 	eq := func(a, b string) bool {
@@ -438,11 +393,11 @@ func (s *PermissionScope) collectKeys(table string, fold bool) []string {
 	}
 	// 限定名（db1.orders）：schema 与表名都要匹配；裸表名：只比表名，保留该表名下所有 schema 的配置键
 	match := func(k string) bool {
-		p := splitScopeKey(k)
+		p := types.SplitScopeKey(k)
 		if !qualified {
-			return eq(p.table, want.table)
+			return eq(p.Table, want.Table)
 		}
-		return eq(p.schema, want.schema) && eq(p.table, want.table)
+		return eq(p.Schema, want.Schema) && eq(p.Table, want.Table)
 	}
 
 	keys := make([]string, 0, 2)
@@ -466,7 +421,7 @@ func (s *PermissionScope) collectKeys(table string, fold bool) []string {
 		}
 	}
 	if len(keys) == 0 {
-		add(scopeKey(want.schema, want.table))
+		add(types.ScopeKey(want.Schema, want.Table))
 	}
 	return keys
 }
@@ -607,7 +562,7 @@ func (s *PermissionScope) IsTableAllowedStrict(schema, table string) bool {
 	if effectiveSchema != "" && s.FullAccessSchemas[effectiveSchema] {
 		return true
 	}
-	return s.tableLevel(s.scopeKeys(scopeKey(schema, table))) != "none"
+	return s.tableLevel(s.scopeKeys(types.ScopeKey(schema, table))) != "none"
 }
 
 // IsTableRefAllowed 按 SQL/工具参数中的表引用（可能带 schema 限定）判定。
@@ -615,13 +570,13 @@ func (s *PermissionScope) IsTableAllowedStrict(schema, table string) bool {
 // 未限定表名保留原始（不自动补默认 Schema）：历史上裸表名表示
 // “任意同名 Schema 的交集”，补默认 Schema 会把旧权限键判为无权限。
 func (s *PermissionScope) IsTableRefAllowed(ref string) bool {
-	t := trimIdent(ref)
+	t := types.TrimIdent(ref)
 	if t == "" {
 		return false
 	}
 	if strings.Contains(t, ".") {
-		parts := splitScopeKey(t)
-		return s.IsTableAllowedStrict(parts.schema, parts.table)
+		parts := types.SplitScopeKey(t)
+		return s.IsTableAllowedStrict(parts.Schema, parts.Table)
 	}
 	return s.IsTableAllowedStrict("", t)
 }

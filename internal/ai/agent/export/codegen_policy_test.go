@@ -18,7 +18,7 @@ with open("report.csv", "w", encoding="utf-8") as f:
 
 func TestValidateCodegenSource_RejectsBannedImports(t *testing.T) {
 	cases := map[string]string{
-		"裸 MySQL 驱动": `import pymysql`,
+		"裸 MySQL 驱动":  `import pymysql`,
 		"裸 SQLite 驱动": `import sqlite3`,
 		"from 裸驱动":    `from oracledb import connect`,
 		"网络模块":        `import socket`,
@@ -35,12 +35,12 @@ func TestValidateCodegenSource_RejectsBannedImports(t *testing.T) {
 
 func TestValidateCodegenSource_RejectsDangerousCalls(t *testing.T) {
 	cases := map[string]string{
-		"os.system":      `import os; os.system("whoami")`,
-		"eval":           `eval("1+1")`,
-		"exec":           `exec("x=1")`,
-		"__import__":     `__import__("socket")`,
-		"shutil.rmtree":  `import shutil; shutil.rmtree("/")`,
-		"os.remove":      `import os; os.remove("a.txt")`,
+		"os.system":     `import os; os.system("whoami")`,
+		"eval":          `eval("1+1")`,
+		"exec":          `exec("x=1")`,
+		"__import__":    `__import__("socket")`,
+		"shutil.rmtree": `import shutil; shutil.rmtree("/")`,
+		"os.remove":     `import os; os.remove("a.txt")`,
 		"importlib 动态":  `import importlib; importlib.import_module("socket")`,
 	}
 	for name, code := range cases {
@@ -77,11 +77,11 @@ func TestValidateCodegenOutputRel(t *testing.T) {
 
 func TestFirstIdentifier(t *testing.T) {
 	cases := map[string]string{
-		"os":                "os",
-		"os.path as p":      "os",
-		"pymysql":           "pymysql",
-		" mysql ":           "mysql",
-		"oracledb as odbc":  "oracledb",
+		"os":               "os",
+		"os.path as p":     "os",
+		"pymysql":          "pymysql",
+		" mysql ":          "mysql",
+		"oracledb as odbc": "oracledb",
 	}
 	for in, want := range cases {
 		if got := firstIdentifier(in); got != want {

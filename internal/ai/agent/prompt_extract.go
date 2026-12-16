@@ -19,12 +19,13 @@ import (
 	"strings"
 	"time"
 
+	"websql/internal/ai/agent/types"
 	admin "websql/internal/app/admin"
 	system "websql/internal/app/system"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
 
 	"github.com/cloudwego/eino/schema"
-	"github.com/gin-gonic/gin"
 )
 
 const (
@@ -62,39 +63,39 @@ var errPromptExtractEmpty = errors.New("提取内容为空")
 //
 // 输入：当前会话 ID + 当前选择的模型 ID（可空，回退到系统默认模型）
 // 输出：{title, content}，由前端预览编辑后保存为用户提示词。
-func (h *Handler) HandleExtractPrompt(c *gin.Context) {
+func (h *Handler) HandleExtractPrompt(w http.ResponseWriter, r *http.Request) {
 	var req PromptExtractRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.WriteErr(c, http.StatusBadRequest, 400, "请求参数格式错误")
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		response.WriteErr(w, http.StatusBadRequest, 400, "请求参数格式错误")
 		return
 	}
 	req.SessionID = strings.TrimSpace(req.SessionID)
 	req.ModelID = strings.TrimSpace(req.ModelID)
 	if req.SessionID == "" {
-		response.WriteErr(c, http.StatusBadRequest, 400, "缺少会话 ID")
+		response.WriteErr(w, http.StatusBadRequest, 400, "缺少会话 ID")
 		return
 	}
 
-	user := admin.GetUser(c.GetHeader("Authorization"))
+	user := admin.GetUser(r.Header.Get("Authorization"))
 	if user == nil || user.Id == "" {
-		response.WriteAuthErr(c, "未认证或认证已过期")
+		response.WriteAuthErr(w, "未认证或认证已过期")
 		return
 	}
 
 	detail, err := h.sessionDetailForDisplay(req.SessionID, user.Id)
 	if err != nil {
 		if errors.Is(err, ErrSessionForbidden) {
-			response.WriteErr(c, http.StatusForbidden, 403, "会话不存在或无权访问")
+			response.WriteErr(w, http.StatusForbidden, 403, "会话不存在或无权访问")
 			return
 		}
 		log.Printf("[PromptExtract] 读取会话失败 - sessionId=%s, err=%v\n", req.SessionID, err)
-		response.WriteErr(c, http.StatusInternalServerError, 500, "读取会话失败，请稍后重试")
+		response.WriteErr(w, http.StatusInternalServerError, 500, "读取会话失败，请稍后重试")
 		return
 	}
 
 	conversation := buildPromptExtractConversation(detail.Messages)
 	if conversation == "" {
-		response.WriteErr(c, http.StatusBadRequest, 400, "当前对话内容较少，请先与 AI 进行几轮问答后再提取")
+		response.WriteErr(w, http.StatusBadRequest, 400, "当前对话内容较少，请先与 AI 进行几轮问答后再提取")
 		return
 	}
 
@@ -104,25 +105,25 @@ func (h *Handler) HandleExtractPrompt(c *gin.Context) {
 	if req.ModelID != "" {
 		cfg = system.GetModelConfigByID(req.ModelID)
 		if cfg == nil {
-			response.WriteErr(c, http.StatusBadRequest, 400, "当前选择的 AI 模型不可用，请重新选择模型后重试")
+			response.WriteErr(w, http.StatusBadRequest, 400, "当前选择的 AI 模型不可用，请重新选择模型后重试")
 			return
 		}
 	} else {
 		cfg = system.GetSelectedModelConfig("")
 	}
 	if cfg == nil || cfg.Provider == "" || cfg.Model == "" {
-		response.WriteErr(c, http.StatusInternalServerError, 500, "AI 未配置，请联系管理员在系统设置中配置 AI")
+		response.WriteErr(w, http.StatusInternalServerError, 500, "AI 未配置，请联系管理员在系统设置中配置 AI")
 		return
 	}
 	log.Printf("[PromptExtract] 使用当前选中模型 - modelId=%s, model=%s\n", req.ModelID, cfg.Model)
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), promptExtractTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), promptExtractTimeout)
 	defer cancel()
 
 	cm, err := BuildChatModel(ctx, cfg)
 	if err != nil {
 		log.Printf("[PromptExtract] 创建模型失败 - err=%v\n", err)
-		response.WriteErr(c, http.StatusInternalServerError, 500, "AI 模型创建失败，请稍后重试")
+		response.WriteErr(w, http.StatusInternalServerError, 500, "AI 模型创建失败，请稍后重试")
 		return
 	}
 
@@ -133,14 +134,14 @@ func (h *Handler) HandleExtractPrompt(c *gin.Context) {
 	if err != nil {
 		log.Printf("[PromptExtract] 模型调用失败 - sessionId=%s, err=%v\n", req.SessionID, err)
 		if errors.Is(err, context.DeadlineExceeded) {
-			response.WriteErr(c, http.StatusGatewayTimeout, 504, "模型响应超时，请稍后重试或切换响应更快的模型")
+			response.WriteErr(w, http.StatusGatewayTimeout, 504, "模型响应超时，请稍后重试或切换响应更快的模型")
 			return
 		}
-		response.WriteErr(c, http.StatusInternalServerError, 500, "提取失败，请稍后重试")
+		response.WriteErr(w, http.StatusInternalServerError, 500, "提取失败，请稍后重试")
 		return
 	}
 	if resp == nil || strings.TrimSpace(resp.Content) == "" {
-		response.WriteOK(c, PromptExtractResult{})
+		response.WriteOK(w, PromptExtractResult{})
 		return
 	}
 
@@ -148,15 +149,15 @@ func (h *Handler) HandleExtractPrompt(c *gin.Context) {
 	if err != nil {
 		// 模型判定对话不足以抽象出通用提示词时返回空结构，前端提示用户补充需求
 		if errors.Is(err, errPromptExtractEmpty) {
-			response.WriteOK(c, PromptExtractResult{})
+			response.WriteOK(w, PromptExtractResult{})
 			return
 		}
 		log.Printf("[PromptExtract] 解析结果失败 - sessionId=%s, err=%v\n", req.SessionID, err)
-		response.WriteErr(c, http.StatusInternalServerError, 500, "未能从当前对话提取出可复用的提示词，请补充更多需求描述后重试")
+		response.WriteErr(w, http.StatusInternalServerError, 500, "未能从当前对话提取出可复用的提示词，请补充更多需求描述后重试")
 		return
 	}
 	log.Printf("[PromptExtract] 提取成功 - sessionId=%s, userId=%s, title=%q\n", req.SessionID, user.Id, result.Title)
-	response.WriteOK(c, result)
+	response.WriteOK(w, result)
 }
 
 const promptExtractSystemPrompt = `你是提示词工程专家，擅长从一段数据库问答对话中抽象出可复用的提示词模板。
@@ -203,7 +204,7 @@ func buildPromptExtractConversation(msgs []SessionDetailMessage) string {
 			continue
 		}
 		content := strings.TrimSpace(msg.Content)
-		if content == "" || content == HistoryQuarantinePlaceholder {
+		if content == "" || content == types.HistoryQuarantinePlaceholder {
 			continue
 		}
 		if len([]rune(content)) > promptExtractMaxMessageRunes {

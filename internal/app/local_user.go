@@ -5,7 +5,7 @@ import (
 
 	"websql/internal/app/admin"
 	"websql/internal/config"
-	"websql/internal/database"
+	"websql/internal/pkg/dbaccess"
 	"websql/internal/pkg/idgen"
 )
 
@@ -19,10 +19,7 @@ func EnsureLocalUser() {
 		return
 	}
 
-	db := database.Mngtdb // Deprecated: 过渡期兼容，阶段 4 完成后将仅通过容器获取
-	if ctr := GetContainer(); ctr != nil && ctr.Mngtdb != nil {
-		db = ctr.Mngtdb
-	}
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		log.Println("[LocalUser] 数据库未初始化，跳过")
 		return

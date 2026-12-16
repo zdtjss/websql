@@ -3,6 +3,7 @@ package admin
 import (
 	"strings"
 	"testing"
+	"websql/internal/pkg/dbaccess"
 
 	"github.com/jmoiron/sqlx"
 	_ "modernc.org/sqlite"
@@ -31,11 +32,11 @@ func setupPromptPolicyDB(t *testing.T) *sqlx.DB {
 		('ur-1', 'u-admin', 'r-admin'), ('ur-2', 'u-rdm', 'r-rdm')`); err != nil {
 		t.Fatalf("插入用户角色失败：%v", err)
 	}
-	Init(db)
+	dbaccess.Init(db)
 	invalidatePowerCacheAll()
 	t.Cleanup(func() {
 		invalidatePowerCacheAll()
-		Init(nil)
+		dbaccess.Init(nil)
 	})
 	return db
 }
@@ -187,11 +188,11 @@ func TestDeleteUserCleansPromptShares(t *testing.T) {
 		}
 	}
 
-	Init(db)
+	dbaccess.Init(db)
 	invalidatePowerCacheAll()
 	t.Cleanup(func() {
 		invalidatePowerCacheAll()
-		Init(nil)
+		dbaccess.Init(nil)
 	})
 
 	if err := NewUserRepo(db).Delete("u-del"); err != nil {
@@ -220,8 +221,8 @@ func TestPromptUsersExistMultipleIDs(t *testing.T) {
 	if _, err := db.Exec(`insert into t_user (id, name, login_name) values ('u1','A','a'), ('u2','B','b')`); err != nil {
 		t.Fatalf("插入用户失败：%v", err)
 	}
-	Init(db)
-	t.Cleanup(func() { Init(nil) })
+	dbaccess.Init(db)
+	t.Cleanup(func() { dbaccess.Init(nil) })
 
 	if !promptUsersExist([]string{"u1", "u2"}) {
 		t.Fatal("全部存在的分享用户应通过校验")

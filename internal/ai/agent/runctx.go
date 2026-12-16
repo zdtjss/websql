@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 	admin "websql/internal/app/admin"
 	"websql/internal/config"
 )
@@ -151,7 +153,7 @@ type RunSecurityContext struct {
 	// Revision 构建时的权限修订号。
 	Revision uint64
 	// Masker 本次运行的脱敏器（不可变）。
-	Masker *DataMasker
+	Masker *guard.DataMasker
 	// Mode 灰度模式（baseline/shadow/enforce），一次运行内固定。
 	Mode RolloutMode
 	// RestrictWrites 输入中风险时为 true：本轮禁用 AI 写操作。
@@ -227,7 +229,7 @@ func (s *RunSecurityContext) ScopeFor(connID string) (*PermissionScope, error) {
 		}
 	}
 	if !ok || scope == nil {
-		return nil, &PermissionError{
+		return nil, &types.PermissionError{
 			Message: "目标连接不在本次会话授权范围内",
 			Objects: []string{connID},
 		}
@@ -274,7 +276,7 @@ func (s *RunSecurityContext) DefaultScope() (*PermissionScope, error) {
 	for _, scope := range s.Scopes {
 		return scope, nil
 	}
-	return nil, &PermissionError{Message: "当前会话没有可用的数据权限"}
+	return nil, &types.PermissionError{Message: "当前会话没有可用的数据权限"}
 }
 
 // AccessAction 访问动作。
@@ -302,24 +304,24 @@ type AccessRequest struct {
 // 大小写：表权限沿用历史严格匹配语义（IgnoreCase 只用于「只会更严格」的结果过滤路径）。
 func (s *RunSecurityContext) Authorize(req AccessRequest) error {
 	start := time.Now()
-	defer func() { recordSecurityDuration(StageScope, time.Since(start)) }()
+	defer func() { guard.RecordSecurityDuration(guard.StageScope, time.Since(start)) }()
 	if s == nil {
 		return fmt.Errorf("%w: nil run security context", ErrSecurityScope)
 	}
 	switch req.Action {
 	case ActionRead, ActionWrite:
 	default:
-		return &PermissionError{Message: "未登记的访问动作", Objects: []string{string(req.Action)}}
+		return &types.PermissionError{Message: "未登记的访问动作", Objects: []string{string(req.Action)}}
 	}
 	scope, err := s.ScopeFor(req.ConnID)
 	if err != nil {
 		return err
 	}
 	if req.Action == ActionWrite && !scope.CanAIModifyData() {
-		return &PermissionError{Message: "当前角色禁止通过 AI 修改数据"}
+		return &types.PermissionError{Message: "当前角色禁止通过 AI 修改数据"}
 	}
 	if req.Table == "" {
-		return &PermissionError{Message: "缺少待校验的数据表"}
+		return &types.PermissionError{Message: "缺少待校验的数据表"}
 	}
 
 	if scope.SkipChecks() {
@@ -331,19 +333,19 @@ func (s *RunSecurityContext) Authorize(req AccessRequest) error {
 		if req.Schema != "" && scope.FullAccessSchemas[req.Schema] {
 			return s.applyCandidateSchemaQualified(req)
 		}
-		return &PermissionError{Message: "请求 Schema 不在本次授权范围内", Objects: []string{req.Schema}}
+		return &types.PermissionError{Message: "请求 Schema 不在本次授权范围内", Objects: []string{req.Schema}}
 	}
 	if req.Schema != "" && scope.FullAccessSchemas[req.Schema] {
 		return s.applyCandidateSchemaQualified(req)
 	}
 
-	qualified := scopeKey(req.Schema, req.Table)
+	qualified := types.ScopeKey(req.Schema, req.Table)
 	keys := scope.scopeKeys(qualified)
 	if scope.tableLevel(keys) == "none" {
-		return &PermissionError{Message: "无权访问数据表", Objects: []string{qualified}}
+		return &types.PermissionError{Message: "无权访问数据表", Objects: []string{qualified}}
 	}
 	if req.Column != "" && scope.tableLevel(keys) == "column" && !scope.columnAllowed(keys, req.Column) {
-		return &PermissionError{
+		return &types.PermissionError{
 			Message: "无权访问数据字段",
 			Objects: []string{qualified + "." + req.Column},
 		}
@@ -356,7 +358,7 @@ func (s *RunSecurityContext) Authorize(req AccessRequest) error {
 // shadow 只记录 would_deny（仍返回 nil），enforce 返回拒绝。
 func (s *RunSecurityContext) applyCandidateSchemaQualified(req AccessRequest) error {
 	if candidateRequireSchemaQualified(s, req.Schema, req.Table) {
-		return &PermissionError{
+		return &types.PermissionError{
 			Message: "候选策略：数据表引用必须带 Schema 限定，请使用 schema.table 形式重试",
 			Objects: []string{req.Table},
 		}
@@ -377,13 +379,13 @@ func BuildRunSecurityContext(
 	userID, defaultConnID string,
 	refs []SchemaRef,
 	revision uint64,
-	masker *DataMasker,
+	masker *guard.DataMasker,
 ) (*RunSecurityContext, error) {
 	if strings.TrimSpace(userID) == "" {
 		return nil, fmt.Errorf("%w: missing user", ErrSecurityScope)
 	}
 	if masker == nil {
-		masker = NewNoopMasker()
+		masker = guard.NewNoopMasker()
 	}
 	sec := &RunSecurityContext{
 		Profile:       profile,
@@ -398,7 +400,7 @@ func BuildRunSecurityContext(
 	schemasByConn := make(map[string][]string)
 	for _, ref := range refs {
 		if strings.TrimSpace(ref.ConnID) == "" {
-			return nil, &PermissionError{Message: "连接参数无效", Objects: []string{ref.ConnID}}
+			return nil, &types.PermissionError{Message: "连接参数无效", Objects: []string{ref.ConnID}}
 		}
 		if strings.TrimSpace(ref.Schema) == "" {
 			continue
@@ -443,10 +445,10 @@ func BuildRunSecurityContext(
 			for _, connID := range dropped {
 				delete(schemasByConn, connID)
 			}
-			recordDegraded("conn", "access_revoked")
+			guard.RecordDegraded("conn", "access_revoked")
 			log.Printf("[RunCtx] 已剔除无权限的连接 - user=%s, dropped=%v, remain=%d\n", userID, dropped, len(schemasByConn))
 			if len(schemasByConn) == 0 {
-				return nil, &PermissionError{Message: "无权访问所选连接", Objects: dropped}
+				return nil, &types.PermissionError{Message: "无权访问所选连接", Objects: dropped}
 			}
 			// 默认连接被回收：降级到按字典序最小的可用连接，保证本轮仍能进行
 			if _, ok := schemasByConn[defaultConnID]; !ok {
@@ -678,5 +680,5 @@ func scopeCovers(newScope, oldScope *PermissionScope) bool {
 // LogSecurityDenied 记录安全拒绝事件（只记录数量与对象，不记录数据内容）。
 func LogSecurityDenied(stage, reason string, objects []string) {
 	log.Printf("[Security] 拒绝 - stage=%s reason=%s objects=%d", stage, reason, len(objects))
-	recordSecurityEvent(stage, "deny", reason)
+	guard.RecordSecurityEvent(stage, "deny", reason)
 }

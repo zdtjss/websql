@@ -20,8 +20,10 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	promptpkg "websql/internal/ai/agent/prompt"
 
 	"websql/internal/ai/agent/export"
+	"websql/internal/ai/agent/guard"
 )
 
 // embeddedAgentsMD 在构建时嵌入 _embedded_agents.md 的内容。
@@ -182,8 +184,8 @@ func loadAgentsMD() string {
 	if len(text) > maxBytes {
 		original := len(text)
 		text = truncateUTF8(text, maxBytes)
-		recordDegraded("agents_md", "oversize")
-		recordAgentMetric("ai_agents_md_truncated_total", "true")
+		guard.RecordDegraded("agents_md", "oversize")
+		guard.RecordAgentMetric("ai_agents_md_truncated_total", "true")
 		log.Printf("[Prompt] AGENTS.md 超过 %d 字节，已截断 - original=%d, truncated=%d, path=%s\n",
 			maxBytes, original, len(text), path)
 		text += fmt.Sprintf("\n\n[AGENTS.md 已截断，仅保留前 %d 字节]", maxBytes)
@@ -275,7 +277,7 @@ func checkPromptBudget(prompt string, maxContextTokens int) {
 	if tokens*100 < maxContextTokens*30 {
 		return
 	}
-	recordDegraded("prompt_budget", "exceeded")
+	guard.RecordDegraded("prompt_budget", "exceeded")
 	log.Printf("[Prompt] 系统提示词估算 %d tokens，超过模型上下文 %d 的 30%%；建议精简 AGENTS.md 或提示词重复段落\n",
 		tokens, maxContextTokens)
 }
@@ -826,7 +828,7 @@ func buildAttachmentsPrompt(refs []AttachmentRef, hasDB bool) string {
 			size = "未知大小"
 		}
 		sb.WriteString(fmt.Sprintf("- %s（fileId=%s，类别：%s，大小：%s）\n",
-			sanitizePromptLabel(ref.FileName, "未命名文件"), ref.FileID, kindLabelCN(ref.FileKind), size))
+			promptpkg.SanitizePromptLabel(ref.FileName, "未命名文件"), ref.FileID, kindLabelCN(ref.FileKind), size))
 	}
 
 	// 按出现的类别给出对应指引（去重，保持稳定顺序）
@@ -898,7 +900,7 @@ func formatMessageAttachments(refs []AttachmentRef) string {
 			expired = "，已过期"
 		}
 		sb.WriteString(fmt.Sprintf(" %s（fileId=%s，类别=%s%s）;",
-			sanitizePromptLabel(ref.FileName, "未命名文件"), ref.FileID, kindLabelCN(ref.FileKind), expired))
+			promptpkg.SanitizePromptLabel(ref.FileName, "未命名文件"), ref.FileID, kindLabelCN(ref.FileKind), expired))
 	}
 	return sb.String()
 }

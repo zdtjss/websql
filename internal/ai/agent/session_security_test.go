@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/config"
 
@@ -33,8 +34,9 @@ func setupSessionSecurityDB(t *testing.T) *sqlx.DB {
 	if _, err := db.Exec(schema); err != nil {
 		t.Fatalf("建表失败：%v", err)
 	}
-	Init(db)
-	t.Cleanup(func() { Init(nil) })
+	prev := dbaccess.GetOrNil()
+	dbaccess.Init(db)
+	t.Cleanup(func() { dbaccess.Init(prev) })
 	return db
 }
 
@@ -101,7 +103,7 @@ func TestDoSave_WritesOwnerScopedSanitizedCopy(t *testing.T) {
 		t.Fatal("无溯源的 assistant 数据消息应标记为不可溯源")
 	}
 	if stored[2].Security == nil || !stored[2].Security.Untraceable {
-		t.Fatal("无 ResourceRef 的工具结果应标记为不可溯源")
+		t.Fatal("无 types.ResourceRef 的工具结果应标记为不可溯源")
 	}
 	// 内存态保持不变：避免同一消息被反复脱敏导致展示层与模型看到不同内容。
 	for i, msg := range sess.messages {

@@ -2,7 +2,7 @@ package snippet
 
 // UncategorizedSentinel 是"未分类"在前端与后端之间传递的哨兵值。
 // 前端选中"未分类"时以此值作为 category 查询参数，
-// 后端识别后转换为 (category IS NULL OR category = '') 条件。
+// 后端识别后转换为 (category IS NULL OR category = ”) 条件。
 const UncategorizedSentinel = "__uncategorized__"
 
 // UncategorizedLabel 是展示给用户的"未分类"名称，用于分类统计返回。

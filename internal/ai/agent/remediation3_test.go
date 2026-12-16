@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
+	"websql/internal/pkg/dbaccess"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -37,7 +40,7 @@ func TestSanitizedMessagesLocked_TrustsCleanMessages(t *testing.T) {
 		Role:    "assistant",
 		Content: "13800138000",
 		dirty:   false,
-		Security: &MessageSecurityMeta{
+		Security: &types.MessageSecurityMeta{
 			Sanitized: true, ContentSHA: "stale-but-trusted", MaskVersion: "",
 			ScopeDigest: "digest-current",
 		},
@@ -51,7 +54,7 @@ func TestSanitizedMessagesLocked_TrustsCleanMessages(t *testing.T) {
 		t.Fatal("非脏消息不应重新脱敏（应直接复用落库副本）")
 	}
 	if out[0].Security.ContentSHA != "stale-but-trusted" {
-		t.Fatal("非脏消息不应重算 contentSHA")
+		t.Fatal("非脏消息不应重算 guard.ContentSHA")
 	}
 
 	sess.messages[0].dirty = true
@@ -60,7 +63,7 @@ func TestSanitizedMessagesLocked_TrustsCleanMessages(t *testing.T) {
 		t.Fatalf("净化失败：%v", err)
 	}
 	if out2[0].Security.ContentSHA == "stale-but-trusted" {
-		t.Fatal("脏消息必须重算 contentSHA（同一脱敏版本下正文未变时可跳过正则）")
+		t.Fatal("脏消息必须重算 guard.ContentSHA（同一脱敏版本下正文未变时可跳过正则）")
 	}
 }
 
@@ -193,7 +196,7 @@ func TestLoadAgentsMD_CachesAndTruncates(t *testing.T) {
 	if !utf8.ValidString(got) {
 		t.Fatal("截断必须落在合法 rune 边界")
 	}
-	metrics := SecurityMetricsSnapshot()
+	metrics := guard.SecurityMetricsSnapshot()
 	if metrics["ai_agents_md_truncated_total|true"] <= 0 {
 		t.Fatalf("截断必须记录指标：%v", metrics)
 	}
@@ -246,7 +249,7 @@ func TestCheckStreamSQLAccessFallback_UsesGivenArgsAndStrictColumnCheck(t *testi
 	}
 	sec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
-		Scopes: map[string]*PermissionScope{"c1": scope}, Masker: NewNoopMasker(),
+		Scopes: map[string]*PermissionScope{"c1": scope}, Masker: guard.NewNoopMasker(),
 	}
 	ctx := WithRunSecurity(context.Background(), sec)
 	mw := &PermissionMiddleware{Scope: scope, ConnID: "c1", Schemas: []SchemaRef{{ConnID: "c1", Schema: "s1"}}}
@@ -300,7 +303,7 @@ func TestMaskExportArgs_CoversPayloadAndPatches(t *testing.T) {
 	scope := &PermissionScope{UserID: "u1", ConnID: "c1", IsRemote: true}
 	sec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
-		Scopes: map[string]*PermissionScope{"c1": scope}, Masker: NewNoopMasker(),
+		Scopes: map[string]*PermissionScope{"c1": scope}, Masker: guard.NewNoopMasker(),
 	}
 	ctx := WithRunSecurity(context.Background(), sec)
 	mw := &PermissionMiddleware{Scope: scope, ConnID: "c1"}
@@ -357,8 +360,9 @@ func setupRemediationSessionDB(t *testing.T) *sqlx.DB {
 		context text, created_at datetime, updated_at datetime)`); err != nil {
 		t.Fatalf("建表失败：%v", err)
 	}
-	Init(db)
-	t.Cleanup(func() { Init(nil) })
+	prev := dbaccess.GetOrNil()
+	dbaccess.Init(db)
+	t.Cleanup(func() { dbaccess.Init(prev) })
 	return db
 }
 
@@ -412,7 +416,7 @@ func TestGetDetailFiltered_HidesRevokedAssistantData(t *testing.T) {
 	db := setupRemediationSessionDB(t)
 	messages := []SessionMessage{
 		{Role: "user", Content: "查询手机号"},
-		{Role: "assistant", Content: "结果是 13800138000", Security: &MessageSecurityMeta{
+		{Role: "assistant", Content: "结果是 13800138000", Security: &types.MessageSecurityMeta{
 			ScopeDigest: "旧的权限快照", Sanitized: true, ContentSHA: "sha",
 			// 落库时无法逐列枚举来源的数据消息会被标为不可溯源（见 sanitizedMessagesLocked）
 			Untraceable: true,
@@ -496,8 +500,6 @@ func TestGetContextParsesSchemas(t *testing.T) {
 // 必须来于 t_conn 元数据，而不是为每个连接建连接池/探测（旧实现会 Ping 失败而 panic）。
 func TestBuildDynamicPromptPartDoesNotOpenConnections(t *testing.T) {
 	db := setupGoldenDB(t)
-	Init(db)
-	t.Cleanup(func() { Init(nil) })
 	for _, id := range []string{"prompt-c1", "prompt-c2"} {
 		if _, err := db.Exec(`insert or replace into t_conn (id, name, db_type) values (?, ?, 'mysql')`, id, id); err != nil {
 			t.Fatalf("插入连接失败：%v", err)
@@ -527,7 +529,7 @@ func buildLargeSession(totalBytes int, dirty bool) *Session {
 		msg := SessionMessage{
 			Role:    "assistant",
 			Content: fmt.Sprintf("m%d %s", i, strings.Repeat("a", chunkPerMsg)),
-			Security: &MessageSecurityMeta{
+			Security: &types.MessageSecurityMeta{
 				Sanitized: true, ContentSHA: "preset-sha", ScopeDigest: "digest-current",
 			},
 			dirty: dirty,

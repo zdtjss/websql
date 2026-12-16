@@ -825,7 +825,7 @@ function loginByToken(token) {
       logining.value = false
       loginSucc.value = true
       loginDialogVisible.value = false
-      ElMessage("登陆成功")
+      ElMessage("登录成功")
       navigateAfterLogin()
     } else {
       console.error('[ClassicalView] token登录失败 - code:', resp.data.code)
@@ -842,17 +842,26 @@ function login() {
     if (isValid) {
       logining.value = true
       loginByPassword({ name: loginForm.value.name, password: loginForm.value.password }).then((resp) => {
+        if (resp.data?.code !== 200) {
+          ElMessage.error(resp.data?.msg || '登录失败')
+          return
+        }
+        const token = resp.headers.get("authentication")
+        if (!token) {
+          ElMessage.error('登录失败')
+          return
+        }
         currentUser.value = resp.data.data
         sessionStorage.setItem("currentUser", JSON.stringify(resp.data.data))
-        sessionStorage.setItem("authentication", resp.headers.get("authentication"))
+        sessionStorage.setItem("authentication", token)
         refreshTree()
         loginForm.value = {}
         logining.value = false
         loginSucc.value = true
         loginDialogVisible.value = false
-        ElMessage("登陆成功")
+        ElMessage("登录成功")
         navigateAfterLogin()
-      }).finally(() => logining.value = false)
+      }).catch(() => {}).finally(() => logining.value = false)
     }
   })
 }
@@ -878,7 +887,7 @@ async function loginBio() {
       logining.value = false
       loginSucc.value = true
       loginDialogVisible.value = false
-      ElMessage("登陆成功")
+      ElMessage("登录成功")
       navigateAfterLogin()
     } else {
       console.error('[ClassicalView] bio登录失败 - code:', resp.data.code)

@@ -1,74 +1,83 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """
-WebSQL Web 版跨平台打包脚本
+WebSQL 一体化发行包构建脚本（Web 版 + 桌面版）
 
-在任意平台交叉编译并打包 Windows / Linux / macOS 发行版，
-每个平台生成一个独立可运行的 zip 压缩包。
+交互式构建，不接受命令行参数：
+  python scripts/build_release.py
 
-用法:
-  python scripts/build_release.py                          # 交互式选择平台
-  python scripts/build_release.py --platform windows       # 仅打包 Windows
-  python scripts/build_release.py --platform linux         # 仅打包 Linux
-  python scripts/build_release.py --platform macos         # 仅打包 macOS (amd64+arm64)
-  python scripts/build_release.py --platform all           # 打包全部平台
-  python scripts/build_release.py --python-mode external   # 外置模式：包内附自动下载安装脚本
-  python scripts/build_release.py --python-mode bundle     # 内置模式：把 Python 运行时打进包（仅 Windows）
-  python scripts/build_release.py --skip-frontend          # 跳过前端构建
-  python scripts/build_release.py --skip-build             # 跳过 Go 编译（使用已有二进制）
-  python scripts/build_release.py --skip-db                # 跳过全新数据库创建
+流程：
+  1. 自动检查 Go / Node.js；系统未安装或版本不足时，自动下载官方压缩包、
+     解压到用户级缓存目录（默认 ~/.websql-toolchain）并加入 PATH 使用；
+     下载源可用 WEBSQL_GO_MIRROR / WEBSQL_NODE_MIRROR 覆盖；
+  2. 交互选择构建产物：Web 版 / 桌面版（Wails v3，仅当前平台）/ 两者都要；
+  3. Web 版：交互选择目标平台与 Python 运行时模式，交叉编译并生成
+     dist-pack/websql-web-{platform}.zip；
+  4. 桌面版：交互选择是否捆绑 Python 运行时（缺失时自动下载
+     python-build-standalone 并安装依赖）、是否使用 wails3 build，
+     生成 dist-pack/websql-desktop-{platform}.zip。
 
-  --python-mode 不传（或传 ask）时交互式询问，默认推荐外置自动下载模式。
-
-  构建过程中会交互式询问是否携带 skills 目录（默认携带）。
-
-两种 Python 运行时模式:
+Web 版 Python 运行时模式:
   external  不内置 Python；包内附 python_bootstrap.py 与 setup-python.*，
             首次启动自动检测/下载运行时、安装依赖，并写入 python-runtime.json
-  bundle    随包内置 Python 运行时（当前由本地 embeddable 包构建，仅 Windows），
-            开箱即用、无需联网安装
+  bundle    随包内置 Python 运行时（解压即用、无需联网；当前仅 Windows 目标）
 
-产物:
-  dist-pack/websql-web-{platform}.zip — 可独立发行、运行的 zip 包
-  包内容: 二进制 + static/ + config.json + nway.sqlite3.db +
-           migrations/ + db_migrate.py + startup 脚本 +
-           可选 skills/（默认携带）+ PYTHON-RUNTIME.md（两种模式说明）+
-           内置模式: python/；外置模式: python_bootstrap.py + setup-python.*
+桌面版说明:
+  使用 CGO 与 Wails v3，必须在目标平台构建，无法交叉编译；
+  Windows 需 WebView2 Runtime / C 编译器，macOS 需 Xcode CLT，
+  Linux 需 libgtk-3-dev 与 libwebkit2gtk-4.1-dev。
+
+环境变量（仅用于 CI / 自动化；日常使用直接交互输入即可）:
+  WEBSQL_BUILD_NONINTERACTIVE=1   强制非交互，按下列变量或默认值执行
+  WEBSQL_BUILD_TARGET=web|desktop|both
+  WEBSQL_BUILD_PLATFORMS=windows|linux|macos|all 或逗号分隔的 platform key
+  WEBSQL_BUILD_INCLUDE_SKILLS=1|0
+  WEBSQL_BUILD_PYTHON_MODE=external|bundle
+  WEBSQL_BUILD_DESKTOP_PYTHON=1|0
+  WEBSQL_BUILD_DESKTOP_WAILS=1|0
+  WEBSQL_BUILD_SKIP_FRONTEND=1|0
+  WEBSQL_BUILD_SKIP_DB=1|0
+  WEBSQL_BUILD_SKIP_BUILD=1|0
+  WEBSQL_BUILD_VERSION=v1.0.0
+  WEBSQL_BUILD_CONFIG=/path/to/config.json
+  WEBSQL_TOOLCHAIN_DIR=/path/to/cache
 """
 
-import argparse
+import glob
 import io
 import os
+import platform
 import shutil
+import site
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import zipfile
 from datetime import datetime
+from types import SimpleNamespace
 
-# 复用桌面版打包脚本的 Python 运行时收集逻辑（embeddable 解压 + pip 交叉安装 + 验证），
-# 避免两套脚本维护同一份依赖清单与安装步骤。
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
-try:
-    from build_desktop import (
-        BUNDLE_PYTHON_DIR,
-        cleanup_python_bundle,
-        collect_python_runtime,
-    )
-    PY_BUNDLE_AVAILABLE = True
-except ImportError:  # 脚本被单独拷贝运行时退化为不支持捆绑
-    BUNDLE_PYTHON_DIR = ""
-    PY_BUNDLE_AVAILABLE = False
 
-# 外置模式所需资源（跟随本项目分发，不依赖第三方下载器）
-from python_bootstrap import (
+from python_bootstrap import (  # noqa: E402
+    BootstrapError,
     MIN_PYTHON_VERSION_STR,
     PIP_DEPS,
     PYTHON_FULL_VERSION,
     REQUIRED_MODULES,
     STANDALONE_RELEASE,
+    install_dependencies,
+    install_managed_runtime,
+    missing_modules,
+    probe_runtime,
+    runtime_executable,
+)
+from toolchain import (  # noqa: E402
+    ToolchainError,
+    ensure_build_toolchains,
+    toolchain_root,
 )
 
 PYTHON_BOOTSTRAP_FILE = os.path.join(_SCRIPT_DIR, "python_bootstrap.py")
@@ -94,7 +103,8 @@ DIST_PACK_DIR = os.path.join(PROJECT_ROOT, "dist-pack")
 WEB_SRC_DIR = os.path.join(PROJECT_ROOT, "web-src")
 DIST_DIR = os.path.join(WEB_SRC_DIR, "dist")
 SKILLS_DIR = os.path.join(PROJECT_ROOT, "skills")
-CONFIG_FILE = os.path.join(PROJECT_ROOT, "config.json")
+# 发行包默认配置：使用 SQLite 管理库，避免把开发者本地 config.json 中的连接信息打进发行包
+CONFIG_FILE = os.path.join(PROJECT_ROOT, "config.package.json")
 DB_MIGRATE_SCRIPT = os.path.join(PROJECT_ROOT, "scripts", "db_migrate.py")
 MIGRATIONS_DIR = os.path.join(PROJECT_ROOT, "migrations")
 SQLITE_FULL_SQL = os.path.join(MIGRATIONS_DIR, "full", "sqlite_full.sql")
@@ -106,10 +116,11 @@ VERSION = datetime.now().strftime("%Y%m%d%H%M")
 
 EXCLUDE_DIRS = {"__pycache__", ".git", "node_modules"}
 
-# 平台配置
+# Web 版平台配置
 PLATFORMS = {
     "windows-amd64": {"goos": "windows", "goarch": "amd64", "ext": ".exe"},
     "linux-amd64":   {"goos": "linux",   "goarch": "amd64", "ext": ""},
+    "linux-arm64":   {"goos": "linux",   "goarch": "arm64", "ext": ""},
     "macos-amd64":   {"goos": "darwin",  "goarch": "amd64", "ext": ""},
     "macos-arm64":   {"goos": "darwin",  "goarch": "arm64", "ext": ""},
 }
@@ -117,11 +128,121 @@ PLATFORMS = {
 # 交互式选项到平台列表的映射
 PLATFORM_GROUPS = {
     "windows": ["windows-amd64"],
-    "linux":   ["linux-amd64"],
+    "linux":   ["linux-amd64", "linux-arm64"],
     "macos":   ["macos-amd64", "macos-arm64"],
     "all":     list(PLATFORMS.keys()),
 }
 
+# ══════════════════════════════════════════════════════════════════
+# 桌面版（Wails v3）配置
+# ══════════════════════════════════════════════════════════════════
+
+WAILS3_CLI = "wails3"
+DESKTOP_DIR = os.path.join(PROJECT_ROOT, "cmd", "desktop")
+EMBED_STATIC_DIR = os.path.join(DESKTOP_DIR, "static")
+
+DESKTOP_PLATFORMS = {
+    "windows-amd64": {"goos": "windows", "goarch": "amd64", "ext": ".exe",
+                      "ldflags_extra": ["-H=windowsgui"], "syso": True},
+    "macos-amd64":   {"goos": "darwin",  "goarch": "amd64", "ext": "",
+                      "ldflags_extra": [], "syso": False},
+    "macos-arm64":   {"goos": "darwin",  "goarch": "arm64", "ext": "",
+                      "ldflags_extra": [], "syso": False},
+    "linux-amd64":   {"goos": "linux",   "goarch": "amd64", "ext": "",
+                      "ldflags_extra": [], "syso": False},
+}
+
+
+def _detect_macos_arch():
+    return "macos-arm64" if platform.machine().lower() in ("arm64", "aarch64") else "macos-amd64"
+
+
+def detect_current_platform():
+    if sys.platform == "win32":
+        return "windows-amd64"
+    if sys.platform == "darwin":
+        return _detect_macos_arch()
+    if sys.platform.startswith("linux"):
+        machine = platform.machine().lower()
+        if machine in ("aarch64", "arm64"):
+            return "linux-arm64"
+        return "linux-amd64"
+    return "unknown"
+
+
+# 桌面版捆绑 Python 运行时暂存目录（zip 内为 python/，与可执行文件同级）
+BUNDLE_PYTHON_DIR = os.path.join(DIST_PACK_DIR, "python")
+
+# Windows 官方 embeddable 包（可选：存在时优先用于离线快速构建）
+EMBEDDABLE_PY_FULL_VERSION = PYTHON_FULL_VERSION
+EMBEDDABLE_ZIP = os.path.join(
+    _SCRIPT_DIR, f"python-{EMBEDDABLE_PY_FULL_VERSION}-embed-amd64.zip")
+EMBEDDABLE_PY_VERSION = ".".join(EMBEDDABLE_PY_FULL_VERSION.split(".")[:2])  # pip --python-version 3.15
+EMBEDDABLE_ABI = "cp" + "".join(EMBEDDABLE_PY_FULL_VERSION.split(".")[:2])    # --abi cp315
+EMBEDDABLE_PLATFORM = "win_amd64"
+
+PYTHON_EXCLUDE_DIRS = {
+    "__pycache__", "test", "tests", "tkinter", "idlelib", "turtledemo",
+    "lib2to3", "ensurepip", "venv", "include", "share", "Doc", "Tools",
+    "tcl", "__pypackages__",
+}
+
+USER_SITE_EXCLUDE = {
+    "win32", "win32com", "win32comext", "Pythonwin", "pywin32_system32",
+    "adodbapi", "isapi", "pythonwin", "servicemanager", "win32ctypes",
+}
+
+BUNDLE_REQUIRED_MODULES = list(REQUIRED_MODULES)
+BUNDLE_PIP_DEPS = list(PIP_DEPS)
+
+# ══════════════════════════════════════════════════════════════════
+# 交互输入辅助
+# ══════════════════════════════════════════════════════════════════
+
+def is_non_interactive():
+    if os.environ.get("WEBSQL_BUILD_NONINTERACTIVE", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    try:
+        return not sys.stdin.isatty()
+    except Exception:
+        return True
+
+
+def env_bool(name, default):
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on", "y")
+
+
+def env_text(name, default=""):
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip()
+
+
+def ask_yes_no(prompt, default=True, non_interactive_default=None):
+    if is_non_interactive():
+        return default if non_interactive_default is None else non_interactive_default
+    hint = "[Y/n]" if default else "[y/N]"
+    while True:
+        try:
+            answer = input(f"{prompt} {hint}: ").strip().lower()
+        except EOFError:
+            return default
+        if not answer:
+            return default
+        if answer in ("y", "yes", "是", "1"):
+            return True
+        if answer in ("n", "no", "否", "0"):
+            return False
+        print("  请输入 y 或 n")
+
+
+# ══════════════════════════════════════════════════════════════════
+# Web 版：启动脚本 / Python 运行时说明
+# ══════════════════════════════════════════════════════════════════
 
 def startup_bat_content(python_mode):
     """Windows 启动脚本：外置模式下先确保 Python 运行时可用。"""
@@ -290,6 +411,10 @@ Windows 使用 `setup-python.bat <参数>`；Linux/macOS 使用 `./setup-python.
     )
 
 
+# ══════════════════════════════════════════════════════════════════
+# Web 版：打包辅助
+# ══════════════════════════════════════════════════════════════════
+
 def _write_text_entry(zipf, arcname, content, executable=False):
     """写入文本文件；Unix 目标需要显式设置可执行权限位。"""
     info = zipfile.ZipInfo(arcname, date_time=datetime.now().timetuple()[:6])
@@ -345,22 +470,46 @@ def run(cmd, cwd=None, env=None):
         sys.exit(1)
 
 
-def select_platforms(platform_arg):
-    """解析平台参数，返回要构建的平台 key 列表。"""
-    if platform_arg:
-        # 精确匹配平台 key
-        if platform_arg in PLATFORMS:
-            return [platform_arg]
-        # 匹配分组名
-        if platform_arg in PLATFORM_GROUPS:
-            return PLATFORM_GROUPS[platform_arg]
-        print(f"[WARN] 未知平台: {platform_arg}")
+def parse_platform_selection(selection):
+    """解析平台选择文本，返回平台 key 列表；无法识别返回空列表。"""
+    selection = (selection or "").strip().lower()
+    if not selection:
+        return []
+    if selection in PLATFORM_GROUPS:
+        return list(PLATFORM_GROUPS[selection])
+    if selection in PLATFORMS:
+        return [selection]
+    targets = []
+    for item in selection.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if item in PLATFORM_GROUPS:
+            for key in PLATFORM_GROUPS[item]:
+                if key not in targets:
+                    targets.append(key)
+        elif item in PLATFORMS:
+            if item not in targets:
+                targets.append(item)
+        else:
+            print(f"[WARN] 未知平台: {item}")
+    return targets
 
-    # 交互式选择
-    print("\n请选择目标平台:")
+
+def select_platforms():
+    """交互式选择 Web 版目标平台（非交互环境读取 WEBSQL_BUILD_PLATFORMS）。"""
+    if is_non_interactive():
+        selection = env_text("WEBSQL_BUILD_PLATFORMS", "all")
+        targets = parse_platform_selection(selection)
+        if not targets:
+            print(f"[FAIL] 非交互模式下平台配置无效: {selection}")
+            sys.exit(1)
+        return targets
+
+    print("\n请选择 Web 版目标平台:")
     options = [
         ("1", "Windows (amd64)", "windows"),
-        ("2", "Linux (amd64)", "linux"),
+        ("2", "Linux (amd64 + arm64)", "linux"),
         ("3", "macOS (amd64 + arm64)", "macos"),
         ("4", "全部平台", "all"),
     ]
@@ -370,19 +519,58 @@ def select_platforms(platform_arg):
     while True:
         try:
             choice = input("请输入选项 [1-4] (默认 4): ").strip()
-            if not choice:
-                choice = "4"
-            for num, _, key in options:
-                if choice == num:
-                    return PLATFORM_GROUPS[key]
-        except (ValueError, EOFError):
-            pass
+        except EOFError:
+            return list(PLATFORM_GROUPS["all"])
+        if not choice:
+            choice = "4"
+        for num, _, key in options:
+            if choice == num:
+                return list(PLATFORM_GROUPS[key])
+        print("  无效输入，请重试")
+
+
+def select_build_targets():
+    """交互式选择构建产物：web / desktop / both。"""
+    value = env_text("WEBSQL_BUILD_TARGET", "").lower()
+    if value in ("web", "1"):
+        return ["web"]
+    if value in ("desktop", "2"):
+        return ["desktop"]
+    if value in ("both", "all", "3"):
+        return ["web", "desktop"]
+    if is_non_interactive():
+        return ["web"]
+
+    print("\n请选择要构建的产物:")
+    print("  1. Web 版（可交叉编译 Windows / Linux / macOS）")
+    print("  2. 桌面版（Wails v3，仅当前平台）")
+    print("  3. Web 版 + 桌面版")
+    while True:
+        try:
+            choice = input("请输入选项 [1-3] (默认 1): ").strip() or "1"
+        except EOFError:
+            return ["web"]
+        if choice == "1":
+            return ["web"]
+        if choice == "2":
+            return ["desktop"]
+        if choice == "3":
+            return ["web", "desktop"]
         print("  无效输入，请重试")
 
 
 def build_frontend():
     print("\n[1/4] 构建前端...")
-    if not os.path.isdir(os.path.join(WEB_SRC_DIR, "node_modules")):
+    lock_file = os.path.join(WEB_SRC_DIR, "package-lock.json")
+    node_modules = os.path.join(WEB_SRC_DIR, "node_modules")
+    if os.environ.get("CI") and os.path.isfile(lock_file):
+        # CI 环境按 lock 文件精确安装，保证构建可复现；失败（如 Windows 文件占用）时回退 npm install
+        print("  CI 环境使用 npm ci 安装依赖...")
+        proc = subprocess.run("npm ci", shell=True, cwd=WEB_SRC_DIR)
+        if proc.returncode != 0:
+            print("  [WARN] npm ci 失败，回退 npm install ...")
+            run("npm install", cwd=WEB_SRC_DIR)
+    elif not os.path.isdir(node_modules) or not os.listdir(node_modules):
         print("  安装 npm 依赖...")
         run("npm install", cwd=WEB_SRC_DIR)
     run("npm run build", cwd=WEB_SRC_DIR)
@@ -454,13 +642,22 @@ def generate_agents_md_embed():
     print(f"  [OK] AGENTS.md 嵌入文件已生成 ({os.path.getsize(agents_md_dst)} 字节)")
 
 
+def ensure_go_sum():
+    """仓库未提交 go.sum 时，构建前自动生成依赖校验文件。"""
+    go_sum = os.path.join(PROJECT_ROOT, "go.sum")
+    if os.path.isfile(go_sum):
+        return
+    print("[工具链] 未找到 go.sum，执行 go mod download 生成依赖校验 ...")
+    run("go mod download", cwd=PROJECT_ROOT)
+
+
 def compile_go(platform_key):
     cfg = PLATFORMS[platform_key]
     goos, goarch, ext = cfg["goos"], cfg["goarch"], cfg["ext"]
     binary_name = APP_NAME + ext
 
     env = {"CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch}
-    ldflags = f"-s -w -X internal/version.Version={VERSION}"
+    ldflags = f"-s -w -X websql/internal/version.Version={VERSION}"
 
     print(f"  编译 {goos}/{goarch}...")
     run(f'go build -ldflags "{ldflags}" -o {binary_name} main.go', cwd=PROJECT_ROOT, env=env)
@@ -482,7 +679,7 @@ def _zip_compress(file_path):
 
 def create_package(platform_key, binary_path, db_path, include_skills=True,
                    python_mode=PYTHON_MODE_EXTERNAL):
-    """组装独立可运行的 zip 发行包（按 python_mode 写入不同运行时资源）。"""
+    """组装独立可运行的 Web 版 zip 发行包（按 python_mode 写入不同运行时资源）。"""
     cfg = PLATFORMS[platform_key]
     goos, goarch, ext = cfg["goos"], cfg["goarch"], cfg["ext"]
 
@@ -598,8 +795,8 @@ def ask_include_skills():
 def python_bundle_targets(targets):
     """返回可捆绑 Python 运行时的目标平台。
 
-    内置模式依赖随仓库分发的 Windows embeddable 运行时（win_amd64/cp315），
-    因此当前仅 windows-amd64 支持内置；其余平台由外置自动下载模式覆盖。
+    内置模式面向 Windows embeddable/独立运行时，因此当前仅 windows-amd64 支持内置；
+    其余平台由外置自动下载模式覆盖。
     """
     return [key for key in targets if key == "windows-amd64"]
 
@@ -633,58 +830,560 @@ def platform_python_mode(platform_key, requested_mode, bundle_ready):
     return PYTHON_MODE_EXTERNAL
 
 
-def main():
-    _configure_stdout()
-    parser = argparse.ArgumentParser(description="WebSQL Web 版跨平台打包脚本")
-    parser.add_argument("--platform", default=None,
-                        help="目标平台 (windows|linux|macos|windows-amd64|linux-amd64|macos-amd64|macos-arm64|all)")
-    parser.add_argument("--python-mode", choices=PYTHON_MODES, default=PYTHON_MODE_ASK,
-                        help="Python 运行时模式: ask=交互式询问(默认，非交互回退 external), "
-                             "external=外置自动下载, bundle=内置运行时(仅 Windows)")
-    parser.add_argument("--skip-frontend", action="store_true", help="跳过前端构建")
-    parser.add_argument("--skip-build", action="store_true", help="跳过 Go 编译（使用已有二进制）")
-    parser.add_argument("--skip-db", action="store_true", help="跳过全新数据库创建")
-    args = parser.parse_args()
+# ══════════════════════════════════════════════════════════════════
+# 桌面版：前端/资源准备与编译
+# ══════════════════════════════════════════════════════════════════
 
-    targets = select_platforms(args.platform)
+def copy_frontend_to_embed():
+    print("\n[Desktop] 复制前端产物到嵌入目录...")
+    if not os.path.isdir(DIST_DIR):
+        print(f"[FAIL] 前端产物目录不存在: {DIST_DIR}")
+        sys.exit(1)
+    if os.path.isdir(EMBED_STATIC_DIR):
+        for entry in os.listdir(EMBED_STATIC_DIR):
+            if entry == ".gitkeep":
+                continue
+            path = os.path.join(EMBED_STATIC_DIR, entry)
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                os.remove(path)
+    os.makedirs(EMBED_STATIC_DIR, exist_ok=True)
+    for entry in os.listdir(DIST_DIR):
+        src = os.path.join(DIST_DIR, entry)
+        dst = os.path.join(EMBED_STATIC_DIR, entry)
+        if os.path.isdir(src):
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        else:
+            shutil.copy2(src, dst)
+    print(f"[OK] 前端产物已复制到 {EMBED_STATIC_DIR}")
 
-    print()
-    print("=" * 55)
-    print("  WebSQL Web 版打包脚本")
-    print(f"  Version: {VERSION}")
-    print(f"  目标平台: {', '.join(targets)}")
-    print(f"  产物目录: {DIST_PACK_DIR}")
-    print("=" * 55)
 
-    # 打包内容选项（默认携带 skills、外置自动下载 Python；非交互环境回退默认值）
-    include_skills = ask_include_skills()
-    python_mode = resolve_python_mode(args.python_mode)
-    if python_mode == PYTHON_MODE_BUNDLE and not PY_BUNDLE_AVAILABLE:
-        print("[WARN] 当前脚本未加载 Python 捆绑模块，改用外置自动下载模式")
-        python_mode = PYTHON_MODE_EXTERNAL
-    print(f"[Python] 运行时打包模式: {python_mode}")
-
-    # 前端
-    if not args.skip_frontend:
-        build_frontend()
+def copy_syso_to_desktop():
+    src_syso = os.path.join(PROJECT_ROOT, "wails.exe.syso")
+    if os.path.isfile(src_syso):
+        shutil.copy2(src_syso, os.path.join(DESKTOP_DIR, "wails.exe.syso"))
+        print("[OK] 已复制 wails.exe.syso 到 cmd/desktop/")
     else:
-        print("\n[1/4] 跳过前端构建")
-        if not os.path.isdir(DIST_DIR):
-            print(f"  [FAIL] 未找到前端构建产物 {DIST_DIR}，请先构建前端或去掉 --skip-frontend")
-            sys.exit(1)
+        print("[WARN] 未找到 wails.exe.syso，可执行文件将无 Windows 图标")
 
-    # 全新数据库
-    db_path = None
-    tmp_dir = None
-    if not args.skip_db:
-        db_path, tmp_dir = create_fresh_db()
-    else:
-        print("\n[2/4] 跳过全新数据库创建")
+
+def copy_migrations_to_desktop():
+    """将迁移脚本复制到 cmd/desktop/ 供 //go:embed 嵌入。"""
+    src_dir = os.path.join(MIGRATIONS_DIR, "sqlite")
+    dst_dir = os.path.join(DESKTOP_DIR, "migrations", "sqlite")
+    if not os.path.isdir(src_dir):
+        print(f"[FAIL] 未找到迁移脚本目录: {src_dir}")
+        sys.exit(1)
+    os.makedirs(dst_dir, exist_ok=True)
+    for f in os.listdir(dst_dir):
+        os.remove(os.path.join(dst_dir, f))
+    for f in os.listdir(src_dir):
+        if f.endswith(".sql"):
+            shutil.copy2(os.path.join(src_dir, f), os.path.join(dst_dir, f))
+    print(f"[OK] 已复制增量迁移脚本到 {dst_dir}")
+
+    full_src_dir = os.path.join(MIGRATIONS_DIR, "full")
+    full_dst_dir = os.path.join(DESKTOP_DIR, "migrations", "full")
+    if not os.path.isdir(full_src_dir):
+        print(f"[FAIL] 未找到全量脚本目录: {full_src_dir}")
+        sys.exit(1)
+    os.makedirs(full_dst_dir, exist_ok=True)
+    for f in os.listdir(full_dst_dir):
+        os.remove(os.path.join(full_dst_dir, f))
+    for f in os.listdir(full_src_dir):
+        if f.endswith(".sql"):
+            shutil.copy2(os.path.join(full_src_dir, f), os.path.join(full_dst_dir, f))
+    print(f"[OK] 已复制全量初始化脚本到 {full_dst_dir}")
+
+
+def build_desktop_go(platform_key):
+    cfg = DESKTOP_PLATFORMS[platform_key]
+    ext = cfg["ext"]
+    goos, goarch = cfg["goos"], cfg["goarch"]
+
+    print(f"\n[Desktop] 构建 Go 桌面版二进制 ({goos}/{goarch})...")
+    bin_dir = os.path.join(PROJECT_ROOT, "build", "bin")
+    os.makedirs(bin_dir, exist_ok=True)
+    output = os.path.join(bin_dir, f"WebSQL{ext}")
+    ldflags_parts = [f"-X websql/internal/version.Version={VERSION}"]
+    ldflags_parts.extend(cfg["ldflags_extra"])
+    ldflags = " ".join(ldflags_parts)
+
+    env = {**os.environ, "GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "1"}
+    cmd = f'go build -tags=desktop -o "{output}" -ldflags "{ldflags}" ./cmd/desktop/'
+    print(f"> {cmd}")
+    result = subprocess.run(cmd, shell=True, cwd=PROJECT_ROOT, env=env)
+    if result.returncode != 0:
+        print(f"[FAIL] 构建 {platform_key} 失败 (exit={result.returncode})，请查看上方 go build 错误输出")
+        print("  提示: Wails 依赖 CGO，需在目标平台运行且 C 编译器在 PATH 中；")
+        print("        Windows 可检查 MinGW/MSYS2，Linux 需安装 libgtk-3-dev 与 libwebkit2gtk-4.1-dev")
+        sys.exit(1)
+    print(f"[Build] 二进制产物: {output} (version={VERSION})")
+    return output
+
+
+def ensure_wails3():
+    """确保 wails3 CLI 可用；缺失时通过 go install 自动安装。"""
+    found = shutil.which(WAILS3_CLI)
+    if found:
+        return found
+    print(f"[Desktop] 未检测到 {WAILS3_CLI} CLI，执行 go install 自动安装...")
+    run("go install github.com/wailsapp/wails/v3/cmd/wails3@latest", cwd=PROJECT_ROOT)
+    try:
+        gopath = subprocess.check_output(["go", "env", "GOPATH"], text=True).strip()
+    except (OSError, subprocess.SubprocessError):
+        gopath = ""
+    if gopath:
+        bin_dir = os.path.join(gopath, "bin")
+        if os.path.isdir(bin_dir) and bin_dir not in os.environ.get("PATH", "").split(os.pathsep):
+            os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+    found = shutil.which(WAILS3_CLI)
+    if not found:
+        print(f"[FAIL] 自动安装后仍未找到 {WAILS3_CLI}，请检查 GOPATH/bin 是否在 PATH 中")
+        sys.exit(1)
+    return found
+
+
+# ══════════════════════════════════════════════════════════════════
+# 桌面版：捆绑 Python 运行时（支持自动下载 / 依赖安装 / 校验）
+# ══════════════════════════════════════════════════════════════════
+
+def _copy_tree_filtered(src, dst, exclude_dirs):
+    """复制目录树，跳过 exclude_dirs 与 __pycache__/*.pyc。"""
+    for root, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs
+                   if d not in exclude_dirs and d != "__pycache__"]
+        rel_root = os.path.relpath(root, src)
+        target = dst if rel_root == "." else os.path.join(dst, rel_root)
+        os.makedirs(target, exist_ok=True)
+        for f in files:
+            if f.endswith(".pyc"):
+                continue
+            shutil.copy2(os.path.join(root, f), os.path.join(target, f))
+
+
+def find_local_python_root():
+    """定位本机 Python 安装根目录（从当前解释器推导）。"""
+    prefix = sys.prefix
+    if os.path.isfile(os.path.join(prefix, "python.exe")):
+        return prefix
+    return None
+
+
+def find_user_site_packages():
+    """定位用户级 site-packages（pip install --user 的包）。"""
+    p = site.getusersitepackages()
+    if p and os.path.isdir(p):
+        return p
+    return None
+
+
+def _probe_python_version(exe=None):
+    """读取捆绑运行时的版本号，不可用时返回 None。"""
+    exe = exe or runtime_executable(BUNDLE_PYTHON_DIR)
+    if not os.path.isfile(exe):
+        return None
+    try:
+        out = subprocess.run([exe, "-c", "import sys; print(sys.version.split()[0])"],
+                             capture_output=True, text=True, timeout=120)
+        if out.returncode != 0:
+            return None
+        return out.stdout.strip() or None
+    except Exception:
+        return None
+
+
+def _python_runtime_args():
+    return SimpleNamespace(
+        python_version=PYTHON_FULL_VERSION,
+        release=STANDALONE_RELEASE,
+        download_base=None,
+        timeout=900,
+        quiet=False,
+        index_url=os.environ.get("WEBSQL_PIP_INDEX_URL", ""),
+    )
+
+
+def _prepare_downloaded_python():
+    """下载（或复用缓存）当前平台的独立 Python 运行时并安装依赖，返回缓存目录。"""
+    cache_dir = os.path.join(toolchain_root(), "python-{}".format(PYTHON_FULL_VERSION))
+    args = _python_runtime_args()
+    exe = runtime_executable(cache_dir)
+    version = probe_runtime(exe, 120) if os.path.isfile(exe) else ""
+    if version != PYTHON_FULL_VERSION:
+        print(f"\n[Python] 自动下载独立运行时 Python {PYTHON_FULL_VERSION} ...")
+        try:
+            exe, version = install_managed_runtime(
+                os.path.dirname(cache_dir), cache_dir, args)
+        except (BootstrapError, Exception) as exc:
+            print(f"[WARN] 自动下载 Python 运行时失败: {exc}")
+            return None
+    print(f"[Python] 使用缓存运行时: {cache_dir} (Python {version})")
 
     try:
+        missing = missing_modules(exe, 120)
+        if missing:
+            print("[Python] 为捆绑运行时安装依赖: {}".format(" ".join(missing)))
+            install_dependencies(exe, args)
+            missing = missing_modules(exe, 120)
+        if missing:
+            print(f"[WARN] 捆绑运行时依赖仍缺失: {', '.join(missing)}")
+            return None
+    except Exception as exc:
+        print(f"[WARN] 捆绑运行时依赖安装失败: {exc}")
+        return None
+    return cache_dir
+
+
+def _build_from_embeddable():
+    """从本地 embeddable zip 构建捆绑运行时（解压 + _pth + 交叉安装依赖）。"""
+    print(f"\n[Python] 从 embeddable 包构建捆绑运行时 ({EMBEDDABLE_ZIP})...")
+
+    with zipfile.ZipFile(EMBEDDABLE_ZIP) as z:
+        z.extractall(BUNDLE_PYTHON_DIR)
+    if not os.path.isfile(os.path.join(BUNDLE_PYTHON_DIR, "python.exe")):
+        print("[FAIL] embeddable 包缺少 python.exe")
+        return False
+
+    pth_files = glob.glob(os.path.join(BUNDLE_PYTHON_DIR, "python3*._pth"))
+    if not pth_files:
+        print("[FAIL] embeddable 包缺少 ._pth 文件")
+        return False
+    pth = pth_files[0]
+    with open(pth, "r", encoding="utf-8") as f:
+        content = f.read()
+    if "#import site" in content:
+        content = content.replace("#import site", "import site")
+        with open(pth, "w", encoding="utf-8") as f:
+            f.write(content)
+
+    dst_sp = os.path.join(BUNDLE_PYTHON_DIR, "Lib", "site-packages")
+    os.makedirs(dst_sp, exist_ok=True)
+    cross = (EMBEDDABLE_PLATFORM, EMBEDDABLE_PY_VERSION, EMBEDDABLE_ABI)
+    if not _install_deps_via_pip(dst_sp, cross=cross):
+        return False
+    return _verify_bundled_python()
+
+
+def _build_from_download():
+    """自动下载官方独立运行时到缓存，复制并校验为捆绑运行时。"""
+    cache_dir = _prepare_downloaded_python()
+    if not cache_dir:
+        return False
+    if os.path.isdir(BUNDLE_PYTHON_DIR):
+        shutil.rmtree(BUNDLE_PYTHON_DIR, ignore_errors=True)
+    print(f"[Python] 复制独立运行时到打包暂存目录: {BUNDLE_PYTHON_DIR}")
+    try:
+        shutil.copytree(cache_dir, BUNDLE_PYTHON_DIR, symlinks=True)
+    except OSError as exc:
+        print(f"[FAIL] 复制 Python 运行时失败: {exc}")
+        return False
+    return _verify_bundled_python()
+
+
+def _build_from_local():
+    """回退路径：本机 Python 精简复制 + 合并本机 site-packages。"""
+    src = find_local_python_root()
+    if not src:
+        print("[FAIL] 未找到本机 Python 安装目录，无法捆绑运行时")
+        return False
+
+    print(f"\n[Python] 收集捆绑运行时 (回退路径，来源: {src})...")
+    exclude = set(PYTHON_EXCLUDE_DIRS)
+    exclude.add("site-packages")
+    _copy_tree_filtered(src, BUNDLE_PYTHON_DIR, exclude)
+
+    dst_sp = os.path.join(BUNDLE_PYTHON_DIR, "Lib", "site-packages")
+    os.makedirs(dst_sp, exist_ok=True)
+    if not _install_deps_via_pip(dst_sp):
+        print("[WARN] pip 安装依赖失败，回退复制本机 site-packages（体积较大）")
+        _copy_tree_filtered(os.path.join(src, "Lib", "site-packages"),
+                            dst_sp, {"pip", "setuptools", "pkg_resources"})
+        user_sp = find_user_site_packages()
+        if user_sp:
+            _copy_tree_filtered(user_sp, dst_sp, USER_SITE_EXCLUDE)
+    return _verify_bundled_python(expected_version=None)
+
+
+def collect_python_runtime(allow_local_fallback=False):
+    """收集捆绑 Python 运行时到 dist-pack/python/。
+
+    优先级：
+      1. 已存在的缓存目录（版本匹配时复用）；
+      2. 本地官方 embeddable 包（scripts/python-3.15.2-embed-amd64.zip，存在才用）；
+      3. 自动下载 python-build-standalone 独立运行时并安装依赖（可用 WEBSQL_PYTHON_MIRROR）；
+      4. 仅在 allow_local_fallback=True 时回退复制本机 Python。
+    """
+    if os.path.isdir(BUNDLE_PYTHON_DIR):
+        cached = _probe_python_version()
+        if cached == EMBEDDABLE_PY_FULL_VERSION:
+            print(f"[Python] 复用已有捆绑运行时: {BUNDLE_PYTHON_DIR} (Python {cached})")
+            return True
+        print(f"[WARN] 已有捆绑运行时版本不符（期望 {EMBEDDABLE_PY_FULL_VERSION}，"
+              f"实际 {cached or '不可执行'}），删除后重新构建")
+        shutil.rmtree(BUNDLE_PYTHON_DIR, ignore_errors=True)
+
+    # 本地 embeddable 包优先（Windows 离线快速路径）
+    if os.path.isfile(EMBEDDABLE_ZIP):
+        if _build_from_embeddable():
+            return True
+        shutil.rmtree(BUNDLE_PYTHON_DIR, ignore_errors=True)
+        print("[WARN] 本地 embeddable 构建失败，尝试自动下载独立运行时 ...")
+
+    if _build_from_download():
+        return True
+    shutil.rmtree(BUNDLE_PYTHON_DIR, ignore_errors=True)
+
+    if allow_local_fallback:
+        print(f"[WARN] 自动下载失败，回退本机 Python 复制"
+              f"（实际 {sys.version.split()[0]}，与预期 {EMBEDDABLE_PY_FULL_VERSION} 不一致）")
+        return _build_from_local()
+
+    print("[FAIL] 捆绑 Python 运行时不可用（本地 embeddable 不存在且自动下载/依赖安装失败）")
+    print("  可设置 WEBSQL_PYTHON_MIRROR 指向可用镜像后重试，或接受不捆绑 Python（Go 基础版导出可用）")
+    return False
+
+
+def _verify_bundled_python(expected_version=EMBEDDABLE_PY_FULL_VERSION):
+    """验证捆绑运行时可用性（版本 + 全部导出依赖 import）。"""
+    exe = runtime_executable(BUNDLE_PYTHON_DIR)
+    if not os.path.isfile(exe):
+        print(f"[FAIL] 捆绑运行时缺少可执行文件: {exe}")
+        return False
+    try:
+        version = _probe_python_version(exe)
+        if not version:
+            print("[FAIL] 捆绑运行时无法执行")
+            shutil.rmtree(BUNDLE_PYTHON_DIR, ignore_errors=True)
+            return False
+        if expected_version and version != expected_version:
+            print(f"[FAIL] 捆绑运行时版本不符（期望 {expected_version}，实际 {version}）")
+            shutil.rmtree(BUNDLE_PYTHON_DIR, ignore_errors=True)
+            return False
+        missing = []
+        for mod in BUNDLE_REQUIRED_MODULES:
+            r = subprocess.run([exe, "-c", f"import {mod}"],
+                               capture_output=True, timeout=120)
+            if r.returncode != 0:
+                missing.append(mod)
+        if missing:
+            print(f"[WARN] 捆绑运行时缺少依赖 {missing}，将不打包 python/")
+            shutil.rmtree(BUNDLE_PYTHON_DIR, ignore_errors=True)
+            return False
+        size_mb = _dir_size_mb(BUNDLE_PYTHON_DIR)
+        print(f"[OK] 捆绑运行时可用 (Python {version}, {size_mb:.1f} MB, 依赖完整)")
+        return True
+    except Exception as e:
+        print(f"[FAIL] 捆绑运行时验证失败: {e}")
+        shutil.rmtree(BUNDLE_PYTHON_DIR, ignore_errors=True)
+        return False
+
+
+def _install_deps_via_pip(dst_sp, cross=None):
+    """用 pip 安装导出渲染依赖闭包到指定目录。
+
+    cross: (platform, python_version, abi) 元组——embeddable 无 pip 且目标
+    解释器与打包机不同（如 cp315 vs cp313），用 pip 交叉安装参数拉取
+    目标 ABI 的 wheel；None 表示按当前解释器安装。
+    """
+    print(f"[Python] pip 安装依赖: {' '.join(BUNDLE_PIP_DEPS)}")
+    cmd = [sys.executable, "-m", "pip", "install", "--target", dst_sp,
+           "--no-compile", "--disable-pip-version-check"]
+    if cross:
+        platform_tag, pyver, abi = cross
+        cmd += ["--platform", platform_tag, "--python-version", pyver,
+                "--implementation", "cp", "--abi", abi,
+                "--only-binary=:all:"]
+    cmd += BUNDLE_PIP_DEPS
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            print(f"  pip 安装失败 (exit={r.returncode})")
+            tail = (r.stderr or r.stdout or "").strip()[-1500:]
+            if tail:
+                print(f"  pip 输出尾部: {tail}")
+            return False
+        return True
+    except Exception as e:
+        print(f"  pip 执行失败: {e}")
+        return False
+
+
+def _dir_size_mb(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total / 1024 / 1024
+
+
+def cleanup_python_bundle():
+    """打包完成后清理 dist-pack/python/ 暂存目录。"""
+    if os.path.isdir(BUNDLE_PYTHON_DIR):
+        shutil.rmtree(BUNDLE_PYTHON_DIR, ignore_errors=True)
+        print(f"[Cleanup] 已清理捆绑运行时暂存目录: {BUNDLE_PYTHON_DIR}")
+
+
+def create_desktop_zip(binary_path, platform_key, include_python=True):
+    """将桌面版二进制 + skills + 捆绑 Python 打包为独立可发行 zip。"""
+    cfg = DESKTOP_PLATFORMS[platform_key]
+    ext = cfg["ext"]
+    zip_name = f"websql-desktop-{platform_key}.zip"
+    zip_path = os.path.join(DIST_PACK_DIR, zip_name)
+    os.makedirs(DIST_PACK_DIR, exist_ok=True)
+
+    has_python = include_python and os.path.isdir(BUNDLE_PYTHON_DIR)
+    has_skills = os.path.isdir(SKILLS_DIR)
+
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+        zipf.write(binary_path, f"WebSQL{ext}")
+
+        if has_skills:
+            for root, dirs, files in os.walk(SKILLS_DIR):
+                dirs[:] = [d for d in dirs if d != "__pycache__"]
+                for f in files:
+                    full = os.path.join(root, f)
+                    rel = os.path.relpath(full, PROJECT_ROOT).replace(os.sep, "/")
+                    zipf.write(full, rel, compress_type=_zip_compress(full))
+
+        if has_python:
+            for root, dirs, files in os.walk(BUNDLE_PYTHON_DIR):
+                dirs[:] = [d for d in dirs if d != "__pycache__"]
+                for f in files:
+                    full = os.path.join(root, f)
+                    rel = "python/" + os.path.relpath(full, BUNDLE_PYTHON_DIR).replace(os.sep, "/")
+                    zipf.write(full, rel, compress_type=_zip_compress(full))
+
+    zip_size = os.path.getsize(zip_path)
+    parts = ["WebSQL 可执行文件"]
+    if has_skills:
+        parts.append("skills")
+    if has_python:
+        parts.append("捆绑 Python")
+    else:
+        parts.append("无捆绑 Python（导出将降级 Go 基础版）")
+    print(f"[OK] {zip_name} ({zip_size / 1024 / 1024:.2f} MB, 含: {' + '.join(parts)})")
+    return zip_path
+
+
+def ask_bundle_python():
+    """交互式询问桌面版是否捆绑 Python 运行时（默认否）。"""
+    if is_non_interactive():
+        return env_bool("WEBSQL_BUILD_DESKTOP_PYTHON", False)
+    prompt = ("[Python] 是否打包捆绑 Python 运行时"
+              "（Skill 导出开箱即用，体积增加数百 MB）? [y/N]: ")
+    try:
+        answer = input(prompt)
+    except EOFError:
+        print("  -> 非交互环境，默认不打包 Python 运行时")
+        return False
+    return answer.strip().lower() in ("y", "yes")
+
+
+def ask_desktop_use_wails():
+    """交互式询问桌面版构建方式（直接 go build 或 wails3 build）。"""
+    if is_non_interactive():
+        return env_bool("WEBSQL_BUILD_DESKTOP_WAILS", False)
+    print("\n桌面版构建方式:")
+    print("  1. go build（推荐，无需 wails3 CLI）")
+    print("  2. wails3 build（需要 wails3 CLI，缺失时自动安装）")
+    while True:
+        try:
+            choice = input("请输入选项 [1-2] (默认 1): ").strip() or "1"
+        except EOFError:
+            return False
+        if choice == "1":
+            return False
+        if choice == "2":
+            return True
+        print("  无效输入，请重试")
+
+
+def build_desktop_package(platform_key, skip_frontend, use_wails, include_python=False,
+                          allow_local_python=False):
+    """构建并打包桌面版（Wails v3，当前平台）。"""
+    cfg = DESKTOP_PLATFORMS[platform_key]
+
+    if not skip_frontend:
+        copy_frontend_to_embed()
+    else:
+        print("[Build] 跳过前端构建")
+        if not os.path.isdir(EMBED_STATIC_DIR) or \
+                len([f for f in os.listdir(EMBED_STATIC_DIR) if f != ".gitkeep"]) == 0:
+            print("[FAIL] 跳过前端构建但嵌入目录为空，请先运行完整构建")
+            sys.exit(1)
+
+    if cfg["syso"]:
+        copy_syso_to_desktop()
+    copy_migrations_to_desktop()
+
+    if include_python:
+        if not collect_python_runtime(allow_local_fallback=allow_local_python):
+            print("[WARN] 捆绑 Python 不可用，zip 将不含 python/（导出自动降级 Go 基础版）")
+            include_python = False
+    else:
+        print("[Python] 不打包捆绑 Python 运行时，导出将使用系统 Python 或降级 Go 基础版")
+
+    try:
+        if use_wails:
+            ensure_wails3()
+            print("\n[Build] 调用 wails3 build 完成完整构建与打包...")
+            run(f"{WAILS3_CLI} build", cwd=PROJECT_ROOT)
+            bin_dir = os.path.join(PROJECT_ROOT, "build", "bin")
+            binary_path = None
+            if os.path.isdir(bin_dir):
+                for name in os.listdir(bin_dir):
+                    if os.path.isfile(os.path.join(bin_dir, name)) and not name.endswith(".zip"):
+                        binary_path = os.path.join(bin_dir, name)
+                        break
+            if not binary_path:
+                print("[FAIL] wails3 build 完成后未找到桌面版可执行文件")
+                sys.exit(1)
+            create_desktop_zip(binary_path, platform_key, include_python=include_python)
+        else:
+            binary_path = build_desktop_go(platform_key)
+            print("\n[Build] 打包桌面版 zip ...")
+            create_desktop_zip(binary_path, platform_key, include_python=include_python)
+    finally:
+        cleanup_python_bundle()
+
+
+# ══════════════════════════════════════════════════════════════════
+# 主流程
+# ══════════════════════════════════════════════════════════════════
+
+def _parse_python_mode_env():
+    value = env_text("WEBSQL_BUILD_PYTHON_MODE", "").lower()
+    if value in (PYTHON_MODE_BUNDLE, PYTHON_MODE_EXTERNAL):
+        return value
+    return PYTHON_MODE_ASK
+
+
+def build_web_targets(targets, include_skills, python_mode, skip_frontend, skip_db, skip_build):
+    """执行 Web 版打包，返回产物路径列表。"""
+    print("\n[Web] 开始打包 Web 版...")
+    if skip_frontend:
+        print("\n[1/4] 跳过前端构建")
+        if not os.path.isdir(DIST_DIR):
+            print(f"  [FAIL] 未找到前端构建产物 {DIST_DIR}，请先构建前端")
+            sys.exit(1)
+    else:
+        print("\n[1/4] 前端已构建")
+
+    db_path = None
+    tmp_dir = None
+    try:
+        if not skip_db:
+            db_path, tmp_dir = create_fresh_db()
+        else:
+            print("\n[2/4] 跳过全新数据库创建")
+
         os.makedirs(DIST_PACK_DIR, exist_ok=True)
 
-        # 内置模式需要先收集运行时；失败时整体退化为外置模式（保证包可用）
         bundle_ready = False
         if python_mode == PYTHON_MODE_BUNDLE:
             supported = python_bundle_targets(targets)
@@ -697,20 +1396,25 @@ def main():
                 if unsupported:
                     print("[Python] 内置模式当前仅支持 windows-amd64，"
                           f"{', '.join(unsupported)} 将使用外置自动下载模式")
-                if collect_python_runtime():
-                    bundle_ready = True
-                else:
-                    print("[WARN] 内置 Python 运行时构建失败，全部目标改用外置自动下载模式")
+                # 非 Windows 宿主机且缺少本地 embeddable 包时，自动下载得到的是当前平台
+                # 运行时，不能打进 Windows 发行包，因此退化为外置模式。
+                if os.name != "nt" and not os.path.isfile(EMBEDDABLE_ZIP):
+                    print("[Python] 非 Windows 宿主机且缺少本地 embeddable 包，"
+                          "内置模式改用外置自动下载模式")
                     python_mode = PYTHON_MODE_EXTERNAL
+                else:
+                    if collect_python_runtime():
+                        bundle_ready = True
+                    else:
+                        print("[WARN] 内置 Python 运行时构建失败，全部目标改用外置自动下载模式")
+                        python_mode = PYTHON_MODE_EXTERNAL
 
-        # 逐平台编译 + 打包
         print("\n[3/4] 交叉编译 Go 二进制...")
-        generate_agents_md_embed()
         packages = []
         for platform_key in targets:
             cfg = PLATFORMS[platform_key]
 
-            if args.skip_build:
+            if skip_build:
                 binary_path = os.path.join(PROJECT_ROOT, APP_NAME + cfg["ext"])
                 if not os.path.isfile(binary_path):
                     print(f"  [FAIL] 未找到已有二进制: {binary_path}")
@@ -726,23 +1430,129 @@ def main():
                 python_mode=platform_python_mode(platform_key, python_mode, bundle_ready))
             packages.append(zip_path)
 
-            if not args.skip_build and os.path.isfile(binary_path):
+            if not skip_build and os.path.isfile(binary_path):
                 os.remove(binary_path)
-
-        print("\n" + "=" * 55)
-        print("  打包完成! 发行包列表:")
-        print("=" * 55)
-        for zp in packages:
-            size_mb = os.path.getsize(zp) / 1024 / 1024
-            print(f"    {os.path.basename(zp):40s} {size_mb:6.1f} MB")
-        print(f"\n  输出目录: {DIST_PACK_DIR}")
-        print("  说明: 每个包内 PYTHON-RUNTIME.md 标注了当前模式与两种模式差异")
-        print()
-
+        return packages
     finally:
         cleanup_fresh_db(tmp_dir)
-        if PY_BUNDLE_AVAILABLE:
+        if os.path.isdir(BUNDLE_PYTHON_DIR):
             cleanup_python_bundle()
+
+
+def main():
+    _configure_stdout()
+    if len(sys.argv) > 1:
+        print("[FAIL] 本脚本为交互式构建，不接受命令行参数。")
+        print("       请直接运行: python scripts/build_release.py")
+        sys.exit(1)
+
+    global VERSION, CONFIG_FILE
+    env_version = env_text("WEBSQL_BUILD_VERSION")
+    if env_version:
+        VERSION = env_version
+    env_config = env_text("WEBSQL_BUILD_CONFIG")
+    if env_config:
+        CONFIG_FILE = os.path.abspath(env_config)
+        if not os.path.isfile(CONFIG_FILE):
+            print(f"[FAIL] 指定的配置文件不存在: {CONFIG_FILE}")
+            sys.exit(1)
+
+    print()
+    print("=" * 55)
+    print("  WebSQL 一体化打包脚本（Web 版 + 桌面版）")
+    print(f"  Version: {VERSION}")
+    print("  提示: 直接运行本脚本即可，无需命令行参数")
+    print("=" * 55)
+
+    targets_mode = select_build_targets()
+    need_web = "web" in targets_mode
+    need_desktop = "desktop" in targets_mode
+
+    # 自动准备 Go / Node.js（缺失或版本不足时下载并解压到用户级缓存）
+    print()
+    try:
+        ensure_build_toolchains(PROJECT_ROOT)
+    except ToolchainError as exc:
+        print(f"[FAIL] {exc}")
+        sys.exit(1)
+    ensure_go_sum()
+
+    web_targets = []
+    include_skills = True
+    python_mode = PYTHON_MODE_EXTERNAL
+    if need_web:
+        web_targets = select_platforms()
+        print(f"  目标平台: {', '.join(web_targets)}")
+        if is_non_interactive():
+            include_skills = env_bool("WEBSQL_BUILD_INCLUDE_SKILLS", True)
+        else:
+            include_skills = ask_include_skills()
+        requested_mode = _parse_python_mode_env()
+        if is_non_interactive() and requested_mode == PYTHON_MODE_ASK:
+            python_mode = PYTHON_MODE_EXTERNAL
+        else:
+            python_mode = resolve_python_mode(requested_mode)
+        print(f"[Python] Python 运行时打包模式: {python_mode}")
+
+    desktop_platform = ""
+    desktop_include_python = False
+    desktop_use_wails = False
+    allow_local_python = env_bool("WEBSQL_ALLOW_LOCAL_PYTHON", False)
+    if need_desktop:
+        desktop_platform = detect_current_platform()
+        if desktop_platform not in DESKTOP_PLATFORMS:
+            print(f"[FAIL] 桌面版不支持当前平台: {desktop_platform}")
+            print("  支持平台: Windows (amd64)、macOS (amd64/arm64)、Linux (amd64)")
+            sys.exit(1)
+        print(f"\n[Desktop] 桌面版目标平台: {desktop_platform}（Wails 依赖 CGO，仅支持当前平台构建）")
+        desktop_include_python = ask_bundle_python()
+        desktop_use_wails = ask_desktop_use_wails()
+
+    if is_non_interactive():
+        skip_frontend = env_bool("WEBSQL_BUILD_SKIP_FRONTEND", False)
+    else:
+        skip_frontend = ask_yes_no("\n是否跳过前端构建（复用 web-src/dist 已有产物）?", default=False)
+
+    skip_db = env_bool("WEBSQL_BUILD_SKIP_DB", False)
+    skip_build = env_bool("WEBSQL_BUILD_SKIP_BUILD", False)
+
+    if not skip_frontend:
+        build_frontend()
+    else:
+        print("\n[1/4] 跳过前端构建")
+
+    generate_agents_md_embed()
+
+    packages = []
+    if need_web:
+        packages.extend(build_web_targets(
+            web_targets, include_skills, python_mode,
+            skip_frontend, skip_db, skip_build))
+    if need_desktop:
+        build_desktop_package(
+            desktop_platform,
+            skip_frontend=skip_frontend,
+            use_wails=desktop_use_wails,
+            include_python=desktop_include_python,
+            allow_local_python=allow_local_python,
+        )
+        zip_name = f"websql-desktop-{desktop_platform}.zip"
+        desktop_zip = os.path.join(DIST_PACK_DIR, zip_name)
+        if os.path.isfile(desktop_zip):
+            packages.append(desktop_zip)
+
+    print("\n" + "=" * 55)
+    print("  打包完成! 发行包列表:")
+    print("=" * 55)
+    for zp in packages:
+        if not os.path.isfile(zp):
+            continue
+        size_mb = os.path.getsize(zp) / 1024 / 1024
+        print(f"    {os.path.basename(zp):40s} {size_mb:6.1f} MB")
+        if zp.endswith(".zip") and os.path.basename(zp).startswith("websql-web-"):
+            print("      说明: 包内 PYTHON-RUNTIME.md 标注了 Python 运行时模式与注意事项")
+    print(f"\n  输出目录: {DIST_PACK_DIR}")
+    print()
 
 
 if __name__ == "__main__":

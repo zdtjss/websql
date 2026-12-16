@@ -1,6 +1,6 @@
 package version
 
-// Version 由 -ldflags="-X internal/version.Version=x.y.z" 注入，默认 dev。
+// Version 由 -ldflags="-X websql/internal/version.Version=x.y.z" 注入，默认 dev。
 var Version = "dev"
 
 // RequiredMigrationVersion 本程序要求的最小 DB schema 迁移版本号。

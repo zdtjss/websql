@@ -10,16 +10,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/app/admin"
 	"websql/internal/config"
 	"websql/internal/logger"
 	"websql/internal/pkg/dberr"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/idgen"
 	"websql/internal/pkg/jsonutil"
 	"websql/internal/pkg/response"
-
-	"github.com/gin-gonic/gin"
 )
 
 type SystemConfig struct {
@@ -103,7 +103,7 @@ type AIConfig struct {
 
 func GetSystemConfigByKey(key string) *SystemConfig {
 	cfg := &SystemConfig{}
-	err := getDB().Get(cfg, "select * from t_system_config where config_key = ?", key)
+	err := dbaccess.Get().Get(cfg, "select * from t_system_config where config_key = ?", key)
 	if err != nil {
 		if dberr.IsNoRows(err) {
 			return nil
@@ -152,7 +152,7 @@ func notifySystemConfigChanged(key string) {
 
 func SaveSystemConfig(cfg *SystemConfigSave) {
 	existCfg := GetSystemConfigByKey(cfg.ConfigKey)
-	db := getDB()
+	db := dbaccess.Get()
 
 	if existCfg == nil {
 		cfg.Id = idgen.RandomStr()
@@ -191,9 +191,9 @@ func ListSystemConfig(configType string) []*SystemConfig {
 	var configs []*SystemConfig
 	var err error
 	if configType == "" {
-		err = getDB().Select(&configs, "select * from t_system_config order by config_type, config_key")
+		err = dbaccess.Get().Select(&configs, "select * from t_system_config order by config_type, config_key")
 	} else {
-		err = getDB().Select(&configs, "select * from t_system_config where config_type = ? order by config_key", configType)
+		err = dbaccess.Get().Select(&configs, "select * from t_system_config where config_type = ? order by config_key", configType)
 	}
 	if err != nil {
 		log.Printf("[ListSystemConfig] 查询系统配置列表失败: %v", err)
@@ -479,7 +479,7 @@ func GetModelConfigByID(modelID string) *AIConfig {
 			ApiKey:             m.ApiKey,
 			Temperature:        m.Temperature,
 			FrequencyPenalty:   m.FrequencyPenalty,
-				PresencePenalty:    m.PresencePenalty,
+			PresencePenalty:    m.PresencePenalty,
 			MaxContextTokens:   m.MaxContextTokens,
 			EnableThinking:     m.EnableThinking,
 			Capabilities:       caps,
@@ -489,22 +489,22 @@ func GetModelConfigByID(modelID string) *AIConfig {
 	return nil
 }
 
-func GetSystemConfig(c *gin.Context) {
-	configType := c.Query("type")
+func GetSystemConfig(w http.ResponseWriter, r *http.Request) {
+	configType := httpx.Query(r, "type")
 	configs := ListSystemConfig(configType)
-	response.WriteOK(c, configs)
+	response.WriteOK(w, configs)
 }
 
 // GetPublicConfigHandler 低权限配置：仅返回登录页/路由守卫需要的非敏感字段。
 //
 // 不能复用 /system/config/all/get：后者包含 AI apiKey、Redis 口令等敏感配置。
-func GetPublicConfigHandler(c *gin.Context) {
-	response.WriteOK(c, gin.H{
+func GetPublicConfigHandler(w http.ResponseWriter, r *http.Request) {
+	response.WriteOK(w, map[string]any{
 		"defaultHomepage": GetSystemConfigValue("system.defaultHomepage"),
 	})
 }
 
-func GetAllSystemConfigHandler(c *gin.Context) {
+func GetAllSystemConfigHandler(w http.ResponseWriter, r *http.Request) {
 	logger.PrintErr(errors.New("开始获取所有系统配置"))
 
 	cfg := &SystemConfigAll{
@@ -579,7 +579,7 @@ func GetAllSystemConfigHandler(c *gin.Context) {
 
 	// 不打印 cfg 全文：其中包含 AI apiKey、Redis 口令等敏感字段
 	logger.PrintErr(fmt.Errorf("返回系统配置：aiModelCount=%d, allowedIPCount=%d", len(cfg.AIModelList), len(cfg.AllowedIP)))
-	response.WriteOK(c, cfg)
+	response.WriteOK(w, cfg)
 }
 
 // MigrateLegacyAIConfig 在启动时把旧版扁平 AI 配置迁移到模型列表。
@@ -616,19 +616,19 @@ func MigrateLegacyAIConfig() {
 	SaveSystemConfig(&SystemConfigSave{
 		ConfigKey: "ai.selectedModelId", ConfigValue: migrated[0].Id, ConfigType: "ai", Remark: "当前选中的模型ID",
 	})
-	if db := getDB(); db != nil {
+	if db := dbaccess.Get(); db != nil {
 		db.Exec("DELETE FROM t_system_config WHERE config_key IN ('ai.provider', 'ai.baseUrl', 'ai.model', 'ai.apiKey', 'ai.temperature', 'ai.enableThinking')")
 	}
 	logger.PrintErr(errors.New("已将旧 AI 配置迁移到模型列表"))
 }
 
-func SaveAllSystemConfigHandler(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func SaveAllSystemConfigHandler(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
 	cfg := &SystemConfigAll{}
-	if err := jsonutil.UnmarshalJson(c.Request.Body, cfg); err != nil {
-		response.WriteErr(c, http.StatusOK, 400, "请求参数解析失败")
+	if err := jsonutil.UnmarshalJson(r.Body, cfg); err != nil {
+		response.WriteErr(w, http.StatusOK, 400, "请求参数解析失败")
 		return
 	}
 
@@ -680,30 +680,30 @@ func SaveAllSystemConfigHandler(c *gin.Context) {
 		})
 	}
 
-	response.WriteOK(c, "")
+	response.WriteOK(w, "")
 }
 
-func SaveSystemConfigHandler(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func SaveSystemConfigHandler(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
 	cfg := &SystemConfigSave{}
-	if err := jsonutil.UnmarshalJson(c.Request.Body, cfg); err != nil {
-		response.WriteErr(c, http.StatusOK, 400, "请求参数解析失败")
+	if err := jsonutil.UnmarshalJson(r.Body, cfg); err != nil {
+		response.WriteErr(w, http.StatusOK, 400, "请求参数解析失败")
 		return
 	}
 	SaveSystemConfig(cfg)
-	response.WriteOK(c, "")
+	response.WriteOK(w, "")
 }
 
-func GetAIConfigHandler(c *gin.Context) {
+func GetAIConfigHandler(w http.ResponseWriter, r *http.Request) {
 	// AI 配置包含明文 apiKey，仅管理员可读取（与 SaveAIConfigHandler 保持一致）
-	if !admin.CheckAdminPower(c) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
 	cfg := GetAIConfigFromDB()
 	if cfg == nil {
-		response.WriteOK(c, map[string]any{
+		response.WriteOK(w, map[string]any{
 			"provider": "",
 			"baseUrl":  "",
 			"model":    "",
@@ -711,81 +711,81 @@ func GetAIConfigHandler(c *gin.Context) {
 		})
 		return
 	}
-	response.WriteOK(c, cfg)
+	response.WriteOK(w, cfg)
 }
 
-func SaveAIConfigHandler(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func SaveAIConfigHandler(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
 	cfg := &AIConfig{}
-	if err := jsonutil.UnmarshalJson(c.Request.Body, cfg); err != nil {
-		response.WriteErr(c, http.StatusOK, 400, "请求参数解析失败")
+	if err := jsonutil.UnmarshalJson(r.Body, cfg); err != nil {
+		response.WriteErr(w, http.StatusOK, 400, "请求参数解析失败")
 		return
 	}
 	SaveAIConfigToDB(*cfg)
-	response.WriteOK(c, "")
+	response.WriteOK(w, "")
 }
 
-func GetOutterUserHandler(c *gin.Context) {
+func GetOutterUserHandler(w http.ResponseWriter, r *http.Request) {
 	url := GetOutterUserFromDB()
-	response.WriteOK(c, map[string]string{"outterUser": url})
+	response.WriteOK(w, map[string]string{"outterUser": url})
 }
 
-func SaveOutterUserHandler(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func SaveOutterUserHandler(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
 	var req struct {
 		OutterUser string `json:"outterUser"`
 	}
-	if err := jsonutil.UnmarshalJson(c.Request.Body, &req); err != nil {
-		response.WriteErr(c, http.StatusOK, 400, "请求参数解析失败")
+	if err := jsonutil.UnmarshalJson(r.Body, &req); err != nil {
+		response.WriteErr(w, http.StatusOK, 400, "请求参数解析失败")
 		return
 	}
 	SaveOutterUserToDB(req.OutterUser)
-	response.WriteOK(c, "")
+	response.WriteOK(w, "")
 }
 
-func GetAllowedIPHandler(c *gin.Context) {
+func GetAllowedIPHandler(w http.ResponseWriter, r *http.Request) {
 	ips := GetAllowedIPFromDB()
-	response.WriteOK(c, map[string][]string{"allowedIP": ips})
+	response.WriteOK(w, map[string][]string{"allowedIP": ips})
 }
 
-func SaveAllowedIPHandler(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func SaveAllowedIPHandler(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
 	var req struct {
 		AllowedIP []string `json:"allowedIP"`
 	}
-	if err := jsonutil.UnmarshalJson(c.Request.Body, &req); err != nil {
-		response.WriteErr(c, http.StatusOK, 400, "请求参数解析失败")
+	if err := jsonutil.UnmarshalJson(r.Body, &req); err != nil {
+		response.WriteErr(w, http.StatusOK, 400, "请求参数解析失败")
 		return
 	}
 	SaveAllowedIPToDB(req.AllowedIP)
-	response.WriteOK(c, "")
+	response.WriteOK(w, "")
 }
 
-func TestOutterUserHandler(c *gin.Context) {
+func TestOutterUserHandler(w http.ResponseWriter, r *http.Request) {
 	url := GetOutterUserFromDB()
 	if url == "" {
-		response.WriteErr(c, http.StatusOK, 400, "未配置外部用户认证接口")
+		response.WriteErr(w, http.StatusOK, 400, "未配置外部用户认证接口")
 		return
 	}
 
 	resp, err := http.Get(url)
 	if err != nil {
 		logger.PrintErr(err)
-		response.WriteErr(c, http.StatusOK, 500, "接口调用失败，请检查网络和配置")
+		response.WriteErr(w, http.StatusOK, 500, "接口调用失败，请检查网络和配置")
 		return
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusOK {
-		response.WriteOK(c, "接口调用成功")
+		response.WriteOK(w, "接口调用成功")
 	} else {
-		response.WriteErr(c, http.StatusOK, resp.StatusCode, "接口返回异常状态码")
+		response.WriteErr(w, http.StatusOK, resp.StatusCode, "接口返回异常状态码")
 	}
 }
 
@@ -820,13 +820,13 @@ func saveModelListToDB(modelList []AIModelItem) {
 	})
 }
 
-func SaveAIModelHandler(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func SaveAIModelHandler(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
 	var model AIModelItem
-	if err := jsonutil.UnmarshalJson(c.Request.Body, &model); err != nil {
-		response.WriteErr(c, http.StatusOK, 400, "请求参数解析失败")
+	if err := jsonutil.UnmarshalJson(r.Body, &model); err != nil {
+		response.WriteErr(w, http.StatusOK, 400, "请求参数解析失败")
 		return
 	}
 
@@ -850,22 +850,22 @@ func SaveAIModelHandler(c *gin.Context) {
 	}
 
 	saveModelListToDB(modelList)
-	response.WriteOK(c, model)
+	response.WriteOK(w, model)
 }
 
-func DeleteAIModelHandler(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func DeleteAIModelHandler(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
 	var req struct {
 		Id string `json:"id"`
 	}
-	if err := jsonutil.UnmarshalJson(c.Request.Body, &req); err != nil {
-		response.WriteErr(c, http.StatusOK, 400, "请求参数解析失败")
+	if err := jsonutil.UnmarshalJson(r.Body, &req); err != nil {
+		response.WriteErr(w, http.StatusOK, 400, "请求参数解析失败")
 		return
 	}
 	if req.Id == "" {
-		response.WriteErr(c, http.StatusOK, 400, "模型 ID 不能为空")
+		response.WriteErr(w, http.StatusOK, 400, "模型 ID 不能为空")
 		return
 	}
 
@@ -891,22 +891,22 @@ func DeleteAIModelHandler(c *gin.Context) {
 		})
 	}
 
-	response.WriteOK(c, "")
+	response.WriteOK(w, "")
 }
 
-func SelectAIModelHandler(c *gin.Context) {
-	if !admin.CheckAdminPower(c) {
+func SelectAIModelHandler(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
 		return
 	}
 	var req struct {
 		Id string `json:"id"`
 	}
-	if err := jsonutil.UnmarshalJson(c.Request.Body, &req); err != nil {
-		response.WriteErr(c, http.StatusOK, 400, "请求参数解析失败")
+	if err := jsonutil.UnmarshalJson(r.Body, &req); err != nil {
+		response.WriteErr(w, http.StatusOK, 400, "请求参数解析失败")
 		return
 	}
 	if req.Id == "" {
-		response.WriteErr(c, http.StatusOK, 400, "模型 ID 不能为空")
+		response.WriteErr(w, http.StatusOK, 400, "模型 ID 不能为空")
 		return
 	}
 
@@ -914,15 +914,15 @@ func SelectAIModelHandler(c *gin.Context) {
 		ConfigKey: "ai.selectedModelId", ConfigValue: req.Id, ConfigType: "ai", Remark: "当前选中的模型ID",
 	})
 	LoadSystemConfigToMemory()
-	response.WriteOK(c, "")
+	response.WriteOK(w, "")
 }
 
-func GetAIModelListHandler(c *gin.Context) {
+func GetAIModelListHandler(w http.ResponseWriter, r *http.Request) {
 	selectedModelId := GetSystemConfigValue("ai.selectedModelId")
 
 	modelListJSON := GetSystemConfigValue("ai.modelList")
 	if modelListJSON == "" || modelListJSON == "[]" {
-		response.WriteOK(c, &AIModelListResponse{
+		response.WriteOK(w, &AIModelListResponse{
 			AIModelList:     []AIModelBrief{},
 			SelectedModelId: selectedModelId,
 		})
@@ -932,7 +932,7 @@ func GetAIModelListHandler(c *gin.Context) {
 	var modelList []AIModelItem
 	err := json.Unmarshal([]byte(modelListJSON), &modelList)
 	if err != nil {
-		response.WriteOK(c, &AIModelListResponse{
+		response.WriteOK(w, &AIModelListResponse{
 			AIModelList:     []AIModelBrief{},
 			SelectedModelId: selectedModelId,
 		})
@@ -953,7 +953,7 @@ func GetAIModelListHandler(c *gin.Context) {
 		})
 	}
 
-	response.WriteOK(c, &AIModelListResponse{
+	response.WriteOK(w, &AIModelListResponse{
 		AIModelList:     briefList,
 		SelectedModelId: selectedModelId,
 	})

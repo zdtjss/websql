@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+	promptpkg "websql/internal/ai/agent/prompt"
 
 	"websql/internal/ai/agent/export"
+	"websql/internal/ai/agent/guard"
 
 	"github.com/cloudwego/eino/adk"
 	adkfilesystem "github.com/cloudwego/eino/adk/filesystem"
@@ -136,6 +138,7 @@ func TestDenyByCapability_ExportByCodeRequiresModify(t *testing.T) {
 
 // TestUploadFSBackendCrossUserDenied 直接验证文件工具（read_file/ls 委托后端）不能跨用户访问。
 func TestUploadFSBackendCrossUserDenied(t *testing.T) {
+	t.Chdir(t.TempDir())
 	owner := "phase2-upload-owner"
 	other := "phase2-upload-other"
 	dir := filepath.Join("exports", "users", export.SandboxUserSegment(owner))
@@ -170,7 +173,7 @@ func TestExportByCodeDispatchDeniedSyncAndStream(t *testing.T) {
 	}
 	sec := &RunSecurityContext{
 		Profile: ProfileDesktopLocal, UserID: "u1", DefaultConnID: "c1",
-		Scopes: map[string]*PermissionScope{"c1": scope}, Masker: NewNoopMasker(),
+		Scopes: map[string]*PermissionScope{"c1": scope}, Masker: guard.NewNoopMasker(),
 	}
 	ctx := WithRunSecurity(context.Background(), sec)
 	mw := &PermissionMiddleware{Scope: scope, ConnID: "c1"}
@@ -216,7 +219,7 @@ func TestAuthorizeAltConnQueryUsesTargetScope(t *testing.T) {
 		FullAccessSchemas: map[string]bool{}, AllowedTables: map[string]bool{"s1.orders": true},
 	}
 	sec := &RunSecurityContext{
-		UserID: "u1", DefaultConnID: "A", Masker: NewNoopMasker(),
+		UserID: "u1", DefaultConnID: "A", Masker: guard.NewNoopMasker(),
 		Scopes: map[string]*PermissionScope{"A": full, "B": restricted},
 	}
 	if err := authorizeAltConnQuery(sec, "B", "SELECT id FROM s1.secret"); err == nil {
@@ -235,7 +238,7 @@ func TestValidateContentSQLBindingsUsesTargetScope(t *testing.T) {
 		FullAccessSchemas: map[string]bool{}, AllowedTables: map[string]bool{"s1.orders": true},
 	}
 	sec := &RunSecurityContext{
-		UserID: "u1", DefaultConnID: "A", Masker: NewNoopMasker(),
+		UserID: "u1", DefaultConnID: "A", Masker: guard.NewNoopMasker(),
 		Scopes: map[string]*PermissionScope{"A": full, "B": restricted},
 	}
 	mw := &PermissionMiddleware{
@@ -296,7 +299,7 @@ func TestPromptToolReferencesRegistered(t *testing.T) {
 func TestResolveResumePrompt(t *testing.T) {
 	scope := &PermissionScope{IsRemote: false, AllowModify: true, AIAllowModify: true}
 	sec := &RunSecurityContext{
-		UserID: "u1", DefaultConnID: "c1", Masker: NewNoopMasker(),
+		UserID: "u1", DefaultConnID: "c1", Masker: guard.NewNoopMasker(),
 		Scopes: map[string]*PermissionScope{"c1": scope},
 	}
 	a := &SQLAgent{dbType: "mysql", dbSchema: "s1"}
@@ -315,9 +318,9 @@ func TestResolveResumePrompt(t *testing.T) {
 	if source != "rebuilt" || !strings.Contains(prompt, "## 核心准则") {
 		t.Fatalf("missing prompt should be rebuilt: source=%s promptLen=%d", source, len(prompt))
 	}
-	// 验证重建结果经 WithRunPrompt 后确实覆盖到 Instruction（即模型 system 消息）。
+	// 验证重建结果经 promptpkg.WithRunPrompt 后确实覆盖到 Instruction（即模型 system 消息）。
 	runCtx := &adk.ChatModelAgentContext{}
-	_, got, err := NewDynamicPromptMiddleware().BeforeAgent(WithRunPrompt(context.Background(), prompt), runCtx)
+	_, got, err := promptpkg.NewDynamicPromptMiddleware().BeforeAgent(promptpkg.WithRunPrompt(context.Background(), prompt), runCtx)
 	if err != nil || got.Instruction != prompt {
 		t.Fatalf("resume prompt must reach Instruction: err=%v", err)
 	}

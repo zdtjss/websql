@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"websql/internal/ai/agent/dataset"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 	admin "websql/internal/app/admin"
 )
 
@@ -20,8 +22,8 @@ type DatasetQueryInput struct {
 }
 
 // NewDatasetQueryFunc 构造 dataset_query 工具。
-func NewDatasetQueryFunc(auditCtx *ExecAuditCtx) func(ctx context.Context, input *DatasetQueryInput) (*QueryOutput, error) {
-	return func(ctx context.Context, input *DatasetQueryInput) (*QueryOutput, error) {
+func NewDatasetQueryFunc(auditCtx *ExecAuditCtx) func(ctx context.Context, input *DatasetQueryInput) (*types.QueryOutput, error) {
+	return func(ctx context.Context, input *DatasetQueryInput) (*types.QueryOutput, error) {
 		start := time.Now()
 		if input == nil {
 			return nil, errors.New("input is required")
@@ -68,15 +70,15 @@ func NewDatasetQueryFunc(auditCtx *ExecAuditCtx) func(ctx context.Context, input
 		recordToolAudit(auditCtx.ForRun(ctx), "dataset_query", "SELECT", input.SQL, "dataset:"+input.DatasetID,
 			status, rows, int(time.Since(start).Milliseconds()), errMsg)
 		if err != nil {
-			recordAgentMetric("ai_dataset_query_total", "failed")
+			guard.RecordAgentMetric("ai_dataset_query_total", "failed")
 			return nil, err
 		}
-		recordAgentMetric("ai_dataset_query_total", "success")
+		guard.RecordAgentMetric("ai_dataset_query_total", "success")
 		if qr.Truncated {
-			recordAgentMetric("ai_dataset_query_truncated_total", "true")
+			guard.RecordAgentMetric("ai_dataset_query_truncated_total", "true")
 		}
 		log.Printf("[Tool:dataset_query] dataset=%s, rows=%d, truncated=%v\n", input.DatasetID, qr.ReturnedRows, qr.Truncated)
-		out := &QueryOutput{
+		out := &types.QueryOutput{
 			Columns:        qr.Columns,
 			Data:           qr.Data,
 			Count:          qr.ReturnedRows,

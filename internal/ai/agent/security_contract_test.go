@@ -3,6 +3,8 @@ package agent
 import (
 	"testing"
 
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 	admin "websql/internal/app/admin"
 )
 
@@ -98,7 +100,7 @@ func TestRunSecurityContext_ScopeForRejectsUnknownConnection(t *testing.T) {
 		UserID:        "u1",
 		DefaultConnID: "c1",
 		Scopes:        map[string]*PermissionScope{"c1": newScopeForContract("c1", nil, nil)},
-		Masker:        NewNoopMasker(),
+		Masker:        guard.NewNoopMasker(),
 	}
 	if _, err := sec.ScopeFor(""); err != nil {
 		t.Fatalf("空连接应回退默认连接：%v", err)
@@ -118,7 +120,7 @@ func TestRunSecurityContext_AuthorizeContract(t *testing.T) {
 		UserID:        "u1",
 		DefaultConnID: "c1",
 		Scopes:        map[string]*PermissionScope{"c1": orders},
-		Masker:        NewNoopMasker(),
+		Masker:        guard.NewNoopMasker(),
 	}
 
 	cases := []struct {
@@ -155,7 +157,7 @@ func TestRunSecurityContext_AuthorizeDeniesWriteWhenAIWriteDisabled(t *testing.T
 		UserID:        "u1",
 		DefaultConnID: "c1",
 		Scopes:        map[string]*PermissionScope{"c1": scope},
-		Masker:        NewNoopMasker(),
+		Masker:        guard.NewNoopMasker(),
 	}
 	if err := sec.Authorize(AccessRequest{Action: ActionWrite, ConnID: "c1", Schema: "s1", Table: "orders"}); err == nil {
 		t.Fatal("AI 写双门槛未满足时应拒绝写操作")
@@ -212,11 +214,11 @@ func TestHistoryTrust_UntraceableQuarantinedOnScopeChange(t *testing.T) {
 		UserID:        "u1",
 		DefaultConnID: "c1",
 		Scopes:        map[string]*PermissionScope{"c1": scope},
-		Masker:        NewNoopMasker(),
+		Masker:        guard.NewNoopMasker(),
 		ScopeDigest:   "new-digest",
 	}
 
-	untraceable := SessionMessage{Role: "tool", Content: "data", Security: &MessageSecurityMeta{
+	untraceable := SessionMessage{Role: "tool", Content: "data", Security: &types.MessageSecurityMeta{
 		ScopeDigest: "old-digest",
 		Untraceable: true,
 	}}
@@ -224,24 +226,24 @@ func TestHistoryTrust_UntraceableQuarantinedOnScopeChange(t *testing.T) {
 		t.Fatal("权限快照变化后来源不明的数据消息必须隔离")
 	}
 
-	traceable := SessionMessage{Role: "tool", Content: "data", Security: &MessageSecurityMeta{
+	traceable := SessionMessage{Role: "tool", Content: "data", Security: &types.MessageSecurityMeta{
 		ScopeDigest: "old-digest",
-		Resources:   []ResourceRef{{ConnID: "c1", Schema: "s1", Table: "orders"}},
+		Resources:   []types.ResourceRef{{ConnID: "c1", Schema: "s1", Table: "orders"}},
 	}}
 	if !historyMessageTrusted(traceable, sec) {
 		t.Fatal("资源仍被授权的历史消息应可继续使用")
 	}
 
-	revoked := SessionMessage{Role: "tool", Content: "data", Security: &MessageSecurityMeta{
+	revoked := SessionMessage{Role: "tool", Content: "data", Security: &types.MessageSecurityMeta{
 		ScopeDigest: "old-digest",
-		Resources:   []ResourceRef{{ConnID: "c1", Schema: "s1", Table: "secret"}},
+		Resources:   []types.ResourceRef{{ConnID: "c1", Schema: "s1", Table: "secret"}},
 	}}
 	if historyMessageTrusted(revoked, sec) {
 		t.Fatal("已回收资源的历史消息必须隔离")
 	}
 
 	// 同快照直接信任（即使来源不明）
-	same := SessionMessage{Role: "tool", Content: "data", Security: &MessageSecurityMeta{
+	same := SessionMessage{Role: "tool", Content: "data", Security: &types.MessageSecurityMeta{
 		ScopeDigest: "new-digest",
 		Untraceable: true,
 	}}
@@ -281,12 +283,12 @@ func TestSanitizedMessages_MarksLegacyDataUntraceable(t *testing.T) {
 		UserID:        "u1",
 		DefaultConnID: "c1",
 		Scopes:        map[string]*PermissionScope{"c1": scope},
-		Masker:        NewNoopMasker(),
+		Masker:        guard.NewNoopMasker(),
 		ScopeDigest:   "digest-1",
 	}
 	sess.messages = []SessionMessage{{
 		Role: "tool", Content: "traceable",
-		Security: &MessageSecurityMeta{Resources: []ResourceRef{{ConnID: "c1", Schema: "s1", Table: "orders"}}},
+		Security: &types.MessageSecurityMeta{Resources: []types.ResourceRef{{ConnID: "c1", Schema: "s1", Table: "orders"}}},
 	}}
 	msgs, err = sess.sanitizedMessagesLocked(sec)
 	if err != nil {
@@ -321,7 +323,7 @@ func TestSanitizeTableContext_RejectsInjectionText(t *testing.T) {
 		UserID:        "u1",
 		DefaultConnID: "c1",
 		Scopes:        map[string]*PermissionScope{"c1": scope},
-		Masker:        NewNoopMasker(),
+		Masker:        guard.NewNoopMasker(),
 	}
 	raw := []string{
 		"orders",
@@ -365,22 +367,22 @@ func TestFilterHistoryForRun_ReplacesDataMessages(t *testing.T) {
 		UserID:        "u1",
 		DefaultConnID: "c1",
 		Scopes:        map[string]*PermissionScope{"c1": scope},
-		Masker:        NewNoopMasker(),
+		Masker:        guard.NewNoopMasker(),
 		ScopeDigest:   "new-digest",
 	}
 
 	msgs := []SessionMessage{
 		{Role: "user", Content: "查一下订单"},
 		{Role: "assistant", Content: "SELECT * FROM orders", ToolCalls: []SessionToolCall{{ID: "c1"}},
-			Security: &MessageSecurityMeta{ScopeDigest: "old-digest", Untraceable: true}},
+			Security: &types.MessageSecurityMeta{ScopeDigest: "old-digest", Untraceable: true}},
 		{Role: "tool", Content: `{"rows":1}`, ToolCallID: "c1",
-			Security: &MessageSecurityMeta{ScopeDigest: "old-digest", Untraceable: true}},
+			Security: &types.MessageSecurityMeta{ScopeDigest: "old-digest", Untraceable: true}},
 	}
 	out := filterHistoryForRun(msgs, sec)
 	if out[0].Content != "查一下订单" {
 		t.Fatal("用户指令应保留")
 	}
-	if out[1].Content != HistoryQuarantinePlaceholder || out[2].Content != HistoryQuarantinePlaceholder {
+	if out[1].Content != types.HistoryQuarantinePlaceholder || out[2].Content != types.HistoryQuarantinePlaceholder {
 		t.Fatalf("数据消息应被隔离：assistant=%q tool=%q", out[1].Content, out[2].Content)
 	}
 	if len(out[1].ToolCalls) != 1 || out[2].ToolCallID != "c1" {

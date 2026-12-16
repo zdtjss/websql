@@ -75,9 +75,22 @@ export interface SchemaRef {
   schema: string
 }
 
-/** 列出连接，对应 GET /listConn2 */
+/** 列出连接，对应 GET /listConn2（管理员专属） */
 export function listConn(params: ListConnParams): Promise<AxiosResponse<ApiResponse<PageResult<Connection>> | ApiResponse>> {
   return http.get('/listConn2', { params })
+}
+
+/** 当前用户有权限的连接（非管理员可用），对应 GET /listUserConn */
+export interface UserConn {
+  connId: string
+  name?: string
+  dbType?: string
+  dbSchema?: string | null
+  dirName?: string | null
+}
+
+export function listUserConn(): Promise<AxiosResponse<ApiResponse<UserConn[]>>> {
+  return http.get('/listUserConn')
 }
 
 /** 保存连接，对应 POST /saveConn */

@@ -232,7 +232,7 @@ func isIdentRune(r rune) bool {
 //   - 行注释：-- 直至换行；#  直至换行（MySQL）
 //   - 块注释：/* ... */（可跨行、可内联，替换为空格避免 "SELECT/**/id" 粘连）
 //   - 字符串字面量内的 '--' / '#' / '/*' 不视为注释
-//   - 单引号字符串内 '' 转义、双引号标识符内不视为注释
+//   - 单引号字符串内 ” 转义、双引号标识符内不视为注释
 func StripComments(sql string) string {
 	var b strings.Builder
 	b.Grow(len(sql))

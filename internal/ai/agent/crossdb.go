@@ -43,7 +43,9 @@ import (
 	"strings"
 	"time"
 
+	"websql/internal/ai/agent/guard"
 	"websql/internal/ai/agent/sqlutil"
+	"websql/internal/ai/agent/types"
 	"websql/internal/database"
 
 	"github.com/jmoiron/sqlx"
@@ -102,6 +104,12 @@ var whereBlockedKeywords = map[string]bool{
 // whereKeywordPattern 匹配 WHERE 片段中的标识符 token
 var whereKeywordPattern = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 
+var (
+	whereFuncCallRE  = regexp.MustCompile(`(?i)\b([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	whereTokenizeRE  = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*|'[^']*'|\d+(?:\.\d+)?|[=<>!+\-*/%(),.]`)
+	whereStringLitRE = regexp.MustCompile(`'[^']*'`)
+)
+
 // validateWhereClause 校验 where 过滤条件（两侧通用）。
 // 安全边界：仅允许「列 操作符 字面量」组合与白名单关键字，
 // 禁止注释/函数调用/子查询/多语句/SQL 关键字，防止注入与方言陷阱。
@@ -119,16 +127,14 @@ func validateWhereClause(where string) error {
 		return errors.New("cross_db_join where 条件不允许包含多条语句（分号分隔）")
 	}
 	// 3. 函数调用检测：非白名单关键字标识符紧跟 "(" 即拒绝（如 DATE(...)）
-	funcRe := regexp.MustCompile(`(?i)\b([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
-	for _, m := range funcRe.FindAllStringSubmatch(stripped, -1) {
+	for _, m := range whereFuncCallRE.FindAllStringSubmatch(stripped, -1) {
 		upper := strings.ToUpper(m[1])
 		if !whereAllowedKeywords[upper] {
 			return errors.New("cross_db_join where 条件不支持函数调用或子查询（如 DATE(x)），请使用「列 操作符 字面量」形式，例如: status = 'ACTIVE' AND created_at >= '2024-01-01'")
 		}
 	}
 	// 4. token 级白名单扫描：仅允许标识符/数字/字符串/运算符/括号/逗号/点号
-	tokenRe := regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*|'[^']*'|\d+(?:\.\d+)?|[=<>!+\-*/%(),.]`)
-	rest := tokenRe.ReplaceAllString(stripped, " ")
+	rest := whereTokenizeRE.ReplaceAllString(stripped, " ")
 	if strings.TrimSpace(rest) != "" {
 		return errors.New("cross_db_join where 条件包含非法字符，仅支持: 列名/数字/字符串/比较运算符/AND/OR/NOT/IN/BETWEEN/LIKE/IS NULL/括号/逗号")
 	}
@@ -156,8 +162,7 @@ func extractWhereColumns(where string) []string {
 	}
 	stripped := sqlutil.StripSQLComments(where)
 	// 字符串字面量替换为占位符，防止字面量内的单词被误判为列名
-	strRe := regexp.MustCompile(`'[^']*'`)
-	stripped = strRe.ReplaceAllString(stripped, "''")
+	stripped = whereStringLitRE.ReplaceAllString(stripped, "''")
 	seen := make(map[string]bool)
 	var cols []string
 	for _, m := range whereKeywordPattern.FindAllString(stripped, -1) {
@@ -493,7 +498,7 @@ func maskCrossDBJoinResult(sec *RunSecurityContext, payload string, leftScope, r
 	}
 	var out CrossDBJoinOutput
 	if err := json.Unmarshal([]byte(payload), &out); err != nil {
-		return "", &PermissionError{Message: "关联结果格式校验失败，已阻止返回数据"}
+		return "", &types.PermissionError{Message: "关联结果格式校验失败，已阻止返回数据"}
 	}
 	_, leftTable := splitSchemaTable(out.LeftTable, "")
 	_, rightTable := splitSchemaTable(out.RightTable, "")
@@ -510,7 +515,7 @@ func maskCrossDBJoinResult(sec *RunSecurityContext, payload string, leftScope, r
 			}
 			action := sec.Masker.ActionFor(scope.ConnID, scope.SchemaName, table, col)
 			if action != "" {
-				row[key] = sec.Masker.maskWithAction(action, val)
+				row[key] = sec.Masker.MaskWithAction(action, val)
 				continue
 			}
 			if text, ok := val.(string); ok {
@@ -522,7 +527,7 @@ func maskCrossDBJoinResult(sec *RunSecurityContext, payload string, leftScope, r
 	if err != nil {
 		return "", err
 	}
-	recordMaskEvent(StageTool, "cross_db_join")
+	guard.RecordMaskEvent(guard.StageTool, "cross_db_join")
 	return string(data), nil
 }
 

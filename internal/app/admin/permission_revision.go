@@ -7,8 +7,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/config"
+	"websql/internal/pkg/safego"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -69,7 +71,7 @@ func SnapshotPermissionRevision() (uint64, bool) {
 
 // SyncPermissionRevision 从管理库读取当前修订号并刷新本地快照。
 func SyncPermissionRevision() error {
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return ErrPermissionRevisionUnavailable
 	}
@@ -144,7 +146,7 @@ func StartPermissionRevisionWatcher() {
 			log.Printf("[PermRevision] 首次对账失败，将在轮询中重试 - err=%v", err)
 		}
 		permRevisionStopCh = make(chan struct{})
-		go permRevisionLoop(permRevisionStopCh)
+		safego.GoWithName("perm-revision-watcher", func() { permRevisionLoop(permRevisionStopCh) })
 		log.Printf("[PermRevision] 权限修订号轮询已启动 - interval=%v, lease=%v",
 			PermissionRevisionPollInterval, PermissionRevisionLeaseTTL)
 	})

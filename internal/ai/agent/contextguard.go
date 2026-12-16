@@ -7,12 +7,12 @@ package agent
 // 否则无权数据会被摘要压缩后失去资源溯源，无法再隔离。
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"log"
 	"regexp"
 	"strings"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 )
 
 // tableContextMaxEntries 单次可注入的表范围上限，防止超长提示词与资源放大。
@@ -83,7 +83,7 @@ func sanitizeTableContext(raw []string, sec *RunSecurityContext) []string {
 	}
 	if dropped > 0 {
 		log.Printf("[ContextGuard] 表范围过滤 - 丢弃=%d, 保留=%d\n", dropped, len(out))
-		recordQuarantine("unauthorized_table_context")
+		guard.RecordQuarantine("unauthorized_table_context")
 	}
 	return out
 }
@@ -96,33 +96,33 @@ func resolveTableContextScope(sec *RunSecurityContext, entry string) (*Permissio
 	if sec == nil {
 		return nil, ErrSecurityScope
 	}
-	entry = trimIdent(entry)
+	entry = types.TrimIdent(entry)
 	if !strings.Contains(entry, ".") {
 		return sec.DefaultScope()
 	}
-	parts := splitScopeKey(entry)
-	if parts.schema == "" {
-		return nil, &PermissionError{Message: "表范围缺少 Schema", Objects: []string{entry}}
+	parts := types.SplitScopeKey(entry)
+	if parts.Schema == "" {
+		return nil, &types.PermissionError{Message: "表范围缺少 Schema", Objects: []string{entry}}
 	}
 	for _, scope := range sec.Scopes {
 		if scope == nil {
 			continue
 		}
-		if strings.EqualFold(scope.SchemaName, parts.schema) {
+		if strings.EqualFold(scope.SchemaName, parts.Schema) {
 			return scope, nil
 		}
 		for schema := range scope.FullAccessSchemas {
-			if strings.EqualFold(schema, parts.schema) {
+			if strings.EqualFold(schema, parts.Schema) {
 				return scope, nil
 			}
 		}
 		for key := range scope.AllowedTables {
-			if strings.EqualFold(splitScopeKey(key).schema, parts.schema) {
+			if strings.EqualFold(types.SplitScopeKey(key).Schema, parts.Schema) {
 				return scope, nil
 			}
 		}
 		for key := range scope.AllowedColumns {
-			if strings.EqualFold(splitScopeKey(key).schema, parts.schema) {
+			if strings.EqualFold(types.SplitScopeKey(key).Schema, parts.Schema) {
 				return scope, nil
 			}
 		}
@@ -160,13 +160,13 @@ func filterHistoryForRun(msgs []SessionMessage, sec *RunSecurityContext) []Sessi
 			// 权限快照变化后必须整体隔离，不能当作普通用户指令送入模型。
 			if msg.Security != nil && msg.Security.Untraceable && msg.Security.ScopeDigest != sec.ScopeDigest {
 				quarantined++
-				msg.Content = HistoryQuarantinePlaceholder
+				msg.Content = types.HistoryQuarantinePlaceholder
 				msg.ReasoningContent = ""
-				msg.Security = &MessageSecurityMeta{
+				msg.Security = &types.MessageSecurityMeta{
 					ScopeDigest: sec.ScopeDigest,
 					MaskVersion: maskerVersion(sec),
 					Sanitized:   true,
-					ContentSHA:  contentSHA(HistoryQuarantinePlaceholder),
+					ContentSHA:  guard.ContentSHA(types.HistoryQuarantinePlaceholder),
 				}
 				out = append(out, msg)
 				continue
@@ -179,13 +179,13 @@ func filterHistoryForRun(msgs []SessionMessage, sec *RunSecurityContext) []Sessi
 		case "tool", "assistant":
 			if !historyMessageTrusted(msg, sec) {
 				quarantined++
-				msg.Content = HistoryQuarantinePlaceholder
+				msg.Content = types.HistoryQuarantinePlaceholder
 				msg.ReasoningContent = ""
-				msg.Security = &MessageSecurityMeta{
+				msg.Security = &types.MessageSecurityMeta{
 					ScopeDigest: sec.ScopeDigest,
 					MaskVersion: maskerVersion(sec),
 					Sanitized:   true,
-					ContentSHA:  contentSHA(HistoryQuarantinePlaceholder),
+					ContentSHA:  guard.ContentSHA(types.HistoryQuarantinePlaceholder),
 				}
 				out = append(out, msg)
 				continue
@@ -193,13 +193,13 @@ func filterHistoryForRun(msgs []SessionMessage, sec *RunSecurityContext) []Sessi
 			// 候选策略 3：权限快照变化后隔离无溯源 assistant 文本（shadow 只记指标）。
 			if candidateQuarantineAssistant(sec, msg) {
 				quarantined++
-				msg.Content = HistoryQuarantinePlaceholder
+				msg.Content = types.HistoryQuarantinePlaceholder
 				msg.ReasoningContent = ""
-				msg.Security = &MessageSecurityMeta{
+				msg.Security = &types.MessageSecurityMeta{
 					ScopeDigest: sec.ScopeDigest,
 					MaskVersion: maskerVersion(sec),
 					Sanitized:   true,
-					ContentSHA:  contentSHA(HistoryQuarantinePlaceholder),
+					ContentSHA:  guard.ContentSHA(types.HistoryQuarantinePlaceholder),
 				}
 				out = append(out, msg)
 				continue
@@ -213,7 +213,7 @@ func filterHistoryForRun(msgs []SessionMessage, sec *RunSecurityContext) []Sessi
 	}
 	if quarantined > 0 {
 		log.Printf("[ContextGuard] 历史数据隔离 - 消息数=%d\n", quarantined)
-		recordQuarantine("scope_changed_or_untraceable")
+		guard.RecordQuarantine("scope_changed_or_untraceable")
 	}
 	return out
 }
@@ -262,15 +262,15 @@ func historyMessageTrusted(msg SessionMessage, sec *RunSecurityContext) bool {
 }
 
 // newMessageSecurity 构造消息安全元数据。
-func newMessageSecurity(sec *RunSecurityContext, content string, resources []ResourceRef) *MessageSecurityMeta {
+func newMessageSecurity(sec *RunSecurityContext, content string, resources []types.ResourceRef) *types.MessageSecurityMeta {
 	return newMessageSecurityWithTrace(sec, content, resources, false)
 }
 
 // newMessageSecurityWithTrace 构造消息安全元数据并标记来源是否完整可枚举。
-func newMessageSecurityWithTrace(sec *RunSecurityContext, content string, resources []ResourceRef, untraceable bool) *MessageSecurityMeta {
-	meta := &MessageSecurityMeta{
+func newMessageSecurityWithTrace(sec *RunSecurityContext, content string, resources []types.ResourceRef, untraceable bool) *types.MessageSecurityMeta {
+	meta := &types.MessageSecurityMeta{
 		Sanitized:   true,
-		ContentSHA:  contentSHA(content),
+		ContentSHA:  guard.ContentSHA(content),
 		Resources:   resources,
 		Untraceable: untraceable,
 	}
@@ -294,12 +294,6 @@ func maskTextOrRaw(sec *RunSecurityContext, text string) string {
 		return text
 	}
 	return sec.Masker.MaskText(text)
-}
-
-// contentSHA 返回内容摘要（只用于一致性校验，不可逆）。
-func contentSHA(content string) string {
-	sum := sha256.Sum256([]byte(content))
-	return hex.EncodeToString(sum[:])[:16]
 }
 
 // SanitizeSessionContext 净化落库的会话上下文（schemas/tables）。

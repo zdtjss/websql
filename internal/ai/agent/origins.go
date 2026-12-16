@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"websql/internal/ai/agent/types"
 	appperm "websql/internal/app/permission"
 )
 
@@ -17,11 +18,11 @@ import (
 //
 // 返回的 map 只包含「来源可确定」的输出列；来源不明的列不会出现在 map 中，
 // 由 MaskQueryResult 在存在生效规则时按 redact 处理。
-func resolveOutputColumnOrigins(sql, payload string, scope *PermissionScope) map[string]ResourceRef {
+func resolveOutputColumnOrigins(sql, payload string, scope *PermissionScope) map[string]types.ResourceRef {
 	if scope == nil {
 		return nil
 	}
-	var out QueryOutput
+	var out types.QueryOutput
 	if err := json.Unmarshal([]byte(payload), &out); err != nil {
 		return nil
 	}
@@ -29,7 +30,7 @@ func resolveOutputColumnOrigins(sql, payload string, scope *PermissionScope) map
 }
 
 // resolveColumnOriginsForNames 按输出列名解析来源（供导出表格等非 JSON 场景使用）。
-func resolveColumnOriginsForNames(sql string, names []string, scope *PermissionScope) map[string]ResourceRef {
+func resolveColumnOriginsForNames(sql string, names []string, scope *PermissionScope) map[string]types.ResourceRef {
 	if scope == nil {
 		return nil
 	}
@@ -46,7 +47,7 @@ func resolveColumnOriginsForNames(sql string, names []string, scope *PermissionS
 		byName[strings.ToLower(c.ColumnName)] = c
 	}
 
-	origins := make(map[string]ResourceRef, len(names))
+	origins := make(map[string]types.ResourceRef, len(names))
 	for _, name := range names {
 		key := strings.ToLower(name)
 		c, ok := byAlias[key]
@@ -60,7 +61,7 @@ func resolveColumnOriginsForNames(sql string, names []string, scope *PermissionS
 		if schema == "" {
 			schema = scope.SchemaName
 		}
-		origins[name] = ResourceRef{
+		origins[name] = types.ResourceRef{
 			ConnID: scope.ConnID,
 			Schema: schema,
 			Table:  c.TableName,

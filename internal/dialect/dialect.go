@@ -9,8 +9,6 @@ import (
 	"unicode/utf8"
 	"websql/internal/logger"
 
-	"slices"
-
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
@@ -147,19 +145,24 @@ var SQL_DIALECT = map[string]map[string]string{
 	},
 }
 
-var ConvertColHandler = map[string]func(colType *string, val *any, overSign bool) *any{
-	"mysql": func(colType *string, val *any, overSign bool) *any {
+// ConvertColHandler 按方言把驱动返回的单元格值转换为 JSON 友好类型。
+// 采用值语义（入参与返回均为 any），避免每个单元格取地址导致堆逃逸。
+var ConvertColHandler = map[string]func(colType *string, val any, overSign bool) any{
+	"mysql": func(colType *string, val any, overSign bool) any {
+		if colType == nil {
+			return val
+		}
 		var v any
-		if b, ok := (*val).([]byte); ok {
+		if b, ok := val.([]byte); ok {
 			strVal := string(b)
 			switch *colType {
 			case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "BIGINT":
 				iv, err := strconv.ParseInt(strVal, 10, 64)
 				if err != nil {
-					logger.PrintErrf("MySQL INT解析失败, colType=%s, val=%s", err, *colType, strVal)
+					logger.Errorf("MySQL INT解析失败, colType=%s, val=%s, err=%v", *colType, strVal, err)
 					v = strVal
 				} else if overSign && needsPrecisionMarker(iv) {
-					v = fmt.Sprintf("s:%d", iv)
+					v = "s:" + strconv.FormatInt(iv, 10)
 				} else {
 					v = iv
 				}
@@ -168,10 +171,10 @@ var ConvertColHandler = map[string]func(colType *string, val *any, overSign bool
 			case "FLOAT", "DOUBLE":
 				fv, err := strconv.ParseFloat(strVal, 64)
 				if err != nil {
-					logger.PrintErrf("MySQL FLOAT解析失败, colType=%s, val=%s", err, *colType, strVal)
+					logger.Errorf("MySQL FLOAT解析失败, colType=%s, val=%s, err=%v", *colType, strVal, err)
 					v = strVal
 				} else if overSign && needsPrecisionMarkerFloat(fv) {
-					v = fmt.Sprintf("s:%f", fv)
+					v = "s:" + strconv.FormatFloat(fv, 'f', -1, 64)
 				} else {
 					v = fv
 				}
@@ -194,7 +197,7 @@ var ConvertColHandler = map[string]func(colType *string, val *any, overSign bool
 			default:
 				v = strVal
 			}
-		} else if t, ok := (*val).(time.Time); ok {
+		} else if t, ok := val.(time.Time); ok {
 			// parseTime=true 时驱动返回 time.Time；按列类型保留日期精度（DATE 只到日，DATETIME/TIMESTAMP 保留小数秒）
 			switch strings.ToUpper(*colType) {
 			case "DATE":
@@ -205,13 +208,16 @@ var ConvertColHandler = map[string]func(colType *string, val *any, overSign bool
 				v = formatTimeWithFraction(t)
 			}
 		} else {
-			v = *val
+			v = val
 		}
-		return &v
+		return v
 	},
-	"oracle": func(colType *string, val *any, overSign bool) *any {
+	"oracle": func(colType *string, val any, overSign bool) any {
+		if colType == nil {
+			return val
+		}
 		var v any
-		if b, ok := (*val).([]byte); ok {
+		if b, ok := val.([]byte); ok {
 			strVal := fixOracleEncoding(string(b))
 			switch *colType {
 			case "NUMBER", "FLOAT":
@@ -219,11 +225,11 @@ var ConvertColHandler = map[string]func(colType *string, val *any, overSign bool
 			case "INTEGER":
 				i, err := strconv.ParseInt(strVal, 10, 64)
 				if err != nil {
-					logger.PrintErrf("Oracle INTEGER类型解析失败", err)
+					logger.Errorf("Oracle INTEGER类型解析失败: %v", err)
 					v = strVal
 				} else {
 					if overSign && needsPrecisionMarker(i) {
-						v = fmt.Sprintf("s:%d", i)
+						v = "s:" + strconv.FormatInt(i, 10)
 					} else {
 						v = i
 					}
@@ -231,121 +237,115 @@ var ConvertColHandler = map[string]func(colType *string, val *any, overSign bool
 			default:
 				v = strVal
 			}
-		} else if t, ok := (*val).(time.Time); ok {
+		} else if t, ok := val.(time.Time); ok {
 			// 按 Oracle 列类型保留小数秒与时区偏移（TIMESTAMP WITH [LOCAL] TIME ZONE 需要显式偏移才能精确回写）
 			v = formatOracleTime(t, *colType)
-		} else if s, ok := (*val).(string); ok {
+		} else if s, ok := val.(string); ok {
 			v = fixOracleEncoding(s)
 		} else {
-			v = *val
+			v = val
 		}
-		return &v
-	}, "sqlite": func(colType *string, val *any, overSign bool) *any {
-		var v any
-		if t, ok := (*val).(time.Time); ok {
-			v = time.Time(t).Format(time.DateTime)
-		} else {
-			v = *val
+		return v
+	},
+	"sqlite": func(colType *string, val any, overSign bool) any {
+		if t, ok := val.(time.Time); ok {
+			return t.Format(time.DateTime)
 		}
-		return &v
+		return val
 	},
 }
 
-var ParseValHandler = map[string]func(colType *string, val *string) *any{
-	"mysql": func(colType *string, val *string) *any {
-		if slices.Contains([]string{"float", "double", "datetime", "timestamp", "date", "decimal", "int", "bigint", "smallint", "tinyint", "bit"}, *colType) && (*val) == "" {
-			var empty any
-			return &empty
+// mysqlEmptyValColTypes MySQL 空字符串需按 NULL 处理列类型集合（原每次调用都分配字面量切片）。
+var mysqlEmptyValColTypes = map[string]bool{
+	"float": true, "double": true, "datetime": true, "timestamp": true, "date": true,
+	"decimal": true, "int": true, "bigint": true, "smallint": true, "tinyint": true, "bit": true,
+}
+
+// ParseValHandler 按方言把用户输入字符串解析为驱动参数（值语义）。
+var ParseValHandler = map[string]func(colType *string, val string) any{
+	"mysql": func(colType *string, val string) any {
+		if colType == nil {
+			return val
 		}
-		var retVal any
-		switch *colType {
-		case "float", "double", "decimal", "numeric":
-			f, err := strconv.ParseFloat(*val, 64)
-			if err != nil {
-				logger.PrintErrf("MySQL ParseVal FLOAT解析失败", err)
-				var r any = *val
-				return &r
-			}
-			retVal = f
-		case "int", "bigint", "smallint", "mediumint", "tinyint":
-			f, err := strconv.ParseFloat(*val, 64)
-			if err != nil {
-				logger.PrintErrf("MySQL ParseVal INT解析失败", err)
-				var r any = *val
-				return &r
-			}
-			retVal = int64(f)
-		case "datetime", "timestamp", "date":
-			var r any = normalizeDateTimeVal(*val)
-			return &r
-		case "bit":
-			if len(*val) >= 3 && (*val)[0:2] == "b'" {
-				b, err := strconv.ParseBool((*val)[2:3])
-				if err != nil {
-					logger.PrintErrf("MySQL ParseVal BIT解析失败", err)
-					var r any = *val
-					return &r
-				}
-				retVal = b
-			} else {
-				f, err := strconv.ParseBool(*val)
-				if err != nil {
-					logger.PrintErrf("MySQL ParseVal BOOL解析失败", err)
-					var r any = *val
-					return &r
-				}
-				retVal = f
-			}
-		default:
-			var r any = *val
-			return &r
-		}
-		return &retVal
-	},
-	"oracle": func(colType *string, val *string) *any {
-		if slices.Contains([]string{"NUMBER", "TIMESTAMP(6)"}, *colType) && (*val) == "" {
+		if mysqlEmptyValColTypes[*colType] && val == "" {
 			return nil
 		}
-		var retVal any
+		switch *colType {
+		case "float", "double", "decimal", "numeric":
+			f, err := strconv.ParseFloat(val, 64)
+			if err != nil {
+				logger.Errorf("MySQL ParseVal FLOAT解析失败: %v", err)
+				return val
+			}
+			return f
+		case "int", "bigint", "smallint", "mediumint", "tinyint":
+			f, err := strconv.ParseFloat(val, 64)
+			if err != nil {
+				logger.Errorf("MySQL ParseVal INT解析失败: %v", err)
+				return val
+			}
+			return int64(f)
+		case "datetime", "timestamp", "date":
+			return normalizeDateTimeVal(val)
+		case "bit":
+			if len(val) >= 3 && val[0:2] == "b'" {
+				b, err := strconv.ParseBool(val[2:3])
+				if err != nil {
+					logger.Errorf("MySQL ParseVal BIT解析失败: %v", err)
+					return val
+				}
+				return b
+			}
+			f, err := strconv.ParseBool(val)
+			if err != nil {
+				logger.Errorf("MySQL ParseVal BOOL解析失败: %v", err)
+				return val
+			}
+			return f
+		default:
+			return val
+		}
+	},
+	"oracle": func(colType *string, val string) any {
+		if colType == nil {
+			return val
+		}
+		if (*colType == "NUMBER" || *colType == "TIMESTAMP(6)") && val == "" {
+			return nil
+		}
 		switch *colType {
 		case "NUMBER", "FLOAT":
-			i, err := strconv.ParseInt(*val, 10, 64)
+			i, err := strconv.ParseInt(val, 10, 64)
 			if err != nil && strings.Contains(err.Error(), "invalid syntax") {
-				f, err := strconv.ParseFloat(*val, 64)
+				f, err := strconv.ParseFloat(val, 64)
 				if err != nil {
-					logger.PrintErrf("Oracle ParseVal NUMBER/FLOAT解析失败", err)
-					var r any = *val
-					return &r
+					logger.Errorf("Oracle ParseVal NUMBER/FLOAT解析失败: %v", err)
+					return val
 				}
-				retVal = f
-			} else if err != nil {
-				logger.PrintErrf("Oracle ParseVal NUMBER解析失败", err)
-				var r any = *val
-				return &r
-			} else {
-				retVal = i
+				return f
 			}
+			if err != nil {
+				logger.Errorf("Oracle ParseVal NUMBER解析失败: %v", err)
+				return val
+			}
+			return i
 		case "INTEGER":
-			f, err := strconv.ParseInt(*val, 10, 64)
+			f, err := strconv.ParseInt(val, 10, 64)
 			if err != nil {
-				logger.PrintErrf("Oracle ParseVal INTEGER解析失败", err)
-				var r any = *val
-				return &r
+				logger.Errorf("Oracle ParseVal INTEGER解析失败: %v", err)
+				return val
 			}
-			retVal = f
+			return f
 		case "TIMESTAMP(6)":
-			f, err := time.Parse("2006-01-02 15:04:05", normalizeDateTimeVal(*val))
+			f, err := time.Parse("2006-01-02 15:04:05", normalizeDateTimeVal(val))
 			if err != nil {
-				logger.PrintErrf("Oracle ParseVal TIMESTAMP解析失败", err)
-				var r any = *val
-				return &r
+				logger.Errorf("Oracle ParseVal TIMESTAMP解析失败: %v", err)
+				return val
 			}
-			retVal = f
+			return f
 		default:
-			var r any = *val
-			return &r
+			return val
 		}
-		return &retVal
 	},
 }
 
@@ -464,7 +464,7 @@ func convertDecimalValue(strVal string, overSign bool, tag string) any {
 	s := strings.TrimSpace(strVal)
 	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
 		if overSign && needsPrecisionMarker(i) {
-			return fmt.Sprintf("s:%d", i)
+			return "s:" + strconv.FormatInt(i, 10)
 		}
 		return i
 	}
@@ -476,7 +476,7 @@ func convertDecimalValue(strVal string, overSign bool, tag string) any {
 	}
 	f, err := strconv.ParseFloat(s, 64)
 	if err != nil {
-		logger.PrintErrf("%s数值解析失败", err, tag)
+		logger.Errorf("%s数值解析失败: %v", tag, err)
 		return strVal
 	}
 	if overSign && needsPrecisionMarkerFloat(f) {
@@ -492,7 +492,8 @@ func formatTimeWithFraction(t time.Time) string {
 	if ns == 0 {
 		return base
 	}
-	frac := strings.TrimRight(fmt.Sprintf("%09d", ns), "0")
+	// ns+1e9 恒为 10 位十进制数（首位固定为 1），切掉首位即得到 9 位零填充小数秒，避免 fmt.Sprintf 分配
+	frac := strings.TrimRight(strconv.Itoa(ns + 1_000_000_000)[1:], "0")
 	return base + "." + frac
 }
 

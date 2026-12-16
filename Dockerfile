@@ -1,5 +1,38 @@
-# 运行时镜像：前端与 Go 后端由 build.py 在本机构建后复制进来。
-# 不在镜像内克隆源码、安装 Go/Node 或重复编译，显著缩短构建时间。
+# syntax=docker/dockerfile:1
+# 多阶段构建：任一平台只需 `docker build` 即可完成 前端 + Go 后端 + 运行镜像，
+# 无需在宿主机预装 Go / Node 或提前编译 WebSql。
+
+ARG GO_VERSION=1.27
+ARG NODE_VERSION=22
+
+# ---------- 前端构建（在构建机架构上执行，避免多平台重复构建） ----------
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm-slim AS web-builder
+WORKDIR /src/web-src
+COPY web-src/package.json ./
+RUN npm install
+COPY web-src/ ./
+RUN npm run build-only
+
+# ---------- Go 后端交叉编译 ----------
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS backend-builder
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+ARG VERSION=dev
+WORKDIR /src
+# go.sum 未入库时由 go mod download 在构建阶段生成
+COPY go.mod ./
+RUN go mod download
+COPY main.go ./
+COPY internal ./internal
+COPY migrations ./migrations
+COPY AGENTS.md ./
+# AGENTS.md 通过 go:embed 嵌入二进制，构建前生成嵌入文件（与打包脚本保持一致）
+RUN cp AGENTS.md internal/ai/agent/_embedded_agents.md \
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+       go build -trimpath -ldflags "-s -w -X websql/internal/version.Version=${VERSION}" \
+       -o /out/WebSql main.go
+
+# ---------- 运行镜像 ----------
 FROM python:3.15-slim
 
 ENV TZ=Asia/Shanghai \
@@ -32,12 +65,13 @@ RUN set -eux; \
         Pillow==12.3.0 \
         pdfplumber==0.11.7
 
-COPY WebSql /app/WebSql
-COPY static /app/static
+COPY --from=backend-builder /out/WebSql /app/WebSql
+COPY --from=web-builder /src/web-src/dist/ /app/static/
 COPY skills /app/skills
 COPY migrations /app/migrations
 COPY AGENTS.md /app/AGENTS.md
-COPY .docker-config.json /app/config.json
+# 默认配置使用 SQLite 管理库，开箱即可运行；生产部署请挂载自定义 config.json 并替换 aesKey
+COPY docker/config.json /app/config.json
 
 RUN chmod +x /app/WebSql \
     && mkdir -p /app/data /app/logs /app/exports

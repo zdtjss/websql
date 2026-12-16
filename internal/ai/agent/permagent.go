@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"websql/internal/ai/agent/guard"
 	system "websql/internal/app/system"
 
 	"github.com/cloudwego/eino/adk"
@@ -237,7 +238,7 @@ func callPermissionAgent(ctx context.Context, permAgent tool.BaseTool, sql, tool
 	}
 
 	startTime := time.Now()
-	log.Printf("[PermAgent] 开始权限检查 - tool=%s, sql{%s}\n", toolName, safeSQLSummary(sql))
+	log.Printf("[PermAgent] 开始权限检查 - tool=%s, sql{%s}\n", toolName, guard.SafeSQLSummary(sql))
 
 	result, err := invokable.InvokableRun(ctx, string(inputJSON))
 	elapsed := time.Since(startTime)
@@ -250,7 +251,7 @@ func callPermissionAgent(ctx context.Context, permAgent tool.BaseTool, sql, tool
 
 	decision, err := unmarshalPermDecision(result)
 	if err != nil {
-		log.Printf("[PermAgent] 结果解析失败 - tool=%s, duration=%v, err=%v, raw{%s}\n", toolName, elapsed, err, safeTextSummary(result))
+		log.Printf("[PermAgent] 结果解析失败 - tool=%s, duration=%v, err=%v, raw{%s}\n", toolName, elapsed, err, guard.SafeTextSummary(result))
 		return nil, fmt.Errorf("parse permission agent result failed: %w", err)
 	}
 
@@ -327,7 +328,7 @@ func (m *PermToolCallLoggingMiddleware) WrapInvokableToolCall(
 		if ic, ok := ctx.Value(contextKeyIteration{}).(*int); ok && ic != nil {
 			iterNum = *ic
 		}
-		argsPreview := safeTextSummary(argumentsInJSON)
+		argsPreview := guard.SafeTextSummary(argumentsInJSON)
 		log.Printf("[PermAgentTool] 开始调用 - iter=%d, name=%s, callID=%s, args{%s}\n",
 			iterNum, tCtx.Name, tCtx.CallID, argsPreview)
 

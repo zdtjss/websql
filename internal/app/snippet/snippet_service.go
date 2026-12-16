@@ -5,6 +5,7 @@ import (
 	"log"
 	"strings"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/pkg/idgen"
 	"websql/internal/pkg/lazyinit"
@@ -36,7 +37,7 @@ var defaultSnippet = &lazyinit.Holder[SnippetService]{}
 
 func getDefaultSnippet() SnippetService {
 	return defaultSnippet.Get(func() SnippetService {
-		repo := NewSnippetRepo(getDB())
+		repo := NewSnippetRepo(dbaccess.Get())
 		if err := repo.EnsureTable(); err != nil {
 			log.Printf("[Snippet] 自动建表失败: %v", err)
 		}

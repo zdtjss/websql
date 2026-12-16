@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"websql/internal/ai/agent/export"
+	"websql/internal/ai/agent/guard"
 	admin "websql/internal/app/admin"
 	system "websql/internal/app/system"
 	"websql/internal/config"
@@ -90,12 +91,6 @@ func mockChatServer(t *testing.T, toolArgs string) (*httptest.Server, *atomic.In
 func setupIntegrationDB(t *testing.T) *sqlx.DB {
 	t.Helper()
 	db := setupGoldenDB(t)
-	Init(db)
-	system.Init(db)
-	t.Cleanup(func() {
-		Init(nil)
-		system.Init(nil)
-	})
 	for _, stmt := range []string{
 		`create table if not exists t_ai_session (
 			id text primary key, user_id text, title text, messages text,
@@ -192,7 +187,7 @@ func TestResumeStream_ExecutedAfterApprovalReportsToolStatusExecuted(t *testing.
 	sec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
 		Scopes: map[string]*PermissionScope{"c1": scope},
-		Masker: NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
+		Masker: guard.NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
 	}
 	sec.ScopeDigest = sec.computeScopeDigest()
 
@@ -300,7 +295,7 @@ func TestRunStream_ExecSQLDeniedEmitsToolStatusDenied(t *testing.T) {
 	sec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
 		Scopes: map[string]*PermissionScope{"c1": scope},
-		Masker: NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
+		Masker: guard.NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
 	}
 	sec.ScopeDigest = sec.computeScopeDigest()
 
@@ -370,7 +365,7 @@ func TestRunStream_PersistedAssistantToolCallsAreUntraceable(t *testing.T) {
 	sec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
 		Scopes: map[string]*PermissionScope{"c1": scope},
-		Masker: NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
+		Masker: guard.NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
 	}
 	sec.ScopeDigest = sec.computeScopeDigest()
 
@@ -493,7 +488,7 @@ func TestRunStream_ExportHTMLMasksSensitiveContentAndArtifactIsPaged(t *testing.
 	sec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
 		Scopes: map[string]*PermissionScope{"c1": scope},
-		Masker: NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
+		Masker: guard.NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
 	}
 	sec.ScopeDigest = sec.computeScopeDigest()
 
@@ -574,7 +569,7 @@ func TestRunStream_ExportHTMLMasksSensitiveContentAndArtifactIsPaged(t *testing.
 	auditCtx := &export.AuditCtx{
 		ConnID: "c1", UserID: "u1", SessionID: "it-export",
 		Guard: func(context.Context) error { return nil },
-		Mask:  func(_ context.Context, text string) string { return NewNoopMasker().MaskText(text) },
+		Mask:  func(_ context.Context, text string) string { return guard.NewNoopMasker().MaskText(text) },
 	}
 	artifact, err := export.NewGetExportArtifactFunc(auditCtx)(context.Background(), &export.ExportArtifactInput{
 		File: downloadURL, IncludeOutline: true,
@@ -659,7 +654,7 @@ func TestRunStream_UserStopPersistsEmittedContent(t *testing.T) {
 	sec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
 		Scopes: map[string]*PermissionScope{"c1": scope},
-		Masker: NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
+		Masker: guard.NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
 	}
 	sec.ScopeDigest = sec.computeScopeDigest()
 
@@ -779,7 +774,7 @@ func TestRunStream_ClientDisconnectPersistsEmittedContent(t *testing.T) {
 	sec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
 		Scopes: map[string]*PermissionScope{"c1": scope},
-		Masker: NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
+		Masker: guard.NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
 	}
 	sec.ScopeDigest = sec.computeScopeDigest()
 

@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"websql/internal/pkg/safego"
-
-	"github.com/gin-gonic/gin"
 )
 
 // dailyRotateWriter 按天切换日志文件，文件名格式 <prefix>-YYYY-MM-DD.log。
@@ -21,8 +19,13 @@ type dailyRotateWriter struct {
 	prefix      string
 	maxAgeDays  int
 	currentDate string // "2006-01-02"
+	currentDay  int    // year*1000 + yday，热路径只做整数比较，避免每条日志格式化日期
 	currentFile *os.File
 	mu          sync.Mutex
+}
+
+func dayKey(t time.Time) int {
+	return t.Year()*1000 + t.YearDay()
 }
 
 // Init 在启动最早阶段调用，初始化按天轮转日志：
@@ -47,10 +50,9 @@ func Init(logDir, prefix string, maxAgeDays int) {
 		log.Printf("[Logger] 打开日志文件失败: %v，回退到 stderr", err)
 		return
 	}
+	// 访问日志（chi RequestLogger）与业务日志统一写 log.Default()，此处重定向即落轮转文件
 	log.SetOutput(w)
 	log.SetFlags(log.Ldate | log.Ltime | log.Lshortfile)
-	gin.DefaultWriter = w
-	gin.DefaultErrorWriter = w
 
 	w.cleanOldLogs()
 	if maxAgeDays > 0 {
@@ -73,6 +75,7 @@ func (w *dailyRotateWriter) openToday() error {
 		return err
 	}
 	w.currentDate = today
+	w.currentDay = dayKey(time.Now())
 	w.currentFile = f
 	return nil
 }
@@ -82,9 +85,11 @@ func (w *dailyRotateWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	today := time.Now().Format("2006-01-02")
-	if today != w.currentDate {
-		if err := w.rotateLocked(today); err != nil {
+	now := time.Now()
+	day := dayKey(now)
+	if day != w.currentDay {
+		today := now.Format("2006-01-02")
+		if err := w.rotateLocked(today, day); err != nil {
 			// 切换失败时兜底写 stderr，避免日志丢失阻塞调用方
 			fmt.Fprintf(os.Stderr, "[Logger] 切换日志文件失败: %v\n", err)
 			return os.Stderr.Write(p)
@@ -97,7 +102,7 @@ func (w *dailyRotateWriter) Write(p []byte) (int, error) {
 }
 
 // rotateLocked 关闭旧文件并打开新日期文件，调用方持有 w.mu。
-func (w *dailyRotateWriter) rotateLocked(today string) error {
+func (w *dailyRotateWriter) rotateLocked(today string, day int) error {
 	if w.currentFile != nil {
 		w.currentFile.Close()
 		w.currentFile = nil
@@ -108,9 +113,10 @@ func (w *dailyRotateWriter) rotateLocked(today string) error {
 		return err
 	}
 	w.currentDate = today
+	w.currentDay = day
 	w.currentFile = f
 	// 切换时清理过期日志
-	go w.cleanOldLogs()
+	safego.GoWithName("log-cleaner", w.cleanOldLogs)
 	return nil
 }
 
@@ -157,17 +163,14 @@ func PrintErr(err error) {
 	}
 }
 
-func PrintErrf(format string, err error, msg ...any) {
-	if err == nil {
-		return
-	}
-	if len(msg) == 0 {
-		log.Printf(format+" err : %s\n", err.Error())
+// Errorf 标准格式化日志输出（替代非标准的 PrintErrf 签名）。
+func Errorf(format string, args ...any) {
+	log.Printf(format, args...)
+}
 
-	} else {
-		msg = append(msg, err.Error())
-		log.Printf(format+" err : %s\n", msg...)
-	}
+// Error 输出一条错误日志（参数为 fmt.Sprint 语义，避免内容含 % 时被当作格式串）。
+func Error(args ...any) {
+	log.Println(args...)
 }
 
 func PanicErr(err error) {

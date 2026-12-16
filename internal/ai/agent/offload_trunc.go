@@ -14,6 +14,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 
 	"github.com/cloudwego/eino/adk/middlewares/reduction"
 	"github.com/cloudwego/eino/schema"
@@ -52,9 +54,9 @@ func queryTruncHandler(ctx context.Context, detail *reduction.ToolDetail) (*redu
 	if !ok || len(text) <= reductionMaxLengthForTrunc {
 		return &reduction.TruncResult{NeedTrunc: false}, nil
 	}
-	recordAgentMetric("ai_truncated_result_total", "query_data")
+	guard.RecordAgentMetric("ai_truncated_result_total", "query_data")
 
-	var out QueryOutput
+	var out types.QueryOutput
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
 		return fallbackTruncResult(ctx, detail, text, "query_data"), nil
 	}
@@ -111,7 +113,7 @@ func readFileTruncHandler(ctx context.Context, detail *reduction.ToolDetail) (*r
 	if !ok || len(text) <= reductionMaxLengthForTrunc {
 		return &reduction.TruncResult{NeedTrunc: false}, nil
 	}
-	recordAgentMetric("ai_truncated_result_total", "read_file_data")
+	guard.RecordAgentMetric("ai_truncated_result_total", "read_file_data")
 
 	var out ReadFileDataOutput
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
@@ -191,7 +193,7 @@ func schemaTruncHandler(ctx context.Context, detail *reduction.ToolDetail) (*red
 	if !ok || len(text) <= reductionMaxLengthForTrunc {
 		return &reduction.TruncResult{NeedTrunc: false}, nil
 	}
-	recordAgentMetric("ai_truncated_result_total", "get_table_schema")
+	guard.RecordAgentMetric("ai_truncated_result_total", "get_table_schema")
 	var out SchemaOutput
 	if err := json.Unmarshal([]byte(text), &out); err != nil || out.Schema == "" {
 		return fallbackTruncResult(ctx, detail, text, "get_table_schema"), nil
@@ -247,7 +249,7 @@ func fallbackTruncResult(ctx context.Context, detail *reduction.ToolDetail, text
 	}
 }
 
-func buildQueryTruncNotice(out QueryOutput, filePath string) string {
+func buildQueryTruncNotice(out types.QueryOutput, filePath string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "查询结果较大（%d 行），已按行落盘到 %q。\n", len(out.Data), filePath)
 	fmt.Fprintf(&b, "列：%s\n", strings.Join(out.Columns, ", "))
@@ -288,7 +290,7 @@ func buildTableTruncNotice(out ReadFileDataOutput, filePath string) string {
 }
 
 // summarizeQueryColumns 生成紧凑列统计（数值 min/max、空值数、distinct 上限）。
-func summarizeQueryColumns(out QueryOutput) string {
+func summarizeQueryColumns(out types.QueryOutput) string {
 	if len(out.Data) == 0 {
 		return ""
 	}

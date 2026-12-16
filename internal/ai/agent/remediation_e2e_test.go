@@ -2,12 +2,14 @@ package agent
 
 import (
 	"testing"
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 )
 
 // TestMaskRulesFromManagementDB_RedactUnknownOriginExportColumn 端到端验证导出脱敏链路：
-// 规则来自管理库 t_data_mask_rule（经 MaskerProvider 刷新），
+// 规则来自管理库 t_data_mask_rule（经 guard.MaskerProvider 刷新），
 // 列来源经生产解析函数 resolveColumnOriginsForNames 判定，
-// 最终由 DataMasker.MaskTable 决定落盘内容。
+// 最终由 guard.DataMasker.MaskTable 决定落盘内容。
 //
 // 回归目标：
 //   - F-11：聚合/表达式列（LENGTH(id) AS salary，库内并无 salary 输出列来源），
@@ -35,15 +37,15 @@ func TestMaskRulesFromManagementDB_RedactUnknownOriginExportColumn(t *testing.T)
 		if _, err := db.Exec(`delete from t_data_mask_rule where id in ('rule-phone','rule-salary')`); err != nil {
 			t.Fatalf("清理规则失败：%v", err)
 		}
-		if err := GetMaskerProvider().Refresh(); err != nil {
+		if err := guard.GetMaskerProvider().Refresh(); err != nil {
 			t.Fatalf("恢复脱敏快照失败：%v", err)
 		}
 	}()
 
-	if err := GetMaskerProvider().Refresh(); err != nil {
+	if err := guard.GetMaskerProvider().Refresh(); err != nil {
 		t.Fatalf("加载脱敏规则失败：%v", err)
 	}
-	masker := GetMaskerProvider().Get()
+	masker := guard.GetMaskerProvider().Get()
 	if masker == nil {
 		t.Fatal("脱敏器不可用")
 	}
@@ -96,14 +98,14 @@ func TestMaskRulesFromManagementDB_KnownOriginKeepsGranularity(t *testing.T) {
 		if _, err := db.Exec(`delete from t_data_mask_rule where id = 'rule-nickname'`); err != nil {
 			t.Fatalf("清理规则失败：%v", err)
 		}
-		if err := GetMaskerProvider().Refresh(); err != nil {
+		if err := guard.GetMaskerProvider().Refresh(); err != nil {
 			t.Fatalf("恢复脱敏快照失败：%v", err)
 		}
 	}()
-	if err := GetMaskerProvider().Refresh(); err != nil {
+	if err := guard.GetMaskerProvider().Refresh(); err != nil {
 		t.Fatalf("加载脱敏规则失败：%v", err)
 	}
-	masker := GetMaskerProvider().Get()
+	masker := guard.GetMaskerProvider().Get()
 	if masker == nil {
 		t.Fatal("脱敏器不可用")
 	}
@@ -117,7 +119,7 @@ func TestMaskRulesFromManagementDB_KnownOriginKeepsGranularity(t *testing.T) {
 		t.Fatalf("命中规则的已知列应被 redact，实际 %q", out[0][0])
 	}
 	// 未命中规则列名的普通列（SELECT * 中的 cid 类列）不应被抹除
-	keep := masker.MaskTable([]string{"昵称", "备注"}, [][]string{{"小张", "普通备注"}}, map[string]ResourceRef{}, []string{"users"})
+	keep := masker.MaskTable([]string{"昵称", "备注"}, [][]string{{"小张", "普通备注"}}, map[string]types.ResourceRef{}, []string{"users"})
 	if keep[0][0] != "小张" || keep[0][1] != "普通备注" {
 		t.Fatalf("与规则列无关的输出列不应被改写：%v", keep[0])
 	}
@@ -129,29 +131,29 @@ func TestMaskRulesFromManagementDB_KnownOriginKeepsGranularity(t *testing.T) {
 // 同时保留对已配规则表上来源不明列的 fail-closed。
 func TestMaskTable_IgnoreRulesOnUnrelatedTables(t *testing.T) {
 	key := []byte("01234567890123456789012345678901")
-	m, err := NewDataMasker([]MaskRule{
-		{ConnID: "c1", Schema: "s1", Table: "customers", Column: "salary", Action: MaskRedact},
+	m, err := guard.NewDataMasker([]guard.MaskRule{
+		{ConnID: "c1", Schema: "s1", Table: "customers", Column: "salary", Action: guard.MaskRedact},
 	}, key, "v1")
 	if err != nil {
 		t.Fatalf("构建脱敏器失败：%v", err)
 	}
-	if !m.ruleCoversColumn([]string{"customers"}, "salary") {
+	if !m.RuleCoversColumn([]string{"customers"}, "salary") {
 		t.Fatal("列名命中参查表规则时应返回 true")
 	}
-	if m.ruleCoversColumn([]string{"orders"}, "salary") {
+	if m.RuleCoversColumn([]string{"orders"}, "salary") {
 		t.Fatal("规则只在无关表上时应返回 false")
 	}
-	if m.ruleCoversColumn([]string{"orders"}, "cnt") {
+	if m.RuleCoversColumn([]string{"orders"}, "cnt") {
 		t.Fatal("与规则列无关时应返回 false")
 	}
-	if !m.ruleCoversColumn(nil, "salary") {
+	if !m.RuleCoversColumn(nil, "salary") {
 		t.Fatal("调用方未提供表名时应退回全局列名匹配")
 	}
-	got := m.MaskTable([]string{"订单数"}, [][]string{{"240"}}, map[string]ResourceRef{}, []string{"orders"})
+	got := m.MaskTable([]string{"订单数"}, [][]string{{"240"}}, map[string]types.ResourceRef{}, []string{"orders"})
 	if got[0][0] != "240" {
 		t.Fatalf("无关表规则不应影响本表聚合列：%q", got[0][0])
 	}
-	redacted := m.MaskTable([]string{"salary"}, [][]string{{"88000"}}, map[string]ResourceRef{}, []string{"s1.customers"})
+	redacted := m.MaskTable([]string{"salary"}, [][]string{{"88000"}}, map[string]types.ResourceRef{}, []string{"s1.customers"})
 	if redacted[0][0] == "88000" {
 		t.Fatalf("限定表名命中规则时仍应整列 redact：%q", redacted[0][0])
 	}

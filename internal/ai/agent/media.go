@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"websql/internal/ai/agent/guard"
 	system "websql/internal/app/system"
 
 	"github.com/cloudwego/eino/schema"
@@ -55,8 +56,8 @@ func providerSupportsVideoPart(provider string) bool {
 
 // newMediaInjector 按当前选中模型的能力与 provider 创建注入器。
 func newMediaInjector(modelID, userID string) *mediaInjector {
-	caps := resolveModelCapabilities(modelID)
-	allowVideo := caps[CapVideo]
+	caps := guard.ResolveModelCapabilities(modelID)
+	allowVideo := caps[guard.CapVideo]
 	if allowVideo {
 		if cfg := system.GetSelectedModelConfig(modelID); cfg != nil && !providerSupportsVideoPart(cfg.Provider) {
 			log.Printf("[Media] provider=%s 不支持视频 part，本轮不注入视频 - model=%s\n", cfg.Provider, cfg.Model)
@@ -65,7 +66,7 @@ func newMediaInjector(modelID, userID string) *mediaInjector {
 	}
 	return &mediaInjector{
 		userID:     userID,
-		allowImage: caps[CapVision],
+		allowImage: caps[guard.CapVision],
 		allowVideo: allowVideo,
 		budget:     maxMediaInjectBytes,
 		injected:   make(map[string]bool),

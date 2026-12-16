@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"websql/internal/ai/agent/types"
 )
 
 // permmw_test.go 覆盖 F-27 的工具状态上报判定：
@@ -16,8 +17,8 @@ func TestIsPermissionDenial(t *testing.T) {
 		want bool
 	}{
 		{"nil 不是拒绝", nil, false},
-		{"权限错误是拒绝", &PermissionError{Message: "无权访问所选连接", Objects: []string{"c2"}}, true},
-		{"包装后的权限错误仍是拒绝", fmt.Errorf("工具执行失败: %w", &PermissionError{Message: "能力不足"}), true},
+		{"权限错误是拒绝", &types.PermissionError{Message: "无权访问所选连接", Objects: []string{"c2"}}, true},
+		{"包装后的权限错误仍是拒绝", fmt.Errorf("工具执行失败: %w", &types.PermissionError{Message: "能力不足"}), true},
 		{"安全上下文缺失是拒绝", fmt.Errorf("build run security: %w", ErrSecurityScope), true},
 		{"SQL 运行错误不是拒绝", errors.New("SQL logic error: no such table: t_history (1)"), false},
 		{"语法错误不是拒绝", errors.New("near \"SETT\": syntax error"), false},

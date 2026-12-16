@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"websql/internal/ai/agent/guard"
 	"websql/internal/app/admin"
 	"websql/internal/app/system"
 )
@@ -48,7 +49,7 @@ func TestRunStream_ExecSQLTableDeniedEmitsToolStatusDenied(t *testing.T) {
 	sec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
 		Scopes: map[string]*PermissionScope{"c1": scope},
-		Masker: NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
+		Masker: guard.NewNoopMasker(), Revision: admin.CurrentPermissionRevision(),
 	}
 	sec.ScopeDigest = sec.computeScopeDigest()
 

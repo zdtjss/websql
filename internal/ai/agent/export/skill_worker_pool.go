@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"websql/internal/config"
+	"websql/internal/pkg/safego"
 )
 
 const (
@@ -435,11 +436,11 @@ func (p *skillWorkerPool) spawn() (*skillWorker, error) {
 		done:     make(chan struct{}),
 		lastUsed: time.Now(),
 	}
-	go w.readLoop(stdout)
-	go func() {
+	safego.GoWithName("skill-worker-read", func() { w.readLoop(stdout) })
+	safego.GoWithName("skill-worker-wait", func() {
 		_ = cmd.Wait()
 		close(w.done)
-	}()
+	})
 
 	// 握手：确认解释器可用且协议版本匹配，失败则视为 worker 不可用（可安全回退）。
 	select {
@@ -487,7 +488,7 @@ func (p *skillWorkerPool) prewarm() {
 	if p.minWarm <= 0 {
 		return
 	}
-	go func() {
+	safego.GoWithName("skill-worker-prewarm", func() {
 		for i := 0; i < p.minWarm; i++ {
 			p.mu.Lock()
 			if p.total >= p.max || p.disabled {
@@ -514,7 +515,7 @@ func (p *skillWorkerPool) prewarm() {
 			p.mu.Unlock()
 		}
 		log.Printf("[SkillWorker] 预热完成 - warm=%d", p.minWarm)
-	}()
+	})
 }
 
 // reapLoop 空闲回收：保留 minWarm 个热进程，其余超过 idleTTL 的退出。

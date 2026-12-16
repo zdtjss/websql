@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"websql/internal/ai/agent/guard"
+	"websql/internal/ai/agent/types"
 	"websql/internal/audit"
 	"websql/internal/pkg/mask"
 
@@ -115,7 +117,7 @@ func userFacingError(err error) string {
 
 // pendingResourceInfo 工具调用对应的资源溯源及其完整性。
 type pendingResourceInfo struct {
-	refs     []ResourceRef
+	refs     []types.ResourceRef
 	complete bool
 }
 
@@ -123,7 +125,7 @@ type pendingResourceInfo struct {
 //
 // 安全语义：
 //   - content/thinking 为原始接收内容，只用于长度统计与重复检测，禁止落库或推给前端；
-//   - safeContent/safeThinking 为经过 OutputGuard 审计后的内容（可推送、可落库）；
+//   - safeContent/safeThinking 为经过 guard.OutputGuard 审计后的内容（可推送、可落库）；
 //   - emittedContent/emittedThinking 只记录「已推送给用户」的净化前缀，供 retract 使用。
 type streamAttempt struct {
 	content  strings.Builder
@@ -178,7 +180,7 @@ func (a *SQLAgent) processEvents(ctx context.Context, runID string, iter *adk.As
 		// 每个安全批次推送前复核权限修订号：旧 Scope 不得继续放行数据。
 		if !sec.RevisionStillValid() {
 			log.Printf("[Agent] 运行中权限变更或租约过期，终止输出 - eventIdx=%d\n", eventIdx)
-			recordSecurityEvent(StageRevision, "stream", "stop")
+			guard.RecordSecurityEvent(guard.StageRevision, "stream", "stop")
 			auditSecurityDenied("revision", "stream", "permission_revision_changed", sec.UserID)
 			flush(StreamChunk{Type: "error", Content: "权限已发生变化，本次回复已停止，请重新发起"})
 			_ = sess.CleanAndSave()
@@ -232,7 +234,7 @@ func (a *SQLAgent) processEvents(ctx context.Context, runID string, iter *adk.As
 			safe, guardErr := guardWholeText(sec, msg.Content)
 			if guardErr != nil {
 				log.Printf("[Agent] 工具结果审计失败，拒绝落库 - eventIdx=%d, err=%v\n", eventIdx, guardErr)
-				recordSecurityEvent(StageOutput, "tool_result", "deny")
+				guard.RecordSecurityEvent(guard.StageOutput, "tool_result", "deny")
 				auditSecurityDenied("output", "tool_result", "output_guard_failed", sec.UserID)
 				flush(StreamChunk{Type: "error", Content: "工具结果未通过安全检查，已停止本次生成"})
 				_ = sess.CleanAndSave()
@@ -252,7 +254,7 @@ func (a *SQLAgent) processEvents(ctx context.Context, runID string, iter *adk.As
 			safeContent, guardErr := guardWholeText(sec, msg.Content)
 			if guardErr != nil {
 				log.Printf("[Agent] 助手正文审计失败，拒绝推送 - eventIdx=%d, err=%v\n", eventIdx, guardErr)
-				recordSecurityEvent(StageOutput, "assistant", "deny")
+				guard.RecordSecurityEvent(guard.StageOutput, "assistant", "deny")
 				auditSecurityDenied("output", "assistant", "output_guard_failed", sec.UserID)
 				flush(StreamChunk{Type: "error", Content: "回复内容未通过安全检查，已停止本次生成"})
 				_ = sess.CleanAndSave()
@@ -401,9 +403,9 @@ func (a *SQLAgent) consumeToolStream(eventIdx int, mo *adk.MessageVariant, sess 
 	if guardErr != nil {
 		// fail-closed：不落库、不返回；用一个安全占位代替原始内容
 		log.Printf("[Agent] 流式工具结果审计失败 - eventIdx=%d, err=%v\n", eventIdx, guardErr)
-		recordSecurityEvent(StageOutput, "tool_result_stream", "deny")
+		guard.RecordSecurityEvent(guard.StageOutput, "tool_result_stream", "deny")
 		auditSecurityDenied("output", "tool_result_stream", "output_guard_failed", sec.UserID)
-		safe = HistoryQuarantinePlaceholder
+		safe = types.HistoryQuarantinePlaceholder
 	}
 	info := pendingResources[callID]
 	sess.AppendMessageNoSave(SessionMessage{
@@ -431,10 +433,10 @@ func (a *SQLAgent) consumeAssistantStream(runID string, eventIdx int, stream *sc
 
 	masker := sec.Masker
 	if masker == nil {
-		masker = NewNoopMasker()
+		masker = guard.NewNoopMasker()
 	}
-	contentGuard := NewOutputGuard(masker, 0)
-	thinkingGuard := NewOutputGuard(masker, 0)
+	contentGuard := guard.NewOutputGuard(masker, 0)
+	thinkingGuard := guard.NewOutputGuard(masker, 0)
 
 	// 长流式响应期间按时间节流复核权限修订号：
 	// 一次模型响应是一个事件，外层事件循环的检查覆盖不到 chunk 级推送。
@@ -442,7 +444,7 @@ func (a *SQLAgent) consumeAssistantStream(runID string, eventIdx int, stream *sc
 	var errRevisionStopped = errors.New("permission revision changed during stream")
 	failRevision := func() bool {
 		log.Printf("[Agent] 流式输出期间权限变更，终止输出 - eventIdx=%d\n", eventIdx)
-		recordSecurityEvent(StageRevision, "stream", "stop")
+		guard.RecordSecurityEvent(guard.StageRevision, "stream", "stop")
 		auditSecurityDenied("revision", "stream", "permission_revision_changed", sec.UserID)
 		flush(StreamChunk{Type: "error", Content: "权限已发生变化，本次回复已停止，请重新发起"})
 		a.Cancel(runID)
@@ -457,7 +459,7 @@ func (a *SQLAgent) consumeAssistantStream(runID string, eventIdx int, stream *sc
 	}
 
 	// push 把审计后的安全前缀写入累加器并推送。
-	push := func(guard *OutputGuard, text string, safeBuilder, emitted *strings.Builder, typ string) error {
+	push := func(guard *guard.OutputGuard, text string, safeBuilder, emitted *strings.Builder, typ string) error {
 		if checkRevision() {
 			return errRevisionStopped
 		}
@@ -474,7 +476,7 @@ func (a *SQLAgent) consumeAssistantStream(runID string, eventIdx int, stream *sc
 		return nil
 	}
 	// closeGuard 在 EOF / 流异常时释放 holdback 并推送尾部。
-	closeGuard := func(guard *OutputGuard, safeBuilder, emitted *strings.Builder, typ string) error {
+	closeGuard := func(guard *guard.OutputGuard, safeBuilder, emitted *strings.Builder, typ string) error {
 		if checkRevision() {
 			return errRevisionStopped
 		}
@@ -493,7 +495,7 @@ func (a *SQLAgent) consumeAssistantStream(runID string, eventIdx int, stream *sc
 
 	failClosed := func(err error) bool {
 		log.Printf("[Agent] 输出审计失败，丢弃未推送缓冲并终止 - eventIdx=%d, err=%v\n", eventIdx, err)
-		recordSecurityEvent(StageOutput, "guard", "deny")
+		guard.RecordSecurityEvent(guard.StageOutput, "guard", "deny")
 		auditSecurityDenied("output", "stream", "output_guard_failed", sec.UserID)
 		flush(StreamChunk{Type: "error", Content: "回复内容未通过安全检查，已停止本次生成"})
 		a.Cancel(runID)
@@ -608,7 +610,7 @@ func (a *SQLAgent) persistAttempt(att *streamAttempt, sess *Session, sec *RunSec
 		calls := mergeToolCalls(att.toolCalls)
 		// 与非流式路径一致：先登记每个 tool_call 的资源溯源，后续 tool 结果
 		// 到达时才能附带 Resources；无法逐列枚举，因此 assistant 标记为不可溯源。
-		var refs []ResourceRef
+		var refs []types.ResourceRef
 		for _, tc := range calls {
 			callRefs, complete := resourcesFromToolCall(tc.Function.Name, tc.Function.Arguments, sec)
 			if pendingResources != nil {
@@ -643,9 +645,9 @@ func (a *SQLAgent) persistAttempt(att *streamAttempt, sess *Session, sec *RunSec
 //
 // 任何一条工具结果的来源无法完整枚举（complete=false）时，调用方应保守处理：
 // 这里只负责合并，不负责决定是否可溯源；目前正文汇总只在所有来源完整时挂 refs。
-func runResourceRefs(pending map[string]pendingResourceInfo) []ResourceRef {
+func runResourceRefs(pending map[string]pendingResourceInfo) []types.ResourceRef {
 	seen := make(map[string]bool)
-	refs := make([]ResourceRef, 0, len(pending))
+	refs := make([]types.ResourceRef, 0, len(pending))
 	for _, info := range pending {
 		for _, ref := range info.refs {
 			key := ref.ConnID + "\x00" + ref.Schema + "\x00" + ref.Table

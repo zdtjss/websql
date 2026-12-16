@@ -49,10 +49,10 @@ func New(code, msg, hint string, cause error) *Error {
 
 // dbErrRule 一条分类规则：命中任一 needle 即归入该类。
 type dbErrRule struct {
-	code   string
+	code    string
 	needles []string
-	msg    string
-	hint   string
+	msg     string
+	hint    string
 }
 
 // 规则顺序即优先级：越具体越靠前。

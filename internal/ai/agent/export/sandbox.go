@@ -100,18 +100,11 @@ func cwdDir() string {
 	return cwd
 }
 
-// loadSandboxRoots 计算沙箱根目录，并确保工作区目录存在。
-// 工作区创建失败时降级到系统临时目录，保证功能可用且仍受限于沙箱。
+// loadSandboxRoots 计算沙箱根目录。
+// 工作区目录在实际写入文件时按需创建（见 openSandboxRoot/createRoot），
+// 避免仅做路径解析/读取校验时在源码或工作目录留下空数据目录。
 func loadSandboxRoots() sandboxRoots {
 	workspace := agentWorkspaceDir()
-	if err := os.MkdirAll(workspace, 0o755); err != nil {
-		fallback := filepath.Join(os.TempDir(), "websql-agent-workspace")
-		if err2 := os.MkdirAll(fallback, 0o755); err2 == nil {
-			workspace = fallback
-		} else {
-			workspace = ""
-		}
-	}
 
 	cwd := cwdDir()
 	exportsRoot := Root()
@@ -290,6 +283,91 @@ func resolveWritePathForUser(userID, p string) (string, error) {
 // resolveWritePath 是兼容旧调用/测试的入口（无用户上下文，使用全局根）。
 func resolveWritePath(p string) (string, error) {
 	return resolveWritePathForUser("", p)
+}
+
+// openSandboxRoot 找到包含 absPath 的允许根目录，并返回 os.Root 与相对根目录的路径。
+// 后续实际文件操作通过 os.Root 完成，由标准库在操作系统层阻止符号链接/路径逃逸出根目录。
+func openSandboxRoot(absPath string, roots []string, createRoot bool) (*os.Root, string, error) {
+	for _, root := range roots {
+		if !pathWithinRoot(absPath, root) {
+			continue
+		}
+		r, err := os.OpenRoot(root)
+		if err != nil && createRoot && os.IsNotExist(err) {
+			if mkErr := os.MkdirAll(root, 0o755); mkErr == nil {
+				r, err = os.OpenRoot(root)
+			}
+		}
+		if err != nil {
+			continue
+		}
+		rel, relErr := filepath.Rel(root, absPath)
+		if relErr != nil || rel == "." {
+			_ = r.Close()
+			continue
+		}
+		return r, rel, nil
+	}
+	return nil, "", fmt.Errorf("路径 %q 不在允许访问的范围内", absPath)
+}
+
+func sandboxReadRoots(userID, absPath string) []string {
+	roots := rootsForUser(userID).read
+	if sharedExportOwnedBy(absPath, userID) {
+		// 共享 exports 固定挂载在 Root() 下，仅对已登记归属当前用户的文件放行
+		roots = append(append([]string(nil), roots...), Root())
+	}
+	return roots
+}
+
+// readSandboxFile 通过 os.Root 读取已校验路径的文件内容。
+func readSandboxFile(userID, absPath string) ([]byte, error) {
+	r, rel, err := openSandboxRoot(absPath, sandboxReadRoots(userID, absPath), false)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return r.ReadFile(rel)
+}
+
+// writeSandboxFile 通过 os.Root 创建父目录并写入文件。
+func writeSandboxFile(userID, absPath string, data []byte) error {
+	r, rel, err := openSandboxRoot(absPath, rootsForUser(userID).write, true)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if dir := filepath.Dir(rel); dir != "." && dir != "" {
+		if err := r.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return r.WriteFile(rel, data, 0o644)
+}
+
+// statSandboxPath 通过 os.Root 获取已校验路径的文件信息。
+func statSandboxPath(userID, absPath string) (os.FileInfo, error) {
+	r, rel, err := openSandboxRoot(absPath, sandboxReadRoots(userID, absPath), false)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return r.Stat(rel)
+}
+
+// readDirSandbox 通过 os.Root 读取目录条目。
+func readDirSandbox(userID, dir string) ([]os.DirEntry, error) {
+	r, rel, err := openSandboxRoot(dir, rootsForUser(userID).read, false)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	f, err := r.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.ReadDir(-1)
 }
 
 // resolveSkillWritePath 允许技能脚本把产物写入共享 exports（供下载路由读取）。

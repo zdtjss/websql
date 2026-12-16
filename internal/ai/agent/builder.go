@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"websql/internal/ai/agent/export"
+	"websql/internal/ai/agent/guard"
+	promptpkg "websql/internal/ai/agent/prompt"
 	system "websql/internal/app/system"
 
 	"github.com/cloudwego/eino-ext/components/model/openai"
@@ -139,11 +141,11 @@ func NewSQLAgent(ctx context.Context, cfg *system.AIConfig, connID, dbType, dbSc
 	coreTools = append(coreTools, deferredTools...)
 	deferredTools = nil
 	log.Printf("[Agent] 工具注册完成 - visible=%d\n", len(coreTools))
-	recordAgentMetric("ai_tool_registered_total", fmt.Sprint(len(coreTools)))
-	addAgentMetricValue("ai_tool_schema_tokens", int64(countToolSchemaTokensFromBaseTools(ctx, coreTools)), "visible")
+	guard.RecordAgentMetric("ai_tool_registered_total", fmt.Sprint(len(coreTools)))
+	guard.AddAgentMetricValue("ai_tool_schema_tokens", int64(countToolSchemaTokensFromBaseTools(ctx, coreTools)), "visible")
 
 	// promptMW 从 context 读取 per-run 系统提示词，在 BeforeAgent 阶段覆盖 Instruction。
-	promptMW := NewDynamicPromptMiddleware()
+	promptMW := promptpkg.NewDynamicPromptMiddleware()
 
 	resolvedCtxTokens := cfg.MaxContextTokens
 	if resolvedCtxTokens <= 0 {
@@ -163,10 +165,10 @@ func NewSQLAgent(ctx context.Context, cfg *system.AIConfig, connID, dbType, dbSc
 	// 纯文件分析（无连接）不注册：子 agent 的取数/权限链路依赖数据库连接。
 	if connID != "" && os.Getenv("AGENT_ANALYZE_DATA") != "0" {
 		if analyzeTool, analyzeErr := buildAnalyzeDataTool(ctx, cm, connID, dbType, dbSchema, dbVersion, schemas, auditCtx, scope, permAgentTool, reductionMW, datasetMW); analyzeErr != nil {
-			recordAgentMetric("ai_analyze_data_registered", "failed")
+			guard.RecordAgentMetric("ai_analyze_data_registered", "failed")
 			log.Printf("[Agent] 创建 analyze_data 子 agent 失败，已跳过 - err=%v\n", analyzeErr)
 		} else if analyzeTool != nil {
-			recordAgentMetric("ai_analyze_data_registered", "ok")
+			guard.RecordAgentMetric("ai_analyze_data_registered", "ok")
 			coreTools = append(coreTools, analyzeTool)
 		}
 	}
@@ -175,7 +177,7 @@ func NewSQLAgent(ctx context.Context, cfg *system.AIConfig, connID, dbType, dbSc
 	//   - BeforeAgent / BeforeModelRewriteState / AfterModelRewriteState：按注册顺序正序执行
 	//   - 工具包裹（Wrap*ToolCall）：handlers[0] 在最外层
 	handlers := []adk.ChatModelAgentMiddleware{
-		// DynamicPromptMiddleware 必须最先注册：在每次 Run 前将 RunStream 按请求构建的
+		// promptpkg.DynamicPromptMiddleware 必须最先注册：在每次 Run 前将 RunStream 按请求构建的
 		// 系统提示词（含 tableContext / 上传文件 / 历史引导等 per-run 上下文）覆盖到 Instruction。
 		// Agent 构造期不再设置 Instruction，避免与动态提示词双份注入。
 		promptMW,
@@ -190,7 +192,7 @@ func NewSQLAgent(ctx context.Context, cfg *system.AIConfig, connID, dbType, dbSc
 	handlers = append(handlers,
 		// ToolErrorRecovery 必须包在权限/审批/Skill 守卫之外：
 		// 工具返回 error 时 eino ToolsNode 会让整次 Run 以错误结束（compose/tool_node.go），
-		// 权限拒绝（PermissionError）若不转换为工具结果，用户看到的是「AI 处理出错」，
+		// 权限拒绝（types.PermissionError）若不转换为工具结果，用户看到的是「AI 处理出错」，
 		// 模型也无法向用户解释缺少哪张表/哪个字段的权限。中断信号（审批）会原样透传。
 		&ToolErrorRecoveryMiddleware{},
 	)
@@ -233,7 +235,7 @@ func NewSQLAgent(ctx context.Context, cfg *system.AIConfig, connID, dbType, dbSc
 	agent, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
 		Name:        "SQLAgent",
 		Description: "专业 SQL 助手，支持跨库查询、多 Schema 数据组合分析、数据导入导出和报告生成",
-		// Instruction 留空：系统提示词按请求动态构建，由 DynamicPromptMiddleware
+		// Instruction 留空：系统提示词按请求动态构建，由 promptpkg.DynamicPromptMiddleware
 		// 在 BeforeAgent 阶段注入（见 promptmw.go）。避免构造期静态 Instruction
 		// 与运行期动态提示词双份发送、以及 tableContext 缺失导致的矛盾描述。
 		Instruction: "",

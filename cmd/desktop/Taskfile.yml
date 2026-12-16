@@ -79,7 +79,7 @@ tasks:
       - copy:migrations
       - generate:syso
     cmds:
-      - go build -ldflags="-s -w -H windowsgui -X internal/version.Version={{.VERSION}}" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe .
+      - go build -ldflags="-s -w -H windowsgui -X websql/internal/version.Version={{.VERSION}}" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe .
     env:
       CGO_ENABLED: "1"
 

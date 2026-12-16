@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"testing"
+	"websql/internal/ai/agent/guard"
 )
 
 // contextguard_test.go 对齐整改计划 §9.1 的「重点新增测试文件」清单：
@@ -21,7 +22,7 @@ func newContextGuardSec() *RunSecurityContext {
 	sec := &RunSecurityContext{
 		Profile: ProfileWebRemote, UserID: "u1", DefaultConnID: "c1",
 		Scopes: map[string]*PermissionScope{"c1": newContextGuardScope()},
-		Masker: NewNoopMasker(),
+		Masker: guard.NewNoopMasker(),
 	}
 	sec.ScopeDigest = "digest-ctx"
 	return sec

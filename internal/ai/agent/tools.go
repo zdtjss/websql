@@ -14,10 +14,13 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/ai/agent/dataset"
 	"websql/internal/ai/agent/fileparse"
+	"websql/internal/ai/agent/guard"
 	"websql/internal/ai/agent/sqlutil"
+	"websql/internal/ai/agent/types"
 	admin "websql/internal/app/admin"
 	connpkg "websql/internal/app/conn"
 	appperm "websql/internal/app/permission"
@@ -106,32 +109,6 @@ type QueryInput struct {
 	// MaxRows 模型根据分析场景主动请求的读取行数；服务端仍有硬上限。
 	MaxRows int `json:"maxRows,omitempty"`
 }
-type QueryOutput struct {
-	Columns []string         `json:"columns"`
-	Data    []map[string]any `json:"data,omitempty"`
-	Count   int              `json:"count"`
-	// ReturnedRows 本次返回给模型的行数
-	ReturnedRows int `json:"returnedRows,omitempty"`
-	// RowCount 本次结果行数；truncated=true 时为 0（总数未知，需另行 COUNT）；
-	// 物化为数据集后为数据集总行数。
-	RowCount int `json:"rowCount,omitempty"`
-	// TotalKnown 为 true 时 RowCount/TotalRows 才是可用的总行数。
-	TotalKnown bool `json:"totalKnown,omitempty"`
-	// TotalRows 仅数据集物化时填充，表示数据集总行数。
-	TotalRows int `json:"totalRows,omitempty"`
-	// EstimatedBytes 结果集序列化后的估算字节数
-	EstimatedBytes int `json:"estimatedBytes,omitempty"`
-	// Truncated 是否因服务端安全上限而截断
-	Truncated bool `json:"truncated,omitempty"`
-	// HasMore 是否还有未返回的数据
-	HasMore bool `json:"hasMore,omitempty"`
-	// DatasetID 大结果物化后的数据集句柄（P2）
-	DatasetID string `json:"datasetId,omitempty"`
-	// Sample 数据集物化时返回的少量样本
-	Sample []map[string]any `json:"sample,omitempty"`
-	// Notice 截断/降级/继续取数提示
-	Notice string `json:"notice,omitempty"`
-}
 type ExecInput struct {
 	SQL    string `json:"sql" jsonschema:"required"`
 	ConnID string `json:"connId,omitempty"`
@@ -182,22 +159,11 @@ type CurrentDateInfoOutput struct {
 	DateTime string `json:"dateTime"`
 }
 
-// openManagedConn 仅测试可替换：数据库不可达时 database.GetConn 会 panic。
-var openManagedConn = func(param *database.DBParam) *sqlx.DB { return database.GetConn(param) }
+// openManagedConn 仅测试可替换：直接透传 database.GetConn 的连接结果与错误。
+var openManagedConn = func(param *database.DBParam) (*sqlx.DB, error) { return database.GetConn(param) }
 
-// safeGetConn 返回连接与驱动类型，并把连接 panic 转为错误。
-//
-// 背景：database.GetConn 在 sqlx.Open/PingContext 失败时直接 panic；而提示词构建与
-// 工具执行发生在 SSE 响应头已写出之后，gin recovery 无法再返回正常响应，
-// 用户看到的是断流而不是“连接不可用”。
+// safeGetConn 返回连接与驱动类型；连接失败以 error 返回（不再依赖 panic 传播）。
 func safeGetConn(connId, userId string) (conn *sqlx.DB, dbType string, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			conn, dbType = nil, ""
-			err = fmt.Errorf("数据库连接不可用：%v", r)
-			log.Printf("[Tool] 获取连接 panic 已恢复 - connId=%s, err=%v\n", connId, r)
-		}
-	}()
 	if connId == "" {
 		return nil, "", nil
 	}
@@ -218,20 +184,24 @@ func safeGetConn(connId, userId string) (conn *sqlx.DB, dbType string, err error
 	if cfg.Pwd != nil && cfg.DbType != "sqlite" {
 		decoded, decErr := crypto.AESDecode(*cfg.Pwd)
 		if decErr != nil {
-			logger.PrintErrf("连接密码解密失败: %s", decErr, cfg.Id)
+			logger.Errorf("连接密码解密失败: connId=%s, err=%v", cfg.Id, decErr)
 		} else {
 			pwd = decoded
 		}
 	}
-	conn = openManagedConn(&database.DBParam{
+	conn, err = openManagedConn(&database.DBParam{
 		Id: cfg.Id, Name: deref(cfg.Name), DbType: cfg.DbType,
 		User: deref(cfg.User), Pwd: pwd, Url: deref(cfg.Url),
 	})
+	if err != nil {
+		log.Printf("[Tool] 获取连接失败 - connId=%s, err=%v\n", connId, err)
+		return nil, cfg.DbType, fmt.Errorf("数据库连接不可用：%w", err)
+	}
 	return conn, cfg.DbType, nil
 }
 
 func connAccessDenied(connId string) error {
-	return &PermissionError{Message: "无权访问所选连接", Objects: []string{connId}}
+	return &types.PermissionError{Message: "无权访问所选连接", Objects: []string{connId}}
 }
 
 // GetConn 保留旧签名：内部经 safeGetConn 将 panic 转为 nil 返回，
@@ -273,7 +243,7 @@ func loadConnCfgCached(connID string) (*connpkg.ConnCfg, error) {
 		}
 	}
 	var cfg connpkg.ConnCfg
-	if err := getDB().Get(&cfg, "select * from t_conn where id = ?", connID); err != nil {
+	if err := dbaccess.Get().Get(&cfg, "select * from t_conn where id = ?", connID); err != nil {
 		return nil, err
 	}
 	connCfgCache.Store(connID, &connCfgCacheEntry{cfg: cfg, loadedAt: time.Now()})
@@ -284,7 +254,7 @@ func loadConnCfgCached(connID string) (*connpkg.ConnCfg, error) {
 // connDBVersion 返回连接保存的数据库版本；拿不到时返回空字符串。
 // 方言兼容性判断必须在版本未知时选择最保守的写法，不能默认高版本。
 func connDBVersion(connID string) string {
-	if connID == "" || getDBOrNil() == nil {
+	if connID == "" || dbaccess.GetOrNil() == nil {
 		return ""
 	}
 	cfg, err := loadConnCfgCached(connID)
@@ -332,14 +302,14 @@ func resolveConnID(defaultConnID, connID string, connLookup map[string]string) s
 	return connID
 }
 
-func NewQueryFunc(connId string, schemas []SchemaRef, auditCtx *ExecAuditCtx, userId string) func(ctx context.Context, input *QueryInput) (*QueryOutput, error) {
+func NewQueryFunc(connId string, schemas []SchemaRef, auditCtx *ExecAuditCtx, userId string) func(ctx context.Context, input *QueryInput) (*types.QueryOutput, error) {
 	connLookup := buildConnLookup(schemas)
 	schemaNames := buildSchemaNames(schemas)
-	return func(ctx context.Context, input *QueryInput) (*QueryOutput, error) {
+	return func(ctx context.Context, input *QueryInput) (*types.QueryOutput, error) {
 		startTime := time.Now()
 		auditCtx := auditCtx.ForRun(ctx)
 		targetConnID := resolveConnID(connId, input.ConnID, connLookup)
-		log.Printf("[Tool:query_data] connId=%s sql{%s}\n", targetConnID, safeSQLSummary(input.SQL))
+		log.Printf("[Tool:query_data] connId=%s sql{%s}\n", targetConnID, guard.SafeSQLSummary(input.SQL))
 		conn, dbType := GetConn(targetConnID, userId)
 		if conn == nil {
 			msg := fmt.Sprintf("db conn not found: %s", targetConnID)
@@ -447,7 +417,7 @@ func NewQueryFunc(connId string, schemas []SchemaRef, auditCtx *ExecAuditCtx, us
 						cols, _ := altRows.Columns()
 						data, truncated, err := database.GetResultRowsLimited(altConn.DriverName(), altRows, readLimit)
 						if err != nil {
-							logger.PrintErrf("查询数据失败", err)
+							logger.Errorf("查询数据失败: %v", err)
 							return nil, fmt.Errorf("query failed: %w", err)
 						}
 						recordQueryAudit(auditCtx, input.SQL, altConnID, "success", len(data), int(time.Since(startTime).Milliseconds()), "")
@@ -459,7 +429,7 @@ func NewQueryFunc(connId string, schemas []SchemaRef, auditCtx *ExecAuditCtx, us
 								if encoded, marshalErr := json.Marshal(out); marshalErr == nil {
 									mw := &PermissionMiddleware{Scope: altScope}
 									if filtered, filterErr := mw.applyQueryResultFilterMasked(ctx, input.SQL, string(encoded), appperm.ExtractTablesFromSQL(input.SQL)); filterErr == nil {
-										var filteredOut QueryOutput
+										var filteredOut types.QueryOutput
 										if json.Unmarshal([]byte(filtered), &filteredOut) == nil {
 											out = &filteredOut
 										}
@@ -481,7 +451,7 @@ func NewQueryFunc(connId string, schemas []SchemaRef, auditCtx *ExecAuditCtx, us
 		cols, _ := rows.Columns()
 		data, truncated, err := database.GetResultRowsLimited(conn.DriverName(), rows, readLimit)
 		if err != nil {
-			logger.PrintErrf("查询数据失败", err)
+			logger.Errorf("查询数据失败: %v", err)
 			return nil, fmt.Errorf("query failed: %w", err)
 		}
 		recordQueryAudit(auditCtx, input.SQL, targetConnID, "success", len(data), int(time.Since(startTime).Milliseconds()), "")
@@ -582,7 +552,7 @@ func mustRunSecurity(ctx context.Context) *RunSecurityContext {
 // authorizeAltConnQuery 用目标连接的 Scope 校验自动路由 SQL 的表/列权限。
 func authorizeAltConnQuery(sec *RunSecurityContext, connID, sql string) error {
 	if sec == nil {
-		return &PermissionError{Message: "缺少运行安全上下文，已拒绝跨连接自动路由"}
+		return &types.PermissionError{Message: "缺少运行安全上下文，已拒绝跨连接自动路由"}
 	}
 	scope, err := sec.ScopeFor(connID)
 	if err != nil {
@@ -591,11 +561,11 @@ func authorizeAltConnQuery(sec *RunSecurityContext, connID, sql string) error {
 	tables := appperm.ExtractTablesFromSQL(sql)
 	for _, table := range tables {
 		if !scope.IsTableRefAllowed(table) {
-			return &PermissionError{Message: "自动路由目标连接无表权限", Objects: []string{table}}
+			return &types.PermissionError{Message: "自动路由目标连接无表权限", Objects: []string{table}}
 		}
 	}
 	if len(tables) == 0 && !scope.SkipChecks() && !appperm.IsVerifiedNoResourceQuery(sql) {
-		return &PermissionError{Message: "无法确认 SQL 的数据访问范围，已拒绝自动路由", Objects: []string{connID}}
+		return &types.PermissionError{Message: "无法确认 SQL 的数据访问范围，已拒绝自动路由", Objects: []string{connID}}
 	}
 	if err := authorizeColumnsInSQL(scope, sql, tables, columnCheckOptions{RequireKnownOrigin: true}); err != nil {
 		return err
@@ -614,14 +584,27 @@ func authorizeAltConnQuery(sec *RunSecurityContext, connID, sql string) error {
 //
 // 区别于 extractSchemaFromSQL（后者可能从配置/会话中推断 schema），
 // 本函数是**纯静态**文本分析，避免误判。
-func extractExplicitSchemaFromSQL(sql string) string {
-	cleaned := sqlutil.StripSQLComments(sql)
-	// 三段式：schema.table
-	re := regexp.MustCompile(`(?i)\b(?:FROM|JOIN|UPDATE|INSERT\s+INTO|DELETE\s+FROM|MERGE\s+INTO)\s+(?:` +
+// 包级正则（并发安全），避免每次调用重复编译。
+var (
+	explicitSchemaRE = regexp.MustCompile(`(?i)\b(?:FROM|JOIN|UPDATE|INSERT\s+INTO|DELETE\s+FROM|MERGE\s+INTO)\s+(?:` +
 		"`" + `([A-Za-z_][A-Za-z0-9_]*)` + "`" + `\s*\.\s*` + "`" + `[A-Za-z_][A-Za-z0-9_]*` + "`" + `|` +
 		`"([A-Za-z_][A-Za-z0-9_]*)"\s*\.\s*"([A-Za-z_][A-Za-z0-9_]*)"` + `|` +
 		`([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*))`)
-	matches := re.FindAllStringSubmatch(cleaned, -1)
+
+	tableNamesFromSQLRE = regexp.MustCompile(`(?i)\b(?:FROM|JOIN)\s+(?:` +
+		"`" + `([^` + "`" + `]+)` + "`" + `|` +
+		`"([^"]+)"|` +
+		`\[([^\]]+)\]|` +
+		`([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*))`)
+
+	qualifyBareTableRE = regexp.MustCompile(`(?i)\b(FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	pageMarkerRE       = regexp.MustCompile(`----- 第 (\d+) 页 -----`)
+)
+
+func extractExplicitSchemaFromSQL(sql string) string {
+	cleaned := sqlutil.StripSQLComments(sql)
+	// 三段式：schema.table
+	matches := explicitSchemaRE.FindAllStringSubmatch(cleaned, -1)
 	for _, m := range matches {
 		// 第一个非空 capture group 就是 schema（capture 1/2/4 都是 schema 部分）
 		for i := 1; i < len(m); i++ {
@@ -643,11 +626,7 @@ func extractExplicitSchemaFromSQL(sql string) string {
 // 用于判断一条 SQL 是否引用了多个不同 schema，从而精确判断是否为跨库操作。
 func extractAllExplicitSchemasFromSQL(sql string) []string {
 	cleaned := sqlutil.StripSQLComments(sql)
-	re := regexp.MustCompile(`(?i)\b(?:FROM|JOIN|UPDATE|INSERT\s+INTO|DELETE\s+FROM|MERGE\s+INTO)\s+(?:` +
-		"`" + `([A-Za-z_][A-Za-z0-9_]*)` + "`" + `\s*\.\s*` + "`" + `[A-Za-z_][A-Za-z0-9_]*` + "`" + `|` +
-		`"([A-Za-z_][A-Za-z0-9_]*)"\s*\.\s*"([A-Za-z_][A-Za-z0-9_]*)"` + `|` +
-		`([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*))`)
-	matches := re.FindAllStringSubmatch(cleaned, -1)
+	matches := explicitSchemaRE.FindAllStringSubmatch(cleaned, -1)
 	seen := make(map[string]bool)
 	var schemas []string
 	for _, m := range matches {
@@ -671,57 +650,54 @@ func extractAllExplicitSchemasFromSQL(sql string) []string {
 // isSQLFunctionOrKeyword 检查一个标识符是否是 SQL 内置函数名或关键字。
 // 这些如果出现在 "FROM func_name.something" 的位置，不应被当做 schema 前缀。
 // 典型误判场景：复杂 SQL 中的 CTE 名、系统函数等。
+// sqlFunctionsAndKeywords 包级只读集合，避免每次调用重新构造约 110 项 map。
+var sqlFunctionsAndKeywords = map[string]bool{
+	// 聚合函数
+	"COUNT": true, "SUM": true, "AVG": true, "MIN": true, "MAX": true,
+	"GROUP_CONCAT": true, "LISTAGG": true, "STRING_AGG": true,
+	// 窗口函数
+	"ROW_NUMBER": true, "RANK": true, "DENSE_RANK": true, "NTILE": true,
+	"LAG": true, "LEAD": true, "FIRST_VALUE": true, "LAST_VALUE": true,
+	"PERCENTILE_CONT": true, "PERCENTILE_DISC": true, "CUME_DIST": true,
+	"PERCENT_RANK": true,
+	// 字符串函数
+	"CONCAT": true, "SUBSTR": true, "SUBSTRING": true, "TRIM": true,
+	"UPPER": true, "LOWER": true, "REPLACE": true, "LENGTH": true,
+	"CHAR_LENGTH": true, "INSTR": true, "LOCATE": true, "LPAD": true, "RPAD": true,
+	// 日期函数
+	"DATE": true, "DATETIME": true, "TIMESTAMP": true, "NOW": true,
+	"SYSDATE": true, "SYSTIMESTAMP": true, "DATE_FORMAT": true,
+	"DATE_ADD": true, "DATE_SUB": true, "DATEDIFF": true, "DATEADD": true,
+	"TO_DATE": true, "TO_CHAR": true, "TO_TIMESTAMP": true,
+	"YEAR": true, "MONTH": true, "DAY": true, "HOUR": true, "MINUTE": true, "SECOND": true,
+	// 数值函数
+	"ABS": true, "CEIL": true, "CEILING": true, "FLOOR": true, "ROUND": true,
+	"MOD": true, "POWER": true, "SQRT": true, "SIGN": true, "TRUNC": true,
+	// 转换函数
+	"CAST": true, "CONVERT": true, "COALESCE": true, "NVL": true, "NVL2": true,
+	"IFNULL": true, "ISNULL": true, "NULLIF": true, "DECODE": true,
+	// 条件函数
+	"IF": true, "IIF": true, "CASE": true, "WHEN": true,
+	// 系统内置 schema（不应被当做用户 schema）
+	"DUAL": true, "INFORMATION_SCHEMA": true, "SYS": true, "SYSTEM": true,
+	"MYSQL": true, "PERFORMANCE_SCHEMA": true, "PG_CATALOG": true,
+	// SQL 关键字（可能被解析器误匹配）
+	"SELECT": true, "FROM": true, "WHERE": true, "GROUP": true, "ORDER": true,
+	"HAVING": true, "LIMIT": true, "OFFSET": true, "UNION": true, "ALL": true,
+	"EXISTS": true, "NOT": true, "AND": true, "OR": true, "AS": true,
+	"SET": true, "VALUES": true, "INTO": true, "TABLE": true, "INDEX": true,
+	"LEFT": true, "RIGHT": true, "INNER": true, "OUTER": true, "CROSS": true,
+	"NATURAL": true, "ON": true, "USING": true, "LATERAL": true,
+}
+
 func isSQLFunctionOrKeyword(name string) bool {
-	sqlFunctionsAndKeywords := map[string]bool{
-		// 聚合函数
-		"COUNT": true, "SUM": true, "AVG": true, "MIN": true, "MAX": true,
-		"GROUP_CONCAT": true, "LISTAGG": true, "STRING_AGG": true,
-		// 窗口函数
-		"ROW_NUMBER": true, "RANK": true, "DENSE_RANK": true, "NTILE": true,
-		"LAG": true, "LEAD": true, "FIRST_VALUE": true, "LAST_VALUE": true,
-		"PERCENTILE_CONT": true, "PERCENTILE_DISC": true, "CUME_DIST": true,
-		"PERCENT_RANK": true,
-		// 字符串函数
-		"CONCAT": true, "SUBSTR": true, "SUBSTRING": true, "TRIM": true,
-		"UPPER": true, "LOWER": true, "REPLACE": true, "LENGTH": true,
-		"CHAR_LENGTH": true, "INSTR": true, "LOCATE": true, "LPAD": true, "RPAD": true,
-		// 日期函数
-		"DATE": true, "DATETIME": true, "TIMESTAMP": true, "NOW": true,
-		"SYSDATE": true, "SYSTIMESTAMP": true, "DATE_FORMAT": true,
-		"DATE_ADD": true, "DATE_SUB": true, "DATEDIFF": true, "DATEADD": true,
-		"TO_DATE": true, "TO_CHAR": true, "TO_TIMESTAMP": true,
-		"YEAR": true, "MONTH": true, "DAY": true, "HOUR": true, "MINUTE": true, "SECOND": true,
-		// 数值函数
-		"ABS": true, "CEIL": true, "CEILING": true, "FLOOR": true, "ROUND": true,
-		"MOD": true, "POWER": true, "SQRT": true, "SIGN": true, "TRUNC": true,
-		// 转换函数
-		"CAST": true, "CONVERT": true, "COALESCE": true, "NVL": true, "NVL2": true,
-		"IFNULL": true, "ISNULL": true, "NULLIF": true, "DECODE": true,
-		// 条件函数
-		"IF": true, "IIF": true, "CASE": true, "WHEN": true,
-		// 系统内置 schema（不应被当做用户 schema）
-		"DUAL": true, "INFORMATION_SCHEMA": true, "SYS": true, "SYSTEM": true,
-		"MYSQL": true, "PERFORMANCE_SCHEMA": true, "PG_CATALOG": true,
-		// SQL 关键字（可能被解析器误匹配）
-		"SELECT": true, "FROM": true, "WHERE": true, "GROUP": true, "ORDER": true,
-		"HAVING": true, "LIMIT": true, "OFFSET": true, "UNION": true, "ALL": true,
-		"EXISTS": true, "NOT": true, "AND": true, "OR": true, "AS": true,
-		"SET": true, "VALUES": true, "INTO": true, "TABLE": true, "INDEX": true,
-		"LEFT": true, "RIGHT": true, "INNER": true, "OUTER": true, "CROSS": true,
-		"NATURAL": true, "ON": true, "USING": true, "LATERAL": true,
-	}
 	return sqlFunctionsAndKeywords[name]
 }
 
 func extractTableNamesFromSQL(sql string) []string {
 	// 先剥离注释，避免注释里的 from/join/select 等被误识别为表名或关键字
 	cleaned := sqlutil.StripSQLComments(sql)
-	re := regexp.MustCompile(`(?i)\b(?:FROM|JOIN)\s+(?:` +
-		"`" + `([^` + "`" + `]+)` + "`" + `|` +
-		`"([^"]+)"|` +
-		`\[([^\]]+)\]|` +
-		`([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*))`)
-	matches := re.FindAllStringSubmatch(cleaned, -1)
+	matches := tableNamesFromSQLRE.FindAllStringSubmatch(cleaned, -1)
 	var tables []string
 	seen := make(map[string]bool)
 	for _, m := range matches {
@@ -757,10 +733,9 @@ func qualifyBareTableNames(sql, dbType, schema string) string {
 	}
 	// 先剥离注释，避免注释中的"FROM xxx"被误加前缀
 	cleaned := sqlutil.StripSQLComments(sql)
-	re := regexp.MustCompile(`(?i)\b(FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*)`)
 	var result strings.Builder
 	lastEnd := 0
-	for _, loc := range re.FindAllStringSubmatchIndex(cleaned, -1) {
+	for _, loc := range qualifyBareTableRE.FindAllStringSubmatchIndex(cleaned, -1) {
 		// 注意：以下索引均指向 cleaned，但写回到 result，意味着返回值
 		// 不包含原始注释（这通常是期望的：避免 SQL 含 "/* schema-1 */ SELECT 1"
 		// 然后被错误地加上 schema-2 前缀）。
@@ -797,7 +772,7 @@ func NewExecFunc(connId string, schemas []SchemaRef, auditCtx *ExecAuditCtx, use
 		startTime := time.Now()
 		auditCtx := auditCtx.ForRun(ctx)
 		targetConnID := resolveConnID(connId, input.ConnID, connLookup)
-		log.Printf("[Tool:exec_sql] sql{%s} connId=%s\n", safeSQLSummary(input.SQL), targetConnID)
+		log.Printf("[Tool:exec_sql] sql{%s} connId=%s\n", guard.SafeSQLSummary(input.SQL), targetConnID)
 		sql := strings.TrimSpace(input.SQL)
 		if sql == "" {
 			return nil, errors.New("SQL is empty")
@@ -1207,7 +1182,7 @@ func fallbackColumnInfo(conn *sqlx.DB, dbType, dbSchema, table string) string {
 	defer rows.Close()
 	data, err := database.GetResultRows(conn.DriverName(), rows)
 	if err != nil {
-		logger.PrintErrf("获取列信息失败", err)
+		logger.Errorf("获取列信息失败: %v", err)
 		return sb.String()
 	}
 	for _, row := range data {
@@ -1449,11 +1424,11 @@ func maybeMaterializeReadFile(ctx context.Context, res *fileparse.Result, input 
 	defer cancel()
 	entry, err := dataset.Default().Create(createCtx, id.UserID, id.SessionID, columns, mapped)
 	if err != nil {
-		recordAgentMetric("ai_dataset_created_total", "failed")
+		guard.RecordAgentMetric("ai_dataset_created_total", "failed")
 		out.Notice = joinNotice(out.Notice, "表格物化为数据集失败，已保留分页结果；请继续用 offset 分页或 profile 分析")
 		return
 	}
-	recordAgentMetric("ai_dataset_created_total", "ok")
+	guard.RecordAgentMetric("ai_dataset_created_total", "ok")
 	sample := out.Rows
 	if len(sample) > datasetSampleRows {
 		sample = sample[:datasetSampleRows]
@@ -2121,8 +2096,7 @@ func buildSearchMatcher(query string, regex, caseSensitive bool) (func(string) b
 }
 
 func extractPageMarkers(text string) []fileparse.Page {
-	re := regexp.MustCompile(`----- 第 (\d+) 页 -----`)
-	locs := re.FindAllStringSubmatchIndex(text, -1)
+	locs := pageMarkerRE.FindAllStringSubmatchIndex(text, -1)
 	if len(locs) == 0 {
 		return nil
 	}
@@ -2356,8 +2330,8 @@ func quoteTableRef(dbType, dbSchema, tableName string) string {
 
 // buildQueryOutput 统一构造查询结果，并显式标注截断状态。
 // 不把“服务端安全上限”写成分析建议，只告诉模型实际返回了多少、是否还有更多。
-func buildQueryOutput(columns []string, data []map[string]any, truncated bool) *QueryOutput {
-	out := &QueryOutput{
+func buildQueryOutput(columns []string, data []map[string]any, truncated bool) *types.QueryOutput {
+	out := &types.QueryOutput{
 		Columns:      columns,
 		Data:         data,
 		Count:        len(data),

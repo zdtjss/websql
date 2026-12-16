@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"websql/internal/ai/agent/export"
+	"websql/internal/ai/agent/guard"
+	promptpkg "websql/internal/ai/agent/prompt"
 	admin "websql/internal/app/admin"
 	connpkg "websql/internal/app/conn"
 	system "websql/internal/app/system"
@@ -240,19 +242,19 @@ func (a *SQLAgent) recheckSecurityBeforeRun(req ChatRequest, sec *RunSecurityCon
 	state, next, err := sec.Recheck(rebuild)
 	if err != nil || next == nil {
 		sec.RevisionUnavailable = true
-		recordDegraded("revision", "recheck_failed")
+		guard.RecordDegraded("revision", "recheck_failed")
 		log.Printf("[Agent] 运行中权限复核失败，数据工具将 fail-closed - session=%s, err=%v\n", req.SessionID, err)
 		return sec
 	}
 	switch state {
 	case RevisionShrunk:
-		recordSecurityEvent(StageRevision, "shrink", "rebuild")
+		guard.RecordSecurityEvent(guard.StageRevision, "shrink", "rebuild")
 		log.Printf("[Agent] 运行中权限已收缩，重建 Scope 并隔离受影响历史 - session=%s\n", req.SessionID)
 	case RevisionExpanded:
-		recordSecurityEvent(StageRevision, "expand", "rebuild")
+		guard.RecordSecurityEvent(guard.StageRevision, "expand", "rebuild")
 	case RevisionUnavailable:
 		next.RevisionUnavailable = true
-		recordDegraded("revision", "unavailable_in_run")
+		guard.RecordDegraded("revision", "unavailable_in_run")
 	}
 	return next
 }
@@ -381,7 +383,7 @@ func (a *SQLAgent) RunStream(ctx context.Context, runID string, req ChatRequest,
 			}
 			// 列名只作展示提示：客户端字段已在 handler 清洗，这里再清洗一次以防止
 			// 其它调用路径绕过 handler 直接构造请求。
-			columns := sanitizePromptColumns(req.ExcelData.Columns)
+			columns := promptpkg.SanitizePromptColumns(req.ExcelData.Columns)
 			sysPrompt += fmt.Sprintf("\n\n📎 用户上传了%s（fileId=%s）：\n", ftLabel, req.ExcelData.FileID)
 			if len(columns) > 0 {
 				sysPrompt += fmt.Sprintf("- 客户端报告列名：%s（仅作提示，真实列名以 read_file_data 返回为准）\n", strings.Join(columns, ", "))
@@ -434,12 +436,12 @@ func (a *SQLAgent) RunStream(ctx context.Context, runID string, req ChatRequest,
 	// 不再在输入消息中手动携带 System 消息，避免与 Instruction 双份注入。
 	// 必须在 sysPrompt 全部追加（历史引导/上传文件）完成后设置。
 	// 提示词经 context 传入（而非中间件实例字段），保证同一共享 Agent 被并发 Run 时互不干扰。
-	ctx = WithRunPrompt(ctx, sysPrompt)
+	ctx = promptpkg.WithRunPrompt(ctx, sysPrompt)
 	log.Printf("[Agent] 系统提示词已构建并注入 - len=%d\n", len(sysPrompt))
-	recordAgentMetric("ai_prompt_build_total", "main")
-	addAgentMetricValue("ai_prompt_chars_total", int64(len(sysPrompt)), "main")
-	addAgentMetricValue("ai_prompt_tokens", int64(estimateTextTokens(sysPrompt)), "main")
-	addAgentMetricValue("ai_prompt_tokens_estimated_total", int64(estimateTextTokens(sysPrompt)), "main")
+	guard.RecordAgentMetric("ai_prompt_build_total", "main")
+	guard.AddAgentMetricValue("ai_prompt_chars_total", int64(len(sysPrompt)), "main")
+	guard.AddAgentMetricValue("ai_prompt_tokens", int64(estimateTextTokens(sysPrompt)), "main")
+	guard.AddAgentMetricValue("ai_prompt_tokens_estimated_total", int64(estimateTextTokens(sysPrompt)), "main")
 
 	// 多模态媒体注入计划（图片/视频）：仅模型具备对应能力时注入，
 	// 仅覆盖最近 mediaInjectWindow 条含媒体的用户消息，同一 fileId 只注入一次。
@@ -592,8 +594,8 @@ func (a *SQLAgent) ResumeStream(ctx context.Context, runID, checkPointID string,
 	// 不注入会导致审批后的模型调用没有 system 消息（方言/权限/注入防护规则全部丢失）。
 	// 旧 checkpoint 未保存 Prompt 时按当前上下文重建，保证不会出现空 system。
 	prompt, promptSource := a.resolveResumePrompt(checkPointID, sec, binding, sess)
-	recordAgentMetric("ai_resume_prompt_total", promptSource)
-	ctx = WithRunPrompt(ctx, prompt)
+	guard.RecordAgentMetric("ai_resume_prompt_total", promptSource)
+	ctx = promptpkg.WithRunPrompt(ctx, prompt)
 	log.Printf("[Agent] resume 系统提示词已注入 - source=%s, len=%d\n", promptSource, len(prompt))
 
 	targetsAny := make(map[string]any, len(targets))
@@ -670,7 +672,7 @@ func (a *SQLAgent) resolveResumePrompt(checkPointID string, sec *RunSecurityCont
 	if prompt != "" {
 		return prompt, "rebuilt"
 	}
-	recordAgentMetric("ai_resume_without_prompt", "true")
+	guard.RecordAgentMetric("ai_resume_without_prompt", "true")
 	return "", "empty"
 }
 
@@ -797,7 +799,7 @@ func buildTools(ctx context.Context, connID, dbType, dbSchema string, schemas []
 	conn, _, connErr := safeGetConn(connID, scope.UserID)
 	if connID != "" && connErr != nil {
 		// 不能因为瞬时不可达而 panic 断流；记录降级并让工具层返回可读错误。
-		recordDegraded("conn", "unavailable")
+		guard.RecordDegraded("conn", "unavailable")
 		log.Printf("[Agent] 构建期连接不可用 - conn=%s, err=%v\n", connID, connErr)
 	}
 	// 导出工具的最小审计上下文（export 包不能反向依赖 agent 包，故做一次转换）
@@ -863,7 +865,7 @@ func buildTools(ctx context.Context, connID, dbType, dbSchema string, schemas []
 		{"export_html", exportHTMLErr},
 		{"repair_export", repairExportErr},
 	}) {
-		recordDegraded("tool", name)
+		guard.RecordDegraded("tool", name)
 		log.Printf("[Agent] 导出工具注册失败 - tool=%s\n", name)
 	}
 
@@ -876,7 +878,7 @@ func buildTools(ctx context.Context, connID, dbType, dbSchema string, schemas []
 			export.NewExportSkillFunc(exportAuditCtx),
 		)
 		if skillExportErr != nil {
-			recordDegraded("tool", "export_skill")
+			guard.RecordDegraded("tool", "export_skill")
 			log.Printf("[Agent] 导出工具注册失败 - tool=export_skill, err=%v\n", skillExportErr)
 		}
 		if skillExportTool != nil {

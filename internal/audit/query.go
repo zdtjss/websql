@@ -2,6 +2,7 @@ package audit
 
 import (
 	"websql/internal/logger"
+	"websql/internal/pkg/dbaccess"
 	"websql/internal/pkg/dberr"
 )
 
@@ -46,7 +47,7 @@ func queryAuditLogs(userID, connID, sessionID, sqlType, riskLevel, source, start
 		args = append(args, "%"+keyword+"%")
 	}
 
-	db := getDB()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return []AuditLog{}, 0, nil
 	}
@@ -58,7 +59,7 @@ func queryAuditLogs(userID, connID, sessionID, sqlType, riskLevel, source, start
 		if dberr.IsTableNotExist(err) {
 			return []AuditLog{}, 0, nil
 		}
-		logger.PrintErrf("审计日志 count 查询失败", err)
+		logger.Errorf("审计日志 count 查询失败: %v", err)
 		return nil, 0, err
 	}
 
@@ -80,7 +81,7 @@ func queryAuditLogs(userID, connID, sessionID, sqlType, riskLevel, source, start
 		if dberr.IsTableNotExist(err) {
 			return []AuditLog{}, 0, nil
 		}
-		logger.PrintErrf("审计日志查询失败", err)
+		logger.Errorf("审计日志查询失败: %v", err)
 		return nil, 0, err
 	}
 

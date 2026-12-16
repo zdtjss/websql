@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
 	logutils "websql/internal/logger"
 )
 
@@ -196,6 +197,9 @@ type Config struct {
 		// AESKey 为 16/24/32 字节密钥的 base64 编码，用于加解密连接密码与备份内容。
 		// 留空时回退到内置默认密钥（仅用于兼容存量数据，不安全，生产环境务必配置）。
 		AESKey string `json:"aesKey"`
+		// TrustedProxies 为受信反向代理的 IP/CIDR 列表。
+		// 仅远程模式生效：配置后按 X-Forwarded-For 解析客户端 IP；留空时安全默认只取 TCP 对端地址。
+		TrustedProxies []string `json:"trustedProxies"`
 	} `json:"security"`
 	AI struct {
 		Provider       string  `json:"provider"`

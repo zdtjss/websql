@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"sort"
@@ -12,15 +13,18 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"websql/internal/ai/agent/guard"
+	promptpkg "websql/internal/ai/agent/prompt"
+	"websql/internal/ai/agent/types"
+	"websql/internal/pkg/dbaccess"
 
 	admin "websql/internal/app/admin"
 	conn "websql/internal/app/conn"
 	system "websql/internal/app/system"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/idgen"
 	"websql/internal/pkg/response"
 	"websql/internal/pkg/safego"
-
-	"github.com/gin-gonic/gin"
 )
 
 const (
@@ -83,11 +87,11 @@ func NewHandler() (*Handler, error) {
 // sseStream 一次 SSE 响应的生命周期管理。
 //
 // 生命周期约束（gin 要求）：handler 返回后 gin.Context 会被回收复用，
-// 因此所有后台 goroutine 必须在 handler 返回前退出，不能再触碰 c.Writer / c.Request。
+// 因此所有后台 goroutine 必须在 handler 返回前退出，不能再触碰 w / r。
 // close() 负责：标记连接失效 → 停止心跳 → 等待后台 goroutine 退出。
 type sseStream struct {
 	wg        *writeGuard
-	writer    gin.ResponseWriter
+	writer    http.ResponseWriter
 	ctl       *http.ResponseController
 	stopCh    chan struct{}
 	bg        sync.WaitGroup
@@ -97,19 +101,19 @@ type sseStream struct {
 	runnerCancel context.CancelFunc
 }
 
-func newSSEStream(c *gin.Context) *sseStream {
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Header("X-Accel-Buffering", "no") // 关闭 Nginx 缓冲，保证流式实时性
-	c.Status(http.StatusOK)
+func newSSEStream(w http.ResponseWriter, r *http.Request) *sseStream {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no") // 关闭 Nginx 缓冲，保证流式实时性
+	w.WriteHeader(http.StatusOK)
 
-	reqCtx := c.Request.Context()
+	reqCtx := r.Context()
 	runnerCtx, runnerCancel := context.WithTimeout(reqCtx, sseRunTimeout)
 	s := &sseStream{
 		wg:           &writeGuard{},
-		writer:       c.Writer,
-		ctl:          http.NewResponseController(c.Writer),
+		writer:       w,
+		ctl:          http.NewResponseController(w),
 		stopCh:       make(chan struct{}),
 		runnerCtx:    runnerCtx,
 		runnerCancel: runnerCancel,
@@ -151,10 +155,10 @@ func newSSEStream(c *gin.Context) *sseStream {
 func (s *sseStream) write(payload string) bool {
 	return s.wg.tryWrite(func() error {
 		_ = s.ctl.SetWriteDeadline(time.Now().Add(sseWriteTimeout)) // 不支持时忽略
-		if _, err := s.writer.WriteString(payload); err != nil {
+		if _, err := io.WriteString(s.writer, payload); err != nil {
 			return err
 		}
-		s.writer.Flush()
+		_ = httpx.Flush(s.writer)
 		return nil
 	})
 }
@@ -211,30 +215,30 @@ func (s *sseStream) fail(msg string) {
 // 由 execute 返回普通提示，引导模型在同一次运行内改用 Go 原生导出工具。
 //
 // 语义：只跳过本次调用，不锁定整轮运行（用户可能只是不愿等这一次）。
-func (h *Handler) HandleSkillDegrade(c *gin.Context) {
+func (h *Handler) HandleSkillDegrade(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		SessionID string `json:"sessionId"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.SessionID) == "" {
-		response.WriteErr(c, http.StatusBadRequest, http.StatusBadRequest, "sessionId 不能为空")
+	if err := httpx.DecodeJSON(r, &req); err != nil || strings.TrimSpace(req.SessionID) == "" {
+		response.WriteErr(w, http.StatusBadRequest, http.StatusBadRequest, "sessionId 不能为空")
 		return
 	}
 
-	user := admin.GetUser(c.GetHeader("Authorization"))
+	user := admin.GetUser(r.Header.Get("Authorization"))
 	if user == nil || user.Id == "" {
-		response.WriteAuthErr(c, "未认证或认证已过期")
+		response.WriteAuthErr(w, "未认证或认证已过期")
 		return
 	}
 
 	// 与下载接口一致：无权限与不存在返回同样的提示，避免探测他人会话。
 	if err := h.sessions.CheckOwnership(req.SessionID, user.Id); err != nil {
-		response.WriteErr(c, http.StatusNotFound, http.StatusNotFound, "会话不存在或无权访问")
+		response.WriteErr(w, http.StatusNotFound, http.StatusNotFound, "会话不存在或无权访问")
 		return
 	}
 
 	degraded := RequestSkillDegrade(req.SessionID)
 	log.Printf("[SkillQueue] 用户请求降级 - session=%s, user=%s, active=%v\n", req.SessionID, user.Id, degraded)
-	response.WriteOK(c, gin.H{"degraded": degraded})
+	response.WriteOK(w, map[string]any{"degraded": degraded})
 }
 
 // runSecurityCache 缓存权限投影构建结果（30s），避免每个请求重复加载角色/权限明细。
@@ -327,13 +331,13 @@ type requestParams struct {
 	auditCtx  *ExecAuditCtx
 }
 
-func resolveRequestParams(c *gin.Context, req *ChatRequest, isResume bool) (*requestParams, error) {
+func resolveRequestParams(w http.ResponseWriter, r *http.Request, req *ChatRequest, isResume bool) (*requestParams, error) {
 	cfg := system.GetSelectedModelConfig(req.ModelId)
 	if cfg == nil {
 		return nil, errAIConfigMissing
 	}
 
-	user := admin.GetUser(c.GetHeader("Authorization"))
+	user := admin.GetUser(r.Header.Get("Authorization"))
 	if user == nil || user.Id == "" {
 		return nil, errUnauthenticated
 	}
@@ -352,11 +356,11 @@ func resolveRequestParams(c *gin.Context, req *ChatRequest, isResume bool) (*req
 	// 旧版 ExcelData 的列名/类型/行数均为客户端可控字段，进入系统提示词前必须清洗；
 	// 文件类型优先采用服务端上传元数据，避免客户端伪造类别改变模型行为。
 	if req.ExcelData != nil {
-		req.ExcelData.Columns = sanitizePromptColumns(req.ExcelData.Columns)
-		req.ExcelData.FileType = sanitizeLegacyFileType(req.ExcelData.FileType)
+		req.ExcelData.Columns = promptpkg.SanitizePromptColumns(req.ExcelData.Columns)
+		req.ExcelData.FileType = promptpkg.SanitizeLegacyFileType(req.ExcelData.FileType)
 		if meta, ok := LookupUploadedFile(req.ExcelData.FileID); ok && meta != nil {
 			if meta.FileType != "" {
-				req.ExcelData.FileType = sanitizeLegacyFileType(meta.FileType)
+				req.ExcelData.FileType = promptpkg.SanitizeLegacyFileType(meta.FileType)
 			}
 		}
 		if req.ExcelData.TotalRows < 0 {
@@ -386,7 +390,7 @@ func resolveRequestParams(c *gin.Context, req *ChatRequest, isResume bool) (*req
 
 	// 数据脱敏已按产品决策停用：数据库管理工具需要展示数据原貌。
 	// 权限过滤、审计与写操作门禁仍然生效。
-	masker := NewDisabledMasker()
+	masker := guard.NewDisabledMasker()
 	egressBlocked := false
 
 	revision := admin.CurrentPermissionRevision()
@@ -394,7 +398,7 @@ func resolveRequestParams(c *gin.Context, req *ChatRequest, isResume bool) (*req
 	if profile.RequiresRevisionLease() {
 		if _, fresh := admin.SnapshotPermissionRevision(); !fresh {
 			log.Printf("[Handler] 权限修订号不可信（租约过期），本轮禁止数据工具 - user=%s\n", user.Id)
-			recordDegraded("revision", "stale_lease")
+			guard.RecordDegraded("revision", "stale_lease")
 			revisionUnavailable = true
 		}
 	}
@@ -418,12 +422,12 @@ func resolveRequestParams(c *gin.Context, req *ChatRequest, isResume bool) (*req
 	// 输入先校验、后进入会话与模型：规范化 + 注入风险 + 写能力收缩。
 	// Resume 请求不携带新提问，不能按空输入拒绝（其安全约束由 checkpoint 快照保证）。
 	if !isResume {
-		clean, err := PreprocessQuestion(req.Question, nil)
+		clean, err := guard.PreprocessQuestion(req.Question, nil)
 		if err != nil {
-			var permErr *PermissionError
+			var permErr *types.PermissionError
 			if errors.As(err, &permErr) {
-				recordSecurityEvent(StageInput, "injection", "deny")
-				auditSecurityDenied(StageInput, "preprocess", "input_high_risk", user.Id)
+				guard.RecordSecurityEvent(guard.StageInput, "injection", "deny")
+				auditSecurityDenied(guard.StageInput, "preprocess", "input_high_risk", user.Id)
 			}
 			return nil, err
 		}
@@ -466,21 +470,21 @@ func resolveRequestParams(c *gin.Context, req *ChatRequest, isResume bool) (*req
 }
 
 // writeParamsError 在 SSE 建立前以普通 JSON 响应返回参数/鉴权错误
-func writeParamsError(c *gin.Context, err error) {
-	var permErr *PermissionError
+func writeParamsError(w http.ResponseWriter, r *http.Request, err error) {
+	var permErr *types.PermissionError
 	switch {
 	case errors.Is(err, errUnauthenticated):
-		response.WriteAuthErr(c, err.Error())
+		response.WriteAuthErr(w, err.Error())
 	case errors.Is(err, errAIConfigMissing):
-		response.WriteErr(c, http.StatusInternalServerError, 500, err.Error())
-	case errors.Is(err, ErrInputRejected):
-		response.WriteErr(c, http.StatusBadRequest, 400, "提问为空、过长或编码无效")
+		response.WriteErr(w, http.StatusInternalServerError, 500, err.Error())
+	case errors.Is(err, guard.ErrInputRejected):
+		response.WriteErr(w, http.StatusBadRequest, 400, "提问为空、过长或编码无效")
 	case errors.As(err, &permErr):
 		// 权限类错误（含无权访问所选连接、输入触发安全策略）在 SSE 建立前直接拒绝，
 		// 不进入会话与模型，避免未授权对象名进入上下文。
-		response.WriteErr(c, http.StatusForbidden, 403, permErr.Message)
+		response.WriteErr(w, http.StatusForbidden, 403, permErr.Message)
 	default:
-		response.WriteErr(c, http.StatusInternalServerError, 500, "请求处理失败")
+		response.WriteErr(w, http.StatusInternalServerError, 500, "请求处理失败")
 	}
 }
 
@@ -534,33 +538,33 @@ func (h *Handler) sessionHasFileDataSource(sessionID, userID string) bool {
 	return false
 }
 
-func (h *Handler) ChatStream(c *gin.Context) {
+func (h *Handler) ChatStream(w http.ResponseWriter, r *http.Request) {
 	var req ChatRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := httpx.DecodeJSON(r, &req); err != nil {
 		log.Printf("[Handler] 请求参数绑定失败 - err=%v\n", err)
-		response.WriteErr(c, http.StatusBadRequest, 400, "请求参数格式错误")
+		response.WriteErr(w, http.StatusBadRequest, 400, "请求参数格式错误")
 		return
 	}
 
 	isResume := len(req.InterruptIDs) > 0 && req.CheckPointID != ""
 	if isResume && req.SessionID == "" {
-		response.WriteErr(c, http.StatusBadRequest, 400, "恢复执行缺少会话 ID")
+		response.WriteErr(w, http.StatusBadRequest, 400, "恢复执行缺少会话 ID")
 		return
 	}
 
-	params, err := resolveRequestParams(c, &req, isResume)
+	params, err := resolveRequestParams(w, r, &req, isResume)
 	if err != nil {
-		writeParamsError(c, err)
+		writeParamsError(w, r, err)
 		return
 	}
 	// 未选择数据库时，允许以用户上传的文件作为唯一数据来源
 	if params.sec.Profile.Remote() && !params.sec.HasAnyAccess() &&
 		!hasFileDataSource(&req) && !h.sessionHasFileDataSource(req.SessionID, req.UserID) {
-		response.WriteErr(c, http.StatusForbidden, 403, "你没有此数据库连接的访问权限，请选择有权限的数据库或上传文件")
+		response.WriteErr(w, http.StatusForbidden, 403, "你没有此数据库连接的访问权限，请选择有权限的数据库或上传文件")
 		return
 	}
 
-	sse := newSSEStream(c)
+	sse := newSSEStream(w, r)
 	defer sse.close(false)
 
 	// 安全上下文必须在进入会话与模型之前就绪：
@@ -638,16 +642,16 @@ func (h *Handler) ChatStream(c *gin.Context) {
 	sse.close(true)
 }
 
-func (h *Handler) HandleGetSessions(c *gin.Context) {
-	user := admin.GetUser(c.GetHeader("Authorization"))
+func (h *Handler) HandleGetSessions(w http.ResponseWriter, r *http.Request) {
+	user := admin.GetUser(r.Header.Get("Authorization"))
 	if user == nil || user.Id == "" {
-		response.WriteAuthErr(c, "未认证或认证已过期")
+		response.WriteAuthErr(w, "未认证或认证已过期")
 		return
 	}
 
-	keyword := strings.TrimSpace(c.Query("keyword"))
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "0"))
+	keyword := strings.TrimSpace(httpx.Query(r, "keyword"))
+	page, _ := strconv.Atoi(httpx.DefaultQuery(r, "page", "1"))
+	pageSize, _ := strconv.Atoi(httpx.DefaultQuery(r, "pageSize", "0"))
 	if page < 1 {
 		page = 1
 	}
@@ -662,14 +666,14 @@ func (h *Handler) HandleGetSessions(c *gin.Context) {
 	total, err := countSessionsByUserID(user.Id, keyword)
 	if err != nil {
 		log.Printf("[Handler] 统计会话数量失败 - userId=%s, err=%v\n", user.Id, err)
-		response.WriteErr(c, http.StatusInternalServerError, 500, "获取会话列表失败")
+		response.WriteErr(w, http.StatusInternalServerError, 500, "获取会话列表失败")
 		return
 	}
 
 	sessions, err := listSessionsByUserIDPaged(user.Id, keyword, pageSize, offset)
 	if err != nil {
 		log.Printf("[Handler] 获取会话列表失败 - userId=%s, err=%v\n", user.Id, err)
-		response.WriteErr(c, http.StatusInternalServerError, 500, "获取会话列表失败")
+		response.WriteErr(w, http.StatusInternalServerError, 500, "获取会话列表失败")
 		return
 	}
 
@@ -681,7 +685,7 @@ func (h *Handler) HandleGetSessions(c *gin.Context) {
 		}
 		metas = append(metas, SessionMeta{ID: sess.ID, Title: title, CreatedAt: sess.CreatedAt})
 	}
-	response.WriteOK(c, gin.H{
+	response.WriteOK(w, map[string]any{
 		"sessions": metas,
 		"total":    total,
 		"page":     page,
@@ -689,29 +693,29 @@ func (h *Handler) HandleGetSessions(c *gin.Context) {
 	})
 }
 
-func (h *Handler) HandleGetSession(c *gin.Context) {
-	sessionID := c.Query("sessionId")
+func (h *Handler) HandleGetSession(w http.ResponseWriter, r *http.Request) {
+	sessionID := httpx.Query(r, "sessionId")
 	if sessionID == "" {
-		response.WriteErr(c, http.StatusBadRequest, 400, "缺少 sessionId 参数")
+		response.WriteErr(w, http.StatusBadRequest, 400, "缺少 sessionId 参数")
 		return
 	}
-	user := admin.GetUser(c.GetHeader("Authorization"))
+	user := admin.GetUser(r.Header.Get("Authorization"))
 	if user == nil || user.Id == "" {
-		response.WriteAuthErr(c, "未认证或认证已过期")
+		response.WriteAuthErr(w, "未认证或认证已过期")
 		return
 	}
 	detail, err := h.sessionDetailForDisplay(sessionID, user.Id)
 	if err != nil {
 		if errors.Is(err, ErrSessionForbidden) {
 			log.Printf("[Handler] 会话越权访问被拒绝 - sessionId=%s, userId=%s\n", sessionID, user.Id)
-			response.WriteErr(c, http.StatusForbidden, 403, "会话不存在或无权访问")
+			response.WriteErr(w, http.StatusForbidden, 403, "会话不存在或无权访问")
 			return
 		}
 		log.Printf("[Handler] 获取会话详情失败 - sessionId=%s, err=%v\n", sessionID, err)
-		response.WriteErr(c, http.StatusInternalServerError, 500, "获取会话详情失败")
+		response.WriteErr(w, http.StatusInternalServerError, 500, "获取会话详情失败")
 		return
 	}
-	response.WriteOK(c, gin.H{"session": detail})
+	response.WriteOK(w, map[string]any{"session": detail})
 }
 
 // sessionDetailForDisplay 按当前权限投影过滤历史详情。
@@ -723,7 +727,7 @@ func (h *Handler) sessionDetailForDisplay(sessionID, userID string) (*SessionDet
 	if err != nil || sessCtx == nil || len(sessCtx.Schemas) == 0 {
 		return h.sessions.GetDetail(sessionID, userID)
 	}
-	masker := NewDisabledMasker()
+	masker := guard.NewDisabledMasker()
 	egressBlocked := false
 	profile := CurrentRuntimeProfile()
 	defaultConn := sessCtx.Schemas[0].ConnID
@@ -735,7 +739,7 @@ func (h *Handler) sessionDetailForDisplay(sessionID, userID string) (*SessionDet
 		}
 		for i := range detail.Messages {
 			if detail.Messages[i].Role == "assistant" {
-				detail.Messages[i].Content = HistoryQuarantinePlaceholder
+				detail.Messages[i].Content = types.HistoryQuarantinePlaceholder
 			}
 		}
 		return detail, nil
@@ -744,35 +748,35 @@ func (h *Handler) sessionDetailForDisplay(sessionID, userID string) (*SessionDet
 	return h.sessions.GetDetailFiltered(sessionID, userID, sec)
 }
 
-func (h *Handler) HandleDeleteSession(c *gin.Context) {
-	sessionID := c.Query("sessionId")
+func (h *Handler) HandleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	sessionID := httpx.Query(r, "sessionId")
 	if sessionID == "" {
-		response.WriteErr(c, http.StatusBadRequest, 400, "缺少 sessionId 参数")
+		response.WriteErr(w, http.StatusBadRequest, 400, "缺少 sessionId 参数")
 		return
 	}
-	user := admin.GetUser(c.GetHeader("Authorization"))
+	user := admin.GetUser(r.Header.Get("Authorization"))
 	if user == nil || user.Id == "" {
-		response.WriteAuthErr(c, "未认证或认证已过期")
+		response.WriteAuthErr(w, "未认证或认证已过期")
 		return
 	}
 	if err := h.sessions.Delete(sessionID, user.Id); err != nil {
 		if errors.Is(err, ErrSessionForbidden) {
 			log.Printf("[Handler] 会话越权删除被拒绝 - sessionId=%s, userId=%s\n", sessionID, user.Id)
-			response.WriteErr(c, http.StatusForbidden, 403, "会话不存在或无权访问")
+			response.WriteErr(w, http.StatusForbidden, 403, "会话不存在或无权访问")
 			return
 		}
 		log.Printf("[Handler] 删除会话失败 - sessionId=%s, err=%v\n", sessionID, err)
-		response.WriteErr(c, http.StatusInternalServerError, 500, "删除会话失败")
+		response.WriteErr(w, http.StatusInternalServerError, 500, "删除会话失败")
 		return
 	}
-	response.WriteOK(c, gin.H{"message": "会话已删除"})
+	response.WriteOK(w, map[string]any{"message": "会话已删除"})
 }
 
 func GetDBInfo(connID string) (string, string, string) {
 	if connID == "" {
 		return "", "", ""
 	}
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		// 启动期/测试环境：提示词与权限判定不应因管理库未就绪而 panic。
 		return "", "", ""

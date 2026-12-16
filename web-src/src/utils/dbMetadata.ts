@@ -10,7 +10,7 @@
  * loadTableColumns / compareTableColumns 等未被调用的函数，避免产生死代码。
  */
 import type { AxiosResponse } from 'axios'
-import { listConn, getSyncTargets } from '@/api/conn'
+import { listUserConn, getSyncTargets } from '@/api/conn'
 import type { Connection, ListConnParams } from '@/api/conn'
 import { handleError } from './errorHandler'
 
@@ -59,22 +59,22 @@ export function unwrapResponse<T = any>(res: AxiosResponse): T {
  * @param context 错误提示上下文，默认"加载连接列表"
  */
 export async function loadConnections(
-  params: ListConnParams = { pageSize: 9999 },
+  _params: ListConnParams = { pageSize: 9999 },
   context = '加载连接列表',
 ): Promise<Connection[]> {
   try {
-    const res = await listConn(params)
-    // 不同调用点历史上有两种解包路径：SchemaCompare 直接取数组，其余取 result.data
+    // 使用普通用户可用的 /listUserConn（仅返回本人有权限的连接），
+    // /listConn2 为管理员专属，普通用户调用会 403 导致全局搜索不可用。
+    const res = await listUserConn()
     const body = (res as any)?.data
-    let list: Connection[] = []
+    let list: any[] = []
     if (Array.isArray(body)) {
       list = body
     } else if (body && Array.isArray(body.data)) {
       list = body.data
-    } else if (body && body.data && Array.isArray(body.data.data)) {
-      list = body.data.data
     }
-    return list
+    // /listUserConn 返回 connId，统一补齐 id 以兼容各调用方
+    return list.map((c) => ({ ...c, id: c.id || c.connId })) as Connection[]
   } catch (e) {
     handleError(e, context)
     return []

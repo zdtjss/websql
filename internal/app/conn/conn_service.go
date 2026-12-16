@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/app/admin"
 	"websql/internal/config"
@@ -50,7 +51,7 @@ var defaultConn = &lazyinit.Holder[ConnService]{}
 
 func getDefaultConn() ConnService {
 	return defaultConn.Get(func() ConnService {
-		return NewConnService(NewConnRepo(getDB()))
+		return NewConnService(NewConnRepo(dbaccess.Get()))
 	})
 }
 
@@ -96,6 +97,63 @@ func connErrMessage(err error) string {
 	default:
 		return "连接失败，请检查连接配置（详情见服务端日志）"
 	}
+}
+
+// connCfgCacheTTL 连接配置短缓存有效期：GetConnWithReason 几乎被所有 SQL/元数据接口调用，
+// 短缓存可消除每次请求的管理库查询；SaveConn/DeleteConn 时主动失效。
+const connCfgCacheTTL = 30 * time.Second
+
+type connCfgCacheEntry struct {
+	cfg       ConnCfg
+	expiresAt time.Time
+}
+
+var connCfgCache = struct {
+	sync.RWMutex
+	m map[string]*connCfgCacheEntry
+}{m: make(map[string]*connCfgCacheEntry)}
+
+// loadConnCfg 读取连接配置（带 30s 进程内缓存，缓存前已完成口令解密）。
+func loadConnCfg(repo ConnRepo, id string) ([]ConnCfg, error) {
+	if id == "" {
+		return []ConnCfg{}, nil
+	}
+	now := time.Now()
+	connCfgCache.RLock()
+	entry, ok := connCfgCache.m[id]
+	connCfgCache.RUnlock()
+	if ok && now.Before(entry.expiresAt) {
+		return []ConnCfg{entry.cfg}, nil
+	}
+
+	cfgList, err := repo.FindConnById(id)
+	if err != nil || len(cfgList) == 0 {
+		return cfgList, err
+	}
+	cfg := cfgList[0]
+	pwd := ""
+	if cfg.Pwd != nil && cfg.DbType != "sqlite" {
+		decoded, decErr := crypto.AESDecode(*cfg.Pwd)
+		if decErr != nil {
+			logger.Errorf("连接密码解密失败 id=%s: %v", id, decErr)
+		} else {
+			pwd = decoded
+		}
+	}
+	cfg.Pwd = &pwd
+	connCfgCache.Lock()
+	connCfgCache.m[id] = &connCfgCacheEntry{cfg: cfg, expiresAt: now.Add(connCfgCacheTTL)}
+	connCfgCache.Unlock()
+	return []ConnCfg{cfg}, nil
+}
+
+func invalidateConnCfgCache(id string) {
+	if id == "" {
+		return
+	}
+	connCfgCache.Lock()
+	delete(connCfgCache.m, id)
+	connCfgCache.Unlock()
 }
 
 // metaCacheInvalidator 由 dbops 包注册（conn → dbops 直引会形成循环依赖）。
@@ -232,8 +290,9 @@ func (s *connService) SaveConn(cfg *ConnCfg) (*ConnCfg, error) {
 		}
 	}
 
-	// 配置已变更：元数据缓存必须失效；仅当连接目标变化时才延迟替换连接池，
+	// 配置已变更：元数据缓存与连接配置短缓存必须失效；仅当连接目标变化时才延迟替换连接池，
 	// 避免「只改个名称」就把在途查询打断。
+	invalidateConnCfgCache(savedId)
 	invalidateConnMetaCache(savedId)
 	if dsnChanged {
 		database.CloseConnLater(savedId, 3*time.Second)
@@ -337,6 +396,7 @@ func (s *connService) TestDbConn(cfg *ConnCfg) (string, string, string, error) {
 // DeleteConn 删除连接配置
 // 原实现忽略删除错误，保持一致
 func (s *connService) DeleteConn(id string) {
+	invalidateConnCfgCache(id)
 	_ = s.repo.DeleteConn(id)
 	// 同步清理只读标记与 SSH 配置（含隧道），避免 id 复用时继承旧设置
 	DeleteReadOnlyFlag(id)
@@ -405,16 +465,22 @@ func (s *connService) FilterTablesByPermission(tables []*Table, connId, schema s
 		return []*Table{}
 	}
 
-	filtered := make([]*Table, 0)
+	// 一次解析角色权限，避免每张表重复 GroupPowerDetailsByRole + ResolveRolePermissions
+	byRole := admin.GroupPowerDetailsByRole(powerDetails, connId)
+	resolved := make([]*admin.RolePermResult, 0, len(byRole))
+	for _, roleDetails := range byRole {
+		resolved = append(resolved, admin.ResolveRolePermissions(roleDetails))
+	}
+
+	filtered := make([]*Table, 0, len(tables))
 	for _, table := range tables {
-		param := &admin.PowerCheckParam{
-			ConnId:     connId,
-			SchemaName: schema,
-			TableName:  table.Name,
+		hasAccess := false
+		for _, rolePerm := range resolved {
+			if rolePerm.CanAccessTable(schema, table.Name) {
+				hasAccess = true
+				break
+			}
 		}
-
-		hasAccess := checkPowerByParam(powerDetails, param)
-
 		if hasAccess {
 			filtered = append(filtered, table)
 		}
@@ -441,46 +507,36 @@ func (s *connService) GetConnWithReason(id string, authorization string) (*sqlx.
 	userPower := admin.GetUserPower(authorization)
 	if !config.IsLocalMode() {
 		if !admin.CheckConnAccess(userPower, id) {
-			logger.PrintErrf("无权访问连接: %s", nil, id)
+			logger.Errorf("无权访问连接: %s", id)
 			return nil, ErrConnNoPermission
 		}
 	}
-	cfgList, err := s.repo.FindConnById(id)
+	cfgList, err := loadConnCfg(s.repo, id)
 	if err != nil {
-		logger.PrintErrf("查询连接配置失败: %s", err, id)
+		logger.Errorf("查询连接配置失败 id=%s: %v", id, err)
 		return nil, ErrConnUnavailable
 	}
 	if len(cfgList) == 0 {
-		logger.PrintErrf("连接配置不存在: %s", nil, id)
+		logger.Errorf("连接配置不存在: %s", id)
 		return nil, ErrConnNotFound
 	}
 
-	pwd := ""
-	if cfgList[0].Pwd != nil && cfgList[0].DbType != "sqlite" {
-		decoded, decErr := crypto.AESDecode(*cfgList[0].Pwd)
-		if decErr != nil {
-			logger.PrintErrf("连接密码解密失败: %s", decErr, id)
-		} else {
-			pwd = decoded
-		}
-	}
-	cfgList[0].Pwd = &pwd
-
+	cfg := cfgList[0]
 	// SSH 隧道：配置了跳板机时把连接串换成本地转发地址；失败则拒绝连接（不回退直连）
 	rawURL := ""
-	if cfgList[0].Url != nil {
-		rawURL = *cfgList[0].Url
+	if cfg.Url != nil {
+		rawURL = *cfg.Url
 	}
-	resolvedURL, tunnelErr := ResolveConnURL(id, cfgList[0].DbType, rawURL)
+	resolvedURL, tunnelErr := ResolveConnURL(id, cfg.DbType, rawURL)
 	if tunnelErr != nil {
-		logger.PrintErrf("SSH 隧道建立失败: %s", tunnelErr, id)
+		logger.Errorf("SSH 隧道建立失败 id=%s: %v", id, tunnelErr)
 		return nil, ErrConnUnavailable
 	}
-	cfgList[0].Url = &resolvedURL
+	cfg.Url = &resolvedURL
 
-	db := database.GetConn(ConvertToDBParam(&cfgList[0]))
-	if db == nil {
-		logger.PrintErrf("数据库连接创建失败: %s", nil, id)
+	db, err := database.GetConn(ConvertToDBParam(&cfg))
+	if err != nil {
+		logger.Errorf("数据库连接创建失败: %s: %v", id, err)
 		return nil, ErrConnUnavailable
 	}
 	return db, nil
@@ -492,45 +548,33 @@ func (s *connService) GetConnNoCheck(connId string) *sqlx.DB {
 		return nil
 	}
 
-	cfgList, err := s.repo.FindConnById(connId)
+	cfgList, err := loadConnCfg(s.repo, connId)
 	if err != nil || len(cfgList) == 0 {
 		logger.PrintErr(err)
 		return nil
 	}
 
-	pwd := ""
-	if cfgList[0].Pwd != nil {
-		decoded, decErr := crypto.AESDecode(*cfgList[0].Pwd)
-		if decErr != nil {
-			logger.PrintErrf("连接密码解密失败: %s", decErr, connId)
-		} else {
-			pwd = decoded
-		}
-	}
+	cfg := cfgList[0]
+	name := strPtr(cfg.Name)
+	user := strPtr(cfg.User)
+	url := strPtr(cfg.Url)
+	pwd := strPtr(cfg.Pwd)
 
-	name := ""
-	if cfgList[0].Name != nil {
-		name = *cfgList[0].Name
-	}
-	user := ""
-	if cfgList[0].User != nil {
-		user = *cfgList[0].User
-	}
-	url := ""
-	if cfgList[0].Url != nil {
-		url = *cfgList[0].Url
-	}
-
-	resolvedURL, tunnelErr := ResolveConnURL(connId, cfgList[0].DbType, url)
+	resolvedURL, tunnelErr := ResolveConnURL(connId, cfg.DbType, url)
 	if tunnelErr != nil {
-		logger.PrintErrf("SSH 隧道建立失败: %s", tunnelErr, connId)
+		logger.Errorf("SSH 隧道建立失败 id=%s: %v", connId, tunnelErr)
 		return nil
 	}
 
-	return database.GetConn(&database.DBParam{
-		Id: cfgList[0].Id, Name: name, DbType: cfgList[0].DbType,
+	db, err := database.GetConn(&database.DBParam{
+		Id: cfg.Id, Name: name, DbType: cfg.DbType,
 		User: user, Pwd: pwd, Url: resolvedURL,
 	})
+	if err != nil {
+		logger.Errorf("数据库连接创建失败: %s: %v", connId, err)
+		return nil
+	}
+	return db
 }
 
 // ConvertToDBParam 将 ConnCfg 转换为 database.DBParam
@@ -631,7 +675,7 @@ func StartOracleVersionBackfill() {
 }
 
 func backfillOracleVersions() {
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return
 	}
@@ -766,7 +810,7 @@ func GetConnDefaultSchema(connId string) string {
 	if connId == "" {
 		return ""
 	}
-	repo := NewConnRepo(getDB())
+	repo := NewConnRepo(dbaccess.Get())
 	cfgList, err := repo.FindConnById(connId)
 	if err != nil || len(cfgList) == 0 {
 		return ""
@@ -784,7 +828,7 @@ func GetConnInfo(connId string) (name, schema string) {
 		return "", ""
 	}
 	// 管理库未初始化时返回空（审计/日志等旁路调用不得 panic 中断业务）
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return "", ""
 	}
@@ -811,7 +855,7 @@ func GetConnCfgWithPwd(connId string) (*ConnCfg, error) {
 	if connId == "" {
 		return nil, errors.New("connId 为空")
 	}
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return nil, errors.New("管理库未初始化")
 	}

@@ -8,10 +8,21 @@ import (
 	"strings"
 
 	"websql/internal/config"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
-
-	"github.com/gin-gonic/gin"
 )
+
+// crossOriginProtection 使用标准库 http.CrossOriginProtection 拦截远程模式下
+// 非安全方法（POST/PUT/DELETE 等）的跨站浏览器请求，作为手工 Origin/Host 校验的补充。
+var crossOriginProtection = func() *http.CrossOriginProtection {
+	p := http.NewCrossOriginProtection()
+	p.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("[Security] 拒绝跨站请求(Check) - origin=%s, host=%s, path=%s\n",
+			r.Header.Get("Origin"), r.Host, r.URL.Path)
+		response.WriteErr(w, http.StatusForbidden, 403, "拒绝跨站请求")
+	}))
+	return p
+}()
 
 // CORSMiddleware 跨域与跨站请求防护。
 //
@@ -27,44 +38,49 @@ import (
 //  1. 仅对同源或回环地址来源回显 CORS 头；
 //  2. 本地模式拒绝跨站请求（Origin 不可信或 Sec-Fetch-Site=cross-site）；
 //  3. 本地模式校验 Host 头只能是 IP / localhost / 单标签主机名 / .local，阻断 DNS 重绑定。
-func CORSMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		origin := c.Request.Header.Get("Origin")
-		trusted := isTrustedOrigin(origin, c.Request.Host)
+func CORSMiddleware() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := r.Header.Get("Origin")
+			trusted := isTrustedOrigin(origin, r.Host)
 
-		if origin != "" && trusted {
-			c.Header("Access-Control-Allow-Origin", origin)
-			c.Header("Access-Control-Allow-Credentials", "true")
-			c.Header("Vary", "Origin")
-		}
-		c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type")
-		c.Header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			if origin != "" && trusted {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Vary", "Origin")
+			}
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("X-Frame-Options", "DENY")
-		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
-		c.Header("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+			w.Header().Set("Cache-Control", "no-store")
 
-		if config.IsLocalMode() {
-			if !isSafeLocalHost(c.Request.Host) {
-				log.Printf("[Security] 拒绝可疑 Host（疑似 DNS 重绑定）- host=%s, ip=%s\n", c.Request.Host, c.ClientIP())
-				c.Abort()
-				response.WriteErr(c, http.StatusForbidden, 403, "非法的访问主机")
+			if config.IsLocalMode() {
+				if !isSafeLocalHost(r.Host) {
+					log.Printf("[Security] 拒绝可疑 Host（疑似 DNS 重绑定）- host=%s, ip=%s\n", r.Host, httpx.ClientIP(r))
+					response.WriteErr(w, http.StatusForbidden, 403, "非法的访问主机")
+					return
+				}
+				crossSite := r.Header.Get("Sec-Fetch-Site") == "cross-site"
+				if (origin != "" && !trusted) || crossSite {
+					log.Printf("[Security] 拒绝跨站请求 - origin=%s, host=%s, path=%s\n", origin, r.Host, r.URL.Path)
+					response.WriteErr(w, http.StatusForbidden, 403, "拒绝跨站请求")
+					return
+				}
+			} else if err := crossOriginProtection.Check(r); err != nil {
+				crossOriginProtection.Handler(next).ServeHTTP(w, r)
 				return
 			}
-			crossSite := c.Request.Header.Get("Sec-Fetch-Site") == "cross-site"
-			if (origin != "" && !trusted) || crossSite {
-				log.Printf("[Security] 拒绝跨站请求 - origin=%s, host=%s, path=%s\n", origin, c.Request.Host, c.Request.URL.Path)
-				c.Abort()
-				response.WriteErr(c, http.StatusForbidden, 403, "拒绝跨站请求")
+
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-		}
 
-		if c.Request.Method == http.MethodOptions {
-			c.AbortWithStatus(http.StatusNoContent)
-			return
-		}
+			next.ServeHTTP(w, r)
+		})
 	}
 }
 

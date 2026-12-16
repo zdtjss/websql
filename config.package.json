@@ -1,0 +1,25 @@
+{
+  "isRemote": true,
+  "security": {
+    "aesKey": "6ygjrEHO/12EStvpJHijv+6WTk5DosHMCgW8e9obkk0="
+  },
+  "db": {
+    "type": "sqlite",
+    "dsn": "./nway.sqlite3.db",
+    "maxOpenConns": 10,
+    "maxIdleConns": 3
+  },
+  "redis": {
+    "addr": "",
+    "password": "",
+    "db": 0
+  },
+  "https": {
+    "enable": false,
+    "organization": "WebSQL",
+    "commonName": "localhost"
+  },
+  "export": {
+    "dir": "./exports"
+  }
+}

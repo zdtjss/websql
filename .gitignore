@@ -14,7 +14,6 @@
 
 # Dependency directories (remove the comment below to include)
 # vendor/
-go.sum
 
 # Secrets / certificates
 nway.key
@@ -42,6 +41,7 @@ screenshots/
 __pycache__/
 
 # Build / release artifacts
+scripts/python-*-embed-amd64.zip
 /static/
 /WebSql
 /config.docker.json
@@ -54,7 +54,6 @@ build/
 .kiro/
 
 # Frontend generated
-web-src/package-lock.json
 web-src/auto-imports.d.ts
 web-src/components.d.ts
 web-src/static
@@ -73,9 +72,24 @@ internal/ai/agent/_embedded_agents.md
 
 node_modules/
 
-# 导出包测试可能因用例级 CWD 产生本地产物目录
-internal/ai/agent/export/exports/
+# 导出包测试/运行时可能因 CWD 产生的数据目录
+internal/ai/agent/data/
 internal/ai/agent/exports/
+internal/ai/agent/export/data/
+internal/ai/agent/export/exports/
+internal/ai/agent/fileparse/exports/
+internal/ai/data/
+internal/app/data/
+internal/app/exports/
+internal/app/modeler/data/
+internal/app/monitor/data/
+internal/app/sqlopt/data/
 .verify/
 .trae/
 canvases/
+web-src/package-lock.json
+go.sum
+package-lock.json
+docs/测试用例/
+migrations/mysql/
+migrations/sqlite/

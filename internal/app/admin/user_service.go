@@ -13,12 +13,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"websql/internal/pkg/dbaccess"
 
 	"websql/internal/config"
 	"websql/internal/pkg/idgen"
 	"websql/internal/pkg/jsonutil"
 	"websql/internal/pkg/lazyinit"
-	"websql/internal/pkg/safego"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -58,7 +58,7 @@ var (
 
 func getDefaultUserRepo() UserRepo {
 	return defaultUserRepoHolder.Get(func() UserRepo {
-		return NewUserRepo(getDB())
+		return NewUserRepo(dbaccess.Get())
 	})
 }
 
@@ -383,7 +383,7 @@ func ensureLastAdminUserNotDemoted(user *User) error {
 // findAdminRoleIds 返回 is_admin=1 的角色 ID 集合。
 func findAdminRoleIds() (map[string]bool, error) {
 	ids := make(map[string]bool)
-	rows, err := getDB().Query("select id from t_role where is_admin = 1")
+	rows, err := dbaccess.Get().Query("select id from t_role where is_admin = 1")
 	if err != nil {
 		return nil, err
 	}
@@ -401,7 +401,7 @@ func findAdminRoleIds() (map[string]bool, error) {
 // countAdminUsers 返回拥有管理员角色的用户数（去重）。
 func countAdminUsers() (int, error) {
 	var count int
-	err := getDB().Get(&count, `
+	err := dbaccess.Get().Get(&count, `
 		select count(distinct ur.user_id)
 		from t_user_role ur
 		join t_role r on r.id = ur.role_id
@@ -454,6 +454,9 @@ func findUserPower(userId string) []string {
 	// 内置管理员视为拥有全部连接的数据权限：与提示词/历史记录等管理员特权保持一致，
 	// 避免全新实例的 admin 进入经典视图后因 t_power 为空而看不到任何数据。
 	if isUserAdmin(userId) {
+		if ids, ok := powerCache.getPower(userId); ok {
+			return ids
+		}
 		details := findUserPowerDetails(userId)
 		ids := make([]string, 0, len(details))
 		for _, d := range details {
@@ -461,6 +464,7 @@ func findUserPower(userId string) []string {
 				ids = append(ids, d.ConnId)
 			}
 		}
+		powerCache.setPower(userId, ids)
 		return ids
 	}
 	return getDefaultUserRepo().FindUserPower(userId)
@@ -495,7 +499,7 @@ func FindUserPowerDetails(userId string) []*PowerDetail {
 // 不落库、不依赖 t_power：管理员本身已可读取连接口令并管理连接，
 // 因此数据权限按全量处理，与提示词/审计等既有管理员特权语义一致。
 func adminFullPowerDetails() []*PowerDetail {
-	db := getDBOrNil()
+	db := dbaccess.GetOrNil()
 	if db == nil {
 		return nil
 	}
@@ -551,21 +555,15 @@ var tokenCache = &tokenLocalCache{
 
 const tokenCacheTTL = 30 * time.Minute
 
-func init() {
-	safego.GoWithName("tokencache-cleanup", func() {
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			tokenCache.mu.Lock()
-			now := time.Now()
-			for k, v := range tokenCache.entries {
-				if now.After(v.expiresAt) {
-					delete(tokenCache.entries, k)
-				}
-			}
-			tokenCache.mu.Unlock()
+func (c *tokenLocalCache) cleanup() {
+	c.mu.Lock()
+	now := time.Now()
+	for k, v := range c.entries {
+		if now.After(v.expiresAt) {
+			delete(c.entries, k)
 		}
-	})
+	}
+	c.mu.Unlock()
 }
 
 func (c *tokenLocalCache) get(token string) (*User, bool) {

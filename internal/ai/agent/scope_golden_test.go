@@ -3,6 +3,7 @@ package agent
 import (
 	"sync"
 	"testing"
+	"websql/internal/pkg/dbaccess"
 
 	admin "websql/internal/app/admin"
 	"websql/internal/config"
@@ -19,7 +20,7 @@ var (
 
 // setupGoldenDB 构建一个进程级内存管理库，用于验证 BuildPermissionScope 的真实权限语义。
 //
-// 复用同一个库的原因：admin 包的用户/角色仓储是惰性单例，首次 getDB() 后固定持有该连接，
+// 复用同一个库的原因：admin 包的用户/角色仓储是惰性单例，首次 dbaccess.Get() 后固定持有该连接，
 // 多个测试各自新建库会导致后续用例读到旧库。
 func setupGoldenDB(t *testing.T) *sqlx.DB {
 	t.Helper()
@@ -46,7 +47,7 @@ func setupGoldenDB(t *testing.T) *sqlx.DB {
 				return
 			}
 		}
-		admin.Init(db)
+		dbaccess.Init(db)
 		// 测试固定为远程模式（零值 Profile 也按远程处理）
 		config.SetActive(&config.Config{IsRemote: true})
 		goldenDBInst = db

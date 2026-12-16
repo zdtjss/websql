@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"websql/internal/ai/agent/guard"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/tool"
@@ -90,7 +91,7 @@ func (m *SkillGuardMiddleware) WrapInvokableToolCall(
 		if tCtx.Name == "skill" {
 			if blocked := m.checkSkillDependencies(ctx, argumentsInJSON); blocked != "" {
 				log.Printf("[SkillGuard] 依赖检查未通过 - args{%s}, reason=%s\n",
-					safeTextSummary(argumentsInJSON), blocked)
+					guard.SafeTextSummary(argumentsInJSON), blocked)
 				// 依赖不满足时清除活跃 Skill，避免其 errorHints 串到后续场景
 				m.clearActiveSkill(ctx)
 				return blocked, nil
@@ -102,7 +103,7 @@ func (m *SkillGuardMiddleware) WrapInvokableToolCall(
 		if tCtx.Name == "exec_sql" || tCtx.Name == "query_data" {
 			if blocked := m.checkBlacklist(argumentsInJSON); blocked != "" {
 				log.Printf("[SkillGuard] 命令黑名单拦截 - tool=%s, args{%s}\n",
-					tCtx.Name, safeTextSummary(argumentsInJSON))
+					tCtx.Name, guard.SafeTextSummary(argumentsInJSON))
 				return blocked, nil
 			}
 		}
@@ -122,7 +123,7 @@ func (m *SkillGuardMiddleware) WrapStreamableToolCall(
 		if tCtx.Name == "skill" {
 			if blocked := m.checkSkillDependencies(ctx, argumentsInJSON); blocked != "" {
 				log.Printf("[SkillGuard:Stream] 依赖检查未通过 - args{%s}, reason=%s\n",
-					safeTextSummary(argumentsInJSON), blocked)
+					guard.SafeTextSummary(argumentsInJSON), blocked)
 				// 依赖不满足时清除活跃 Skill，避免其 errorHints 串到后续场景
 				m.clearActiveSkill(ctx)
 				return schema.StreamReaderFromArray([]string{blocked}), nil
@@ -134,7 +135,7 @@ func (m *SkillGuardMiddleware) WrapStreamableToolCall(
 		if tCtx.Name == "exec_sql" || tCtx.Name == "query_data" {
 			if blocked := m.checkBlacklist(argumentsInJSON); blocked != "" {
 				log.Printf("[SkillGuard:Stream] 命令黑名单拦截 - tool=%s, args{%s}\n",
-					tCtx.Name, safeTextSummary(argumentsInJSON))
+					tCtx.Name, guard.SafeTextSummary(argumentsInJSON))
 				return schema.StreamReaderFromArray([]string{blocked}), nil
 			}
 		}

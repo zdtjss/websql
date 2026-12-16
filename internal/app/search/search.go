@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -13,11 +14,11 @@ import (
 	"websql/internal/app/conn"
 	"websql/internal/dialect"
 	"websql/internal/pkg/appctx"
+	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/response"
 	"websql/internal/pkg/safego"
 	"websql/internal/pkg/sanitize"
 
-	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -49,21 +50,22 @@ type SearchResponse struct {
 	Duration       string               `json:"duration"`
 }
 
-func SearchObjects(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	schema := c.Query("schema")
-	keyword := c.Query("keyword")
-	searchType := c.DefaultQuery("searchType", "all")
+func SearchObjects(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	connId := appctx.GetConnID(r)
+	schema := httpx.Query(r, "schema")
+	keyword := httpx.Query(r, "keyword")
+	searchType := httpx.DefaultQuery(r, "searchType", "all")
 
 	if connId == "" {
-		response.WriteOK(c, map[string]any{"results": []ObjectSearchResult{}, "totalResults": 0, "query": keyword, "searchType": searchType})
+		response.WriteOK(w, map[string]any{"results": []ObjectSearchResult{}, "totalResults": 0, "query": keyword, "searchType": searchType})
 		return
 	}
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	db := conn.GetConn(connId, authorization)
 	if db == nil {
-		response.WriteOK(c, map[string]any{"results": []ObjectSearchResult{}, "totalResults": 0, "query": keyword, "searchType": searchType, "error": "连接不可用"})
+		response.WriteOK(w, map[string]any{"results": []ObjectSearchResult{}, "totalResults": 0, "query": keyword, "searchType": searchType, "error": "连接不可用"})
 		return
 	}
 	dbType := db.DriverName()
@@ -74,7 +76,7 @@ func SearchObjects(c *gin.Context) {
 	}
 
 	if strings.TrimSpace(keyword) == "" {
-		response.WriteOK(c, map[string]any{"results": []ObjectSearchResult{}, "totalResults": 0})
+		response.WriteOK(w, map[string]any{"results": []ObjectSearchResult{}, "totalResults": 0})
 		return
 	}
 
@@ -88,7 +90,7 @@ func SearchObjects(c *gin.Context) {
 		sqlTmpl, _ := dialect.SQL_DIALECT[dbType]["listTable"]
 		switch dbType {
 		case "oracle":
-			rows, _ := db.Queryx(sqlTmpl, "notexists")
+			rows, _ := db.QueryxContext(ctx, sqlTmpl, "notexists")
 			if rows != nil {
 				defer rows.Close()
 				for rows.Next() {
@@ -110,7 +112,7 @@ func SearchObjects(c *gin.Context) {
 				}
 			}
 		default:
-			rows, _ := db.Queryx(sqlTmpl, schema)
+			rows, _ := db.QueryxContext(ctx, sqlTmpl, schema)
 			if rows != nil {
 				defer rows.Close()
 				for rows.Next() {
@@ -138,7 +140,7 @@ func SearchObjects(c *gin.Context) {
 		switch dbType {
 		case "oracle":
 			sql := `SELECT B.TABLE_NAME,B.COLUMN_NAME,A.COMMENTS FROM USER_COL_COMMENTS A LEFT JOIN USER_TAB_COLUMNS B ON A.TABLE_NAME = B.TABLE_NAME AND a.COLUMN_NAME = b.COLUMN_NAME WHERE 'notexists' <> :1`
-			rows, _ := db.Queryx(sql, "notexists")
+			rows, _ := db.QueryxContext(ctx, sql, "notexists")
 			if rows != nil {
 				defer rows.Close()
 				for rows.Next() {
@@ -161,7 +163,7 @@ func SearchObjects(c *gin.Context) {
 			}
 		default:
 			sql := `SELECT TABLE_NAME, COLUMN_NAME, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND (LOWER(COLUMN_NAME) LIKE ? OR LOWER(COLUMN_COMMENT) LIKE ?)`
-			rows, err := db.Queryx(sql, schema, likeKeyword, likeKeyword)
+			rows, err := db.QueryxContext(ctx, sql, schema, likeKeyword, likeKeyword)
 			if err == nil && rows != nil {
 				defer rows.Close()
 				for rows.Next() {
@@ -185,7 +187,7 @@ func SearchObjects(c *gin.Context) {
 
 	if searchType == "all" || searchType == "index" {
 		sql := fmt.Sprintf(`SELECT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='%s' AND LOWER(INDEX_NAME) LIKE ?`, schema)
-		rows, err := db.Queryx(sql, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, likeKeyword)
 		if err == nil && rows != nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -210,7 +212,7 @@ func SearchObjects(c *gin.Context) {
 
 	if searchType == "all" || searchType == "view" {
 		sql := fmt.Sprintf(`SELECT TABLE_NAME FROM information_schema.VIEWS WHERE TABLE_SCHEMA='%s' AND LOWER(TABLE_NAME) LIKE ?`, schema)
-		rows, err := db.Queryx(sql, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, likeKeyword)
 		if err == nil && rows != nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -231,7 +233,7 @@ func SearchObjects(c *gin.Context) {
 		}
 	}
 
-	response.WriteOK(c, map[string]any{
+	response.WriteOK(w, map[string]any{
 		"results":      results,
 		"totalResults": len(results),
 		"query":        keyword,
@@ -239,22 +241,22 @@ func SearchObjects(c *gin.Context) {
 	})
 }
 
-func SearchData(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	schema := c.Query("schema")
-	keyword := c.Query("keyword")
-	maxTables := c.DefaultQuery("maxTables", "50")
-	timeout := c.DefaultQuery("timeout", "30")
+func SearchData(w http.ResponseWriter, r *http.Request) {
+	connId := appctx.GetConnID(r)
+	schema := httpx.Query(r, "schema")
+	keyword := httpx.Query(r, "keyword")
+	maxTables := httpx.DefaultQuery(r, "maxTables", "50")
+	timeout := httpx.DefaultQuery(r, "timeout", "30")
 
 	if connId == "" {
-		response.WriteOK(c, map[string]any{"results": []DataSearchResult{}, "totalResults": 0, "searchedTables": 0})
+		response.WriteOK(w, map[string]any{"results": []DataSearchResult{}, "totalResults": 0, "searchedTables": 0})
 		return
 	}
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	db := conn.GetConn(connId, authorization)
 	if db == nil {
-		response.WriteOK(c, map[string]any{"results": []DataSearchResult{}, "totalResults": 0, "searchedTables": 0, "error": "连接不可用"})
+		response.WriteOK(w, map[string]any{"results": []DataSearchResult{}, "totalResults": 0, "searchedTables": 0, "error": "连接不可用"})
 		return
 	}
 	dbType := db.DriverName()
@@ -265,14 +267,16 @@ func SearchData(c *gin.Context) {
 	}
 
 	if strings.TrimSpace(keyword) == "" {
-		response.WriteOK(c, map[string]any{"results": []DataSearchResult{}, "totalResults": 0, "searchedTables": 0})
+		response.WriteOK(w, map[string]any{"results": []DataSearchResult{}, "totalResults": 0, "searchedTables": 0})
 		return
 	}
 
 	keyword = strings.TrimSpace(keyword)
 	likeKeyword := "%" + keyword + "%"
 
-	tableList := getAllSearchTables(db, dbType, schema)
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(parseSearchInt(timeout))*time.Second)
+	defer cancel()
+	tableList := getAllSearchTables(ctx, db, dbType, schema)
 	searchCount := 0
 	results := make([]DataSearchResult, 0)
 	var mu sync.Mutex
@@ -288,15 +292,15 @@ func SearchData(c *gin.Context) {
 		if searchCount >= parseSearchInt(maxTables) {
 			break
 		}
+		// 先获取信号量再启动 goroutine，避免瞬时创建大量阻塞 goroutine
+		sem <- struct{}{}
 		searchCount++
 
-		wg.Add(1)
-		safego.GoWithName("search-table", func() {
-			defer wg.Done()
-			sem <- struct{}{}
+		wg.Go(func() {
+			defer safego.Recover("search-table")
 			defer func() { <-sem }()
 
-			colResults := searchTableData(db, schema, table, likeKeyword, keyword)
+			colResults := searchTableData(ctx, db, schema, table, likeKeyword, keyword)
 			if len(colResults) > 0 {
 				mu.Lock()
 				results = append(results, colResults...)
@@ -311,10 +315,9 @@ func SearchData(c *gin.Context) {
 		close(done)
 	})
 
-	_ = timeout
 	<-done
 
-	response.WriteOK(c, map[string]any{
+	response.WriteOK(w, map[string]any{
 		"results":        results,
 		"totalResults":   len(results),
 		"searchedTables": searchCount,
@@ -322,7 +325,7 @@ func SearchData(c *gin.Context) {
 	})
 }
 
-func searchTableData(db *sqlx.DB, schema, table, likeKeyword, keyword string) []DataSearchResult {
+func searchTableData(ctx context.Context, db *sqlx.DB, schema, table, likeKeyword, keyword string) []DataSearchResult {
 	results := make([]DataSearchResult, 0)
 
 	// 标识符白名单校验，防止 SQL 注入
@@ -331,7 +334,7 @@ func searchTableData(db *sqlx.DB, schema, table, likeKeyword, keyword string) []
 	}
 
 	colSQL := "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND DATA_TYPE IN ('varchar','char','text','longtext','mediumtext','tinytext')"
-	cols, err := db.Queryx(colSQL, schema, table)
+	cols, err := db.QueryxContext(ctx, colSQL, schema, table)
 	if err != nil {
 		return results
 	}
@@ -352,7 +355,7 @@ func searchTableData(db *sqlx.DB, schema, table, likeKeyword, keyword string) []
 	for _, col := range textCols {
 		query := fmt.Sprintf("SELECT COUNT(*) FROM `%s`.`%s` WHERE `%s` LIKE ?", schema, table, col)
 		var count int
-		err := db.Get(&count, query, likeKeyword)
+		err := db.GetContext(ctx, &count, query, likeKeyword)
 		if err != nil {
 			continue
 		}
@@ -371,14 +374,15 @@ func searchTableData(db *sqlx.DB, schema, table, likeKeyword, keyword string) []
 	return results
 }
 
-func SearchAll(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	schema := c.Query("schema")
-	keyword := c.Query("keyword")
-	searchType := c.DefaultQuery("searchType", "all")
+func SearchAll(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	connId := appctx.GetConnID(r)
+	schema := httpx.Query(r, "schema")
+	keyword := httpx.Query(r, "keyword")
+	searchType := httpx.DefaultQuery(r, "searchType", "all")
 
 	if connId == "" {
-		response.WriteOK(c, &SearchResponse{
+		response.WriteOK(w, &SearchResponse{
 			Query:         keyword,
 			SearchType:    searchType,
 			TotalResults:  0,
@@ -388,10 +392,10 @@ func SearchAll(c *gin.Context) {
 		return
 	}
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	db := conn.GetConn(connId, authorization)
 	if db == nil {
-		response.WriteOK(c, &SearchResponse{
+		response.WriteOK(w, &SearchResponse{
 			Query:         keyword,
 			SearchType:    searchType,
 			TotalResults:  0,
@@ -408,7 +412,7 @@ func SearchAll(c *gin.Context) {
 	}
 
 	if strings.TrimSpace(keyword) == "" {
-		response.WriteOK(c, &SearchResponse{
+		response.WriteOK(w, &SearchResponse{
 			Query:         keyword,
 			SearchType:    searchType,
 			TotalResults:  0,
@@ -428,7 +432,7 @@ func SearchAll(c *gin.Context) {
 	sqlTmpl, _ := dialect.SQL_DIALECT[dbType]["listTable"]
 	switch dbType {
 	case "oracle":
-		rows, _ := db.Queryx(sqlTmpl, "notexists")
+		rows, _ := db.QueryxContext(ctx, sqlTmpl, "notexists")
 		if rows != nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -450,7 +454,7 @@ func SearchAll(c *gin.Context) {
 			}
 		}
 	default:
-		rows, _ := db.Queryx(sqlTmpl, schema)
+		rows, _ := db.QueryxContext(ctx, sqlTmpl, schema)
 		if rows != nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -474,7 +478,7 @@ func SearchAll(c *gin.Context) {
 	}
 
 	colSQL := fmt.Sprintf("SELECT TABLE_NAME, COLUMN_NAME, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='%s' AND (LOWER(COLUMN_NAME) LIKE ? OR LOWER(COLUMN_COMMENT) LIKE ?)", schema)
-	colRows, err := db.Queryx(colSQL, likeKeyword, likeKeyword)
+	colRows, err := db.QueryxContext(ctx, colSQL, likeKeyword, likeKeyword)
 	if err == nil && colRows != nil {
 		defer colRows.Close()
 		for colRows.Next() {
@@ -494,7 +498,7 @@ func SearchAll(c *gin.Context) {
 		}
 	}
 
-	response.WriteOK(c, &SearchResponse{
+	response.WriteOK(w, &SearchResponse{
 		Query:          keyword,
 		SearchType:     searchType,
 		TotalResults:   len(objectResults) + len(dataResults),
@@ -504,19 +508,20 @@ func SearchAll(c *gin.Context) {
 	})
 }
 
-func GetSearchTables(c *gin.Context) {
-	connId := appctx.Ctx.GetConnID(c)
-	schema := c.Query("schema")
+func GetSearchTables(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	connId := appctx.GetConnID(r)
+	schema := httpx.Query(r, "schema")
 
 	if connId == "" {
-		response.WriteOK(c, map[string]any{"tables": []any{}})
+		response.WriteOK(w, map[string]any{"tables": []any{}})
 		return
 	}
 
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 	db := conn.GetConn(connId, authorization)
 	if db == nil {
-		response.WriteOK(c, map[string]any{"tables": []any{}, "error": "连接不可用"})
+		response.WriteOK(w, map[string]any{"tables": []any{}, "error": "连接不可用"})
 		return
 	}
 	dbType := db.DriverName()
@@ -526,7 +531,7 @@ func GetSearchTables(c *gin.Context) {
 		schema = conn.GetConnDefaultSchema(connId)
 	}
 
-	tables := getAllSearchTables(db, dbType, schema)
+	tables := getAllSearchTables(ctx, db, dbType, schema)
 
 	type TableInfo struct {
 		Name    string `json:"name"`
@@ -536,14 +541,14 @@ func GetSearchTables(c *gin.Context) {
 	infos := make([]TableInfo, 0)
 	for _, table := range tables {
 		var comment string
-		db.Get(&comment, fmt.Sprintf("SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' AND TABLE_NAME='%s'", schema, table))
+		db.GetContext(ctx, &comment, fmt.Sprintf("SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' AND TABLE_NAME='%s'", schema, table))
 		infos = append(infos, TableInfo{Name: table, Comment: comment})
 	}
 
-	response.WriteOK(c, map[string]any{"tables": infos})
+	response.WriteOK(w, map[string]any{"tables": infos})
 }
 
-func getAllSearchTables(db *sqlx.DB, dbType, schema string) []string {
+func getAllSearchTables(ctx context.Context, db *sqlx.DB, dbType, schema string) []string {
 	sqlTmpl, ok := dialect.SQL_DIALECT[dbType]["listTable"]
 	if !ok {
 		sqlTmpl = "SELECT TABLE_NAME FROM information_schema.tables WHERE table_schema = ? order by TABLE_NAME"
@@ -551,7 +556,7 @@ func getAllSearchTables(db *sqlx.DB, dbType, schema string) []string {
 	result := make([]string, 0)
 	switch dbType {
 	case "oracle":
-		rows, err := db.Query(sqlTmpl, "notexists")
+		rows, err := db.QueryContext(ctx, sqlTmpl, "notexists")
 		if err != nil {
 			return result
 		}
@@ -566,7 +571,7 @@ func getAllSearchTables(db *sqlx.DB, dbType, schema string) []string {
 			result = append(result, strings.TrimSpace(tableName))
 		}
 	default:
-		rows, err := db.Query(sqlTmpl, schema)
+		rows, err := db.QueryContext(ctx, sqlTmpl, schema)
 		if err != nil {
 			return result
 		}
@@ -646,35 +651,35 @@ func escapeLikeKeyword(keyword string) string {
 //   - event: result  — 每条搜索结果（实时推送）
 //   - event: done    — 搜索完成，携带 {"totalResults":N}
 //   - event: error   — 参数校验失败等错误
-func SearchObjectsBatch(c *gin.Context) {
-	connIdsStr := c.Query("connIds")
-	schema := c.Query("schema")
-	keyword := c.Query("keyword")
-	searchType := c.DefaultQuery("searchType", "all")
+func SearchObjectsBatch(w http.ResponseWriter, r *http.Request) {
+	connIdsStr := httpx.Query(r, "connIds")
+	schema := httpx.Query(r, "schema")
+	keyword := httpx.Query(r, "keyword")
+	searchType := httpx.DefaultQuery(r, "searchType", "all")
 
 	// SSE 响应头
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Writer.Flush()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	httpx.Flush(w)
 
 	// 按字段或索引搜索时，必须指定连接和 schema（数据量太大，不能全库扫描）
 	if searchType == "column" || searchType == "index" {
 		if strings.TrimSpace(connIdsStr) == "" || strings.TrimSpace(schema) == "" {
-			fmt.Fprintf(c.Writer, "event: error\ndata: {\"msg\":\"按字段或索引搜索时必须指定连接和Schema\"}\n\n")
-			c.Writer.Flush()
+			fmt.Fprintf(w, "event: error\ndata: {\"msg\":\"按字段或索引搜索时必须指定连接和Schema\"}\n\n")
+			httpx.Flush(w)
 			return
 		}
 	}
 
 	if strings.TrimSpace(keyword) == "" {
-		fmt.Fprintf(c.Writer, "event: done\ndata: {\"totalResults\":0}\n\n")
-		c.Writer.Flush()
+		fmt.Fprintf(w, "event: done\ndata: {\"totalResults\":0}\n\n")
+		httpx.Flush(w)
 		return
 	}
 
 	keyword = strings.TrimSpace(keyword)
-	authorization := appctx.Ctx.GetAuthorization(c)
+	authorization := appctx.GetAuthorization(r)
 
 	// 未指定连接时，使用当前用户权限内的所有连接
 	var connIds []string
@@ -685,8 +690,8 @@ func SearchObjectsBatch(c *gin.Context) {
 	}
 
 	if len(connIds) == 0 {
-		fmt.Fprintf(c.Writer, "event: done\ndata: {\"totalResults\":0}\n\n")
-		c.Writer.Flush()
+		fmt.Fprintf(w, "event: done\ndata: {\"totalResults\":0}\n\n")
+		httpx.Flush(w)
 		return
 	}
 
@@ -694,11 +699,11 @@ func SearchObjectsBatch(c *gin.Context) {
 	maxResults := 2000
 
 	resultCh := make(chan BatchObjectResult, 64)
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 
-	// 生产者：并发搜索所有连接
-	go func() {
+	// 生产者：并发搜索所有连接（使用 safego 包裹，goroutine 数量由信号量上限约束）
+	safego.GoWithName("search-batch-producer", func() {
 		defer close(resultCh)
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, 10)
@@ -708,11 +713,16 @@ func SearchObjectsBatch(c *gin.Context) {
 			if cid == "" {
 				continue
 			}
-			wg.Add(1)
+			// 先获取信号量再启动 goroutine，避免连接数多时瞬时创建大量 goroutine
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				wg.Wait()
+				return
+			}
 			connId := cid
-			safego.GoWithName("search-batch-conn", func() {
-				defer wg.Done()
-				sem <- struct{}{}
+			wg.Go(func() {
+				defer safego.Recover("search-batch-conn")
 				defer func() { <-sem }()
 
 				db := conn.GetConn(connId, authorization)
@@ -730,7 +740,7 @@ func SearchObjectsBatch(c *gin.Context) {
 			})
 		}
 		wg.Wait()
-	}()
+	})
 
 	// 消费者：逐条实时推送所有结果
 	totalResults := 0
@@ -738,17 +748,17 @@ func SearchObjectsBatch(c *gin.Context) {
 		select {
 		case result, ok := <-resultCh:
 			if !ok {
-				fmt.Fprintf(c.Writer, "event: done\ndata: {\"totalResults\":%d}\n\n", totalResults)
-				c.Writer.Flush()
+				fmt.Fprintf(w, "event: done\ndata: {\"totalResults\":%d}\n\n", totalResults)
+				httpx.Flush(w)
 				return
 			}
 			totalResults++
 			data, _ := json.Marshal(result)
-			fmt.Fprintf(c.Writer, "event: result\ndata: %s\n\n", string(data))
-			c.Writer.Flush()
+			fmt.Fprintf(w, "event: result\ndata: %s\n\n", string(data))
+			httpx.Flush(w)
 		case <-ctx.Done():
-			fmt.Fprintf(c.Writer, "event: done\ndata: {\"totalResults\":%d,\"timeout\":true}\n\n", totalResults)
-			c.Writer.Flush()
+			fmt.Fprintf(w, "event: done\ndata: {\"totalResults\":%d,\"timeout\":true}\n\n", totalResults)
+			httpx.Flush(w)
 			return
 		}
 	}
@@ -764,7 +774,7 @@ func searchObjectsForConnStream(ctx context.Context, db *sqlx.DB, connId, schema
 		schema = conn.GetConnDefaultSchema(connId)
 	}
 	if schema == "" {
-		schema = getCurrentSchema(db, dbType)
+		schema = getCurrentSchema(ctx, db, dbType)
 	}
 	if schema == "" {
 		log.Printf("[searchObjectsForConnStream] connId=%s 无法获取 schema，跳过", connId)
@@ -793,33 +803,33 @@ func searchObjectsForConnStream(ctx context.Context, db *sqlx.DB, connId, schema
 
 	// ===== TABLE 搜索 =====
 	if searchType == "all" || searchType == "table" {
-		searchTables(db, dbType, connId, schema, lowerKeyword, likeKeyword, keyword, emit)
+		searchTables(ctx, db, dbType, connId, schema, lowerKeyword, likeKeyword, keyword, emit)
 	}
 
 	// ===== VIEW 搜索 =====
 	if sent < maxResults && (searchType == "all" || searchType == "view") {
-		searchViews(db, dbType, connId, schema, lowerKeyword, likeKeyword, keyword, emit)
+		searchViews(ctx, db, dbType, connId, schema, lowerKeyword, likeKeyword, keyword, emit)
 	}
 
 	// ===== COLUMN 搜索 =====
 	if sent < maxResults && (searchType == "all" || searchType == "column") {
-		searchColumns(db, dbType, connId, schema, lowerKeyword, likeKeyword, keyword, emit)
+		searchColumns(ctx, db, dbType, connId, schema, lowerKeyword, likeKeyword, keyword, emit)
 	}
 
 	// ===== INDEX 搜索 =====
 	if sent < maxResults && (searchType == "all" || searchType == "index") {
-		searchIndexes(db, dbType, connId, schema, lowerKeyword, likeKeyword, keyword, emit)
+		searchIndexes(ctx, db, dbType, connId, schema, lowerKeyword, likeKeyword, keyword, emit)
 	}
 }
 
 // getCurrentSchema 从数据库连接中查询当前 schema
-func getCurrentSchema(db *sqlx.DB, dbType string) string {
+func getCurrentSchema(ctx context.Context, db *sqlx.DB, dbType string) string {
 	var schema string
 	switch dbType {
 	case "mysql", "mariadb":
-		db.Get(&schema, "SELECT DATABASE()")
+		_ = db.GetContext(ctx, &schema, "SELECT DATABASE()")
 	case "oracle":
-		db.Get(&schema, "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL")
+		_ = db.GetContext(ctx, &schema, "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL")
 		schema = strings.ToUpper(schema)
 	case "sqlite":
 		schema = "main"
@@ -828,12 +838,12 @@ func getCurrentSchema(db *sqlx.DB, dbType string) string {
 }
 
 // searchTables 搜索表（支持 Oracle、MySQL/MariaDB、SQLite）
-func searchTables(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword, keyword string, emit func(BatchObjectResult) bool) {
+func searchTables(ctx context.Context, db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword, keyword string, emit func(BatchObjectResult) bool) {
 	switch dbType {
 	case "oracle":
 		// Oracle: 在数据库侧过滤，避免全表扫描后应用层过滤
 		sql := `SELECT TABLE_NAME, TABLE_TYPE, COMMENTS FROM USER_TAB_COMMENTS WHERE LOWER(TABLE_NAME) LIKE :1 OR LOWER(COMMENTS) LIKE :2 ORDER BY TABLE_NAME`
-		rows, err := db.Queryx(sql, likeKeyword, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, likeKeyword, likeKeyword)
 		if err != nil {
 			log.Printf("[searchTables] connId=%s oracle query failed: %v", connId, err)
 			return
@@ -860,7 +870,7 @@ func searchTables(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword
 	case "sqlite":
 		// SQLite: 在数据库侧过滤表名（SQLite 不支持表注释）
 		sql := `SELECT name AS TABLE_NAME, type AS TABLE_TYPE, '' AS table_comment FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' AND LOWER(name) LIKE ?1 ORDER BY name`
-		rows, err := db.Queryx(sql, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, likeKeyword)
 		if err != nil {
 			log.Printf("[searchTables] connId=%s sqlite query failed: %v", connId, err)
 			return
@@ -887,7 +897,7 @@ func searchTables(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword
 	case "mysql", "mariadb":
 		// MySQL/MariaDB: 参数化查询，在数据库侧过滤
 		sql := `SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND (LOWER(TABLE_NAME) LIKE ? OR LOWER(TABLE_COMMENT) LIKE ?) ORDER BY TABLE_NAME`
-		rows, err := db.Queryx(sql, schema, likeKeyword, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, schema, likeKeyword, likeKeyword)
 		if err != nil {
 			log.Printf("[searchTables] connId=%s mysql query failed: %v", connId, err)
 			return
@@ -918,7 +928,7 @@ func searchTables(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword
 			log.Printf("[searchTables] connId=%s unsupported dbType=%s", connId, dbType)
 			return
 		}
-		rows, err := db.Queryx(sqlTmpl, schema)
+		rows, err := db.QueryxContext(ctx, sqlTmpl, schema)
 		if err != nil {
 			log.Printf("[searchTables] connId=%s query failed: %v", connId, err)
 			return
@@ -947,11 +957,11 @@ func searchTables(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword
 }
 
 // searchViews 搜索视图（支持 Oracle、MySQL/MariaDB、SQLite）
-func searchViews(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword, keyword string, emit func(BatchObjectResult) bool) {
+func searchViews(ctx context.Context, db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword, keyword string, emit func(BatchObjectResult) bool) {
 	switch dbType {
 	case "oracle":
 		sql := `SELECT VIEW_NAME FROM USER_VIEWS WHERE LOWER(VIEW_NAME) LIKE :1`
-		rows, err := db.Queryx(sql, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, likeKeyword)
 		if err != nil {
 			log.Printf("[searchViews] connId=%s oracle query failed: %v", connId, err)
 			return
@@ -977,7 +987,7 @@ func searchViews(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword,
 
 	case "sqlite":
 		sql := `SELECT name FROM sqlite_master WHERE type = 'view' AND name NOT LIKE 'sqlite_%' AND LOWER(name) LIKE ?1`
-		rows, err := db.Queryx(sql, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, likeKeyword)
 		if err != nil {
 			log.Printf("[searchViews] connId=%s sqlite query failed: %v", connId, err)
 			return
@@ -1004,7 +1014,7 @@ func searchViews(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword,
 	case "mysql", "mariadb":
 		// 修复：使用参数化查询而非 fmt.Sprintf 拼接 schema，防止 SQL 注入
 		sql := `SELECT TABLE_NAME FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? AND LOWER(TABLE_NAME) LIKE ?`
-		rows, err := db.Queryx(sql, schema, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, schema, likeKeyword)
 		if err != nil {
 			log.Printf("[searchViews] connId=%s mysql query failed: %v", connId, err)
 			return
@@ -1034,7 +1044,7 @@ func searchViews(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword,
 }
 
 // searchColumns 搜索字段（支持 Oracle、MySQL/MariaDB、SQLite）
-func searchColumns(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword, keyword string, emit func(BatchObjectResult) bool) {
+func searchColumns(ctx context.Context, db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword, keyword string, emit func(BatchObjectResult) bool) {
 	switch dbType {
 	case "oracle":
 		// Oracle: 在数据库侧过滤列名和注释
@@ -1042,7 +1052,7 @@ func searchColumns(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeywor
 			FROM USER_COL_COMMENTS A
 			JOIN USER_TAB_COLUMNS B ON A.TABLE_NAME = B.TABLE_NAME AND A.COLUMN_NAME = B.COLUMN_NAME
 			WHERE LOWER(B.COLUMN_NAME) LIKE :1 OR LOWER(A.COMMENTS) LIKE :2`
-		rows, err := db.Queryx(sql, likeKeyword, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, likeKeyword, likeKeyword)
 		if err != nil {
 			log.Printf("[searchColumns] connId=%s oracle query failed: %v", connId, err)
 			return
@@ -1068,7 +1078,7 @@ func searchColumns(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeywor
 
 	case "sqlite":
 		// SQLite: 先列出所有表，再逐表查询 pragma_table_info 并在应用层过滤
-		tableRows, err := db.Queryx(`SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'`)
+		tableRows, err := db.QueryxContext(ctx, `SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'`)
 		if err != nil {
 			log.Printf("[searchColumns] connId=%s sqlite list tables failed: %v", connId, err)
 			return
@@ -1084,7 +1094,7 @@ func searchColumns(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeywor
 		tableRows.Close()
 
 		for _, tbl := range tables {
-			colRows, err := db.Queryx(fmt.Sprintf(`SELECT name FROM pragma_table_info('%s')`, strings.ReplaceAll(tbl, "'", "''")))
+			colRows, err := db.QueryxContext(ctx, fmt.Sprintf(`SELECT name FROM pragma_table_info('%s')`, strings.ReplaceAll(tbl, "'", "''")))
 			if err != nil {
 				log.Printf("[searchColumns] connId=%s sqlite pragma_table_info(%s) failed: %v", connId, tbl, err)
 				continue
@@ -1113,7 +1123,7 @@ func searchColumns(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeywor
 	case "mysql", "mariadb":
 		// MySQL/MariaDB: 参数化查询
 		sql := `SELECT TABLE_NAME, COLUMN_NAME, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND (LOWER(COLUMN_NAME) LIKE ? OR LOWER(COLUMN_COMMENT) LIKE ?)`
-		rows, err := db.Queryx(sql, schema, likeKeyword, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, schema, likeKeyword, likeKeyword)
 		if err != nil {
 			log.Printf("[searchColumns] connId=%s mysql query failed: %v", connId, err)
 			return
@@ -1143,11 +1153,11 @@ func searchColumns(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeywor
 }
 
 // searchIndexes 搜索索引（支持 Oracle、MySQL/MariaDB、SQLite）
-func searchIndexes(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword, keyword string, emit func(BatchObjectResult) bool) {
+func searchIndexes(ctx context.Context, db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeyword, keyword string, emit func(BatchObjectResult) bool) {
 	switch dbType {
 	case "oracle":
 		sql := `SELECT TABLE_NAME, INDEX_NAME FROM USER_INDEXES WHERE LOWER(INDEX_NAME) LIKE :1`
-		rows, err := db.Queryx(sql, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, likeKeyword)
 		if err != nil {
 			log.Printf("[searchIndexes] connId=%s oracle query failed: %v", connId, err)
 			return
@@ -1174,7 +1184,7 @@ func searchIndexes(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeywor
 	case "sqlite":
 		// SQLite: 通过 sqlite_master 搜索索引
 		sql := `SELECT tbl_name, name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' AND LOWER(name) LIKE ?1`
-		rows, err := db.Queryx(sql, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, likeKeyword)
 		if err != nil {
 			log.Printf("[searchIndexes] connId=%s sqlite query failed: %v", connId, err)
 			return
@@ -1201,7 +1211,7 @@ func searchIndexes(db *sqlx.DB, dbType, connId, schema, lowerKeyword, likeKeywor
 	case "mysql", "mariadb":
 		// 修复：使用参数化查询而非 fmt.Sprintf 拼接 schema，防止 SQL 注入
 		sql := `SELECT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND LOWER(INDEX_NAME) LIKE ?`
-		rows, err := db.Queryx(sql, schema, likeKeyword)
+		rows, err := db.QueryxContext(ctx, sql, schema, likeKeyword)
 		if err != nil {
 			log.Printf("[searchIndexes] connId=%s mysql query failed: %v", connId, err)
 			return
