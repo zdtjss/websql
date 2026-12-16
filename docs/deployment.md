@@ -205,7 +205,7 @@ startup.bat     # Windows
 ```bash
 # 1. 在 MySQL 中创建数据库并执行全量初始化脚本
 mysql -u root -p -e "CREATE DATABASE websql DEFAULT CHARSET utf8mb4;"
-mysql -u root -p websql < migrations/full/mysql_full.sql
+mysql -u root -p websql < migrations/mysql_full.sql
 
 # 2. 修改 config.json，将 db.type 改为 "mysql"，db.dsn 改为 MySQL 连接串
 # {
@@ -221,7 +221,7 @@ mysql -u root -p websql < migrations/full/mysql_full.sql
 ./WebSql -port 8080
 ```
 
-> 注：SQLite 管理库的版本升级由程序启动时自动执行迁移脚本完成；MySQL / MariaDB 管理库的版本升级需要系统管理员手动执行 `migrations/full/mysql_full.sql` 中的增量部分。
+> 注：SQLite 管理库的版本升级由程序启动时自动执行迁移脚本完成；MySQL / MariaDB 管理库的版本升级需要系统管理员手动执行 `migrations/mysql_full.sql` 中的增量部分。
 
 ### 可选配置（`config.json`）
 
@@ -237,33 +237,34 @@ mysql -u root -p websql < migrations/full/mysql_full.sql
 
 ## 六、Docker 容器化部署（Web 版）
 
-`Dockerfile` 为**多阶段构建**：`node:22` 阶段构建前端、`golang:1.27` 阶段交叉编译 `CGO_ENABLED=0` 的后端，最终产物复制进 `python:3.15-slim` 运行镜像（预装 Skill 导出与 docx/pdf 解析所需 Python 依赖）。无需在宿主机预装 Go / Node，也无需提前编译：
+Docker 镜像**不在容器内编译源码**：前端与 Linux 后端由 `scripts/build_docker.py` 在本机构建，`Dockerfile` 只负责把产物复制进基于 `python:3.15-slim` 的运行镜像（预装 Skill 导出与 docx/pdf 解析所需 Python 依赖），构建快且可复用本机工具链。
 
 ```bash
-# 本地构建（支持 linux/amd64 与 linux/arm64）
-docker build --build-arg VERSION=dev -t websql .
-
-# 或直接使用 GHCR 发布的多架构镜像
-docker run -d --name websql -p 8080:80 \
-  -v websql-data:/app/data -v websql-exports:/app/exports -v websql-logs:/app/logs \
-  ghcr.io/zdtjss/websql:latest
+python scripts/build_docker.py      # 交互式：构建前端/后端 + 可选建 MySQL 管理库 + 本地或远程构建镜像 + 重启容器
 ```
 
-关键约定：
+脚本可选本地或远程构建（默认 `2` 远程构建）：前后端始终在本机编译，本地方式在本机构建镜像，远程方式只把编译产物与运行时资源打包上传到远端，由远端 `docker build` 并启动容器。关键产物与约定：
 
-- 镜像默认配置来自仓库 `docker/config.json`：SQLite 管理库（`/app/data/nway.sqlite3.db`），开箱即用；默认管理员 `admin` / `Nway@12345`，首次登录后请立即修改；
-- 生产部署请挂载自定义 `config.json`（`-v /path/to/config.json:/app/config.json:ro`），替换 `security.aesKey` 并按需改用 MySQL / MariaDB 管理库与 Redis；
-- 可选构建参数：`--build-arg VERSION=...`（写入二进制版本号）、`GO_VERSION`、`NODE_VERSION`；
+- 本机交叉编译 `CGO_ENABLED=0 GOOS=linux` 的后端到根目录 `WebSql`，前端 `web-src/dist` 同步为根目录 `static/`；
+- 可选创建 MySQL 管理库与专用账号并导入 `migrations/mysql_full.sql`，同时生成 `config.docker.json`（含密码，已加入 `.gitignore`）；
+- 实际送入镜像的配置为 `.docker-config.json`，SQLite 默认落 `/app/data/nway.sqlite3.db`；默认管理员 `admin` / `Nway@12345`，首次登录后请立即修改；
 - 容器挂载 `websql-data`、`websql-exports`、`websql-logs` 三个命名卷，启动后用 `/api/healthCheck` 做健康检查；
-- 推送 `v*` 标签时，[Release 工作流](../.github/workflows/release.yml) 会自动构建 `linux/amd64` 与 `linux/arm64` 镜像并推送到 GHCR（`latest` 与版本标签）。
+- 推送 `v*` 标签时，[Release 工作流](../.github/workflows/release.yml) 会分别构建 `linux/amd64` 与 `linux/arm64` 产物并合并多架构镜像推送到 GHCR（`latest` 与版本标签）。
 
-> 兼容说明：`build.py` 仍可用于本机交互式构建镜像并初始化 MySQL 管理库；其生成的 `.docker-config.json` 需手动复制为 `docker/config.json` 或挂载为 `/app/config.json` 才会进入镜像。
+如需手动执行，等价命令为：
 
-> 持久化说明：管理库、上传文件、导出文件与日志分别位于 `/app/data`、`/app/exports`、`/app/logs`，挂载上述命名卷即可持久化；使用 MySQL 管理库时由挂载的 `config.json` 中的 DSN 决定，容器通过 `host.docker.internal` 访问宿主机数据库。
+```bash
+python scripts/build_docker.py   # 已生成 WebSql、static/、.docker-config.json
+docker build -t websql .
+docker run -d --name websql -p 8080:80 \
+  -v websql-data:/app/data -v websql-exports:/app/exports -v websql-logs:/app/logs websql
+```
+
+> 持久化说明：管理库、上传文件、导出文件与日志分别位于 `/app/data`、`/app/exports`、`/app/logs`，挂载上述命名卷即可持久化；使用 MySQL 管理库时由 `config.docker.json` 中的 DSN 决定，容器通过 `host.docker.internal` 访问宿主机数据库。
 
 ### 数据库与 Redis（配置文件指定）
 
-`build.py` 不会自动安装或拉取 MySQL / MariaDB / Redis。连接信息全部由 `config.docker.json`（或 `config.json`）的 `db`、`redis` 段决定；推荐的依赖版本为 **mariadb:12** 与 **redis:8**，容器由使用者自行启动：
+`scripts/build_docker.py` 不会自动安装或拉取 MySQL / MariaDB / Redis。连接信息全部由 `config.docker.json`（或 `config.json`）的 `db`、`redis` 段决定；推荐的依赖版本为 **mariadb:12** 与 **redis:8**，容器由使用者自行启动：
 
 ```bash
 docker run -d --name mariadb -e MARIADB_ROOT_PASSWORD=<密码> -p 3306:3306 \

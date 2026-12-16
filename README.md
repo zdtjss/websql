@@ -119,8 +119,8 @@ cd websql
 # 一体化交互式打包（Web 版 / 桌面版；Go、Node 缺失时自动下载解压使用）
 python scripts/build_release.py
 
-# Docker 镜像（多阶段构建，无需预先编译）
-docker build --build-arg VERSION=dev -t websql .
+# Docker 镜像（前后端由 scripts/build_docker.py 本机构建后打包，镜像内不编译源码）
+python scripts/build_docker.py
 ```
 
 完整参数、Python 打包模式与桌面版构建命令见 **[部署与构建](docs/deployment.md)**。
@@ -142,7 +142,7 @@ docker build --build-arg VERSION=dev -t websql .
 | **数据持久化** | 服务器本地存储 | exe 同目录 SQLite 管理库，重启不丢失 |
 | **适用场景** | 企业团队共享、远程运维、多用户权限管控 | 个人开发者、本地快速操作、涉密离线环境 |
 
-Web 版纯 Go 编译（`CGO_ENABLED=0`），迁移脚本与前端资源随包分发，支持 Windows / Linux / macOS 交叉编译，内置多阶段 `Dockerfile`；用户、连接、权限与审计数据统一落在服务端管理库，多人共享同一实例并按四级权限隔离。桌面版基于 Wails v3，资源通过 `go:embed` 全量内嵌，单实例运行，双击即用。
+Web 版纯 Go 编译（`CGO_ENABLED=0`），迁移脚本与前端资源随包分发，支持 Windows / Linux / macOS 交叉编译，内置运行时 `Dockerfile`（本机构建产物后打包）；用户、连接、权限与审计数据统一落在服务端管理库，多人共享同一实例并按四级权限隔离。桌面版基于 Wails v3，资源通过 `go:embed` 全量内嵌，单实例运行，双击即用。
 
 ***
 
@@ -257,9 +257,10 @@ npm run test        # vitest
 npm run type-check  # vue-tsc
 npm run build       # 构建到 web-src/dist/
 
-# 发行包与镜像（脚本为交互式，支持 Web 版与桌面版；Go / Node.js 自动准备）
+# 发行包（脚本为交互式，支持 Web 版与桌面版；Go / Node.js 自动准备）
 python scripts/build_release.py
-docker build -t websql .
+# Docker 镜像（交互式构建前后端并打包镜像，默认远程构建）
+python scripts/build_docker.py
 ```
 
 > 前端改动需 `npm run build` 产出 `dist/`，Web 版同步到 `static/`，桌面版同步到 `cmd/desktop/static/` 后才对运行中的服务生效。

@@ -40,7 +40,7 @@ import (
 //go:embed migrations/sqlite/*.sql
 var migrationFS embed.FS
 
-//go:embed migrations/full/sqlite_full.sql
+//go:embed migrations/sqlite_full.sql
 var fullInitSQL []byte
 
 var (

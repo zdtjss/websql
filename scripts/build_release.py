@@ -107,8 +107,8 @@ SKILLS_DIR = os.path.join(PROJECT_ROOT, "skills")
 CONFIG_FILE = os.path.join(PROJECT_ROOT, "config.package.json")
 DB_MIGRATE_SCRIPT = os.path.join(PROJECT_ROOT, "scripts", "db_migrate.py")
 MIGRATIONS_DIR = os.path.join(PROJECT_ROOT, "migrations")
-SQLITE_FULL_SQL = os.path.join(MIGRATIONS_DIR, "full", "sqlite_full.sql")
-MYSQL_FULL_SQL = os.path.join(MIGRATIONS_DIR, "full", "mysql_full.sql")
+SQLITE_FULL_SQL = os.path.join(MIGRATIONS_DIR, "sqlite_full.sql")
+MYSQL_FULL_SQL = os.path.join(MIGRATIONS_DIR, "mysql_full.sql")
 
 APP_NAME = "WebSql"
 DB_NAME = "nway.sqlite3.db"
@@ -720,9 +720,9 @@ def create_package(platform_key, binary_path, db_path, include_skills=True,
                     zipf.write(os.path.join(sqlite_dir, f), os.path.join("migrations", "sqlite", f))
 
         if os.path.isfile(SQLITE_FULL_SQL):
-            zipf.write(SQLITE_FULL_SQL, "migrations/full/sqlite_full.sql")
+            zipf.write(SQLITE_FULL_SQL, "migrations/sqlite_full.sql")
         if os.path.isfile(MYSQL_FULL_SQL):
-            zipf.write(MYSQL_FULL_SQL, "migrations/full/mysql_full.sql")
+            zipf.write(MYSQL_FULL_SQL, "migrations/mysql_full.sql")
 
         # 配置文件
         if os.path.isfile(CONFIG_FILE):
@@ -883,18 +883,14 @@ def copy_migrations_to_desktop():
             shutil.copy2(os.path.join(src_dir, f), os.path.join(dst_dir, f))
     print(f"[OK] 已复制增量迁移脚本到 {dst_dir}")
 
-    full_src_dir = os.path.join(MIGRATIONS_DIR, "full")
-    full_dst_dir = os.path.join(DESKTOP_DIR, "migrations", "full")
-    if not os.path.isdir(full_src_dir):
-        print(f"[FAIL] 未找到全量脚本目录: {full_src_dir}")
+    full_src = SQLITE_FULL_SQL
+    full_dst = os.path.join(DESKTOP_DIR, "migrations", "sqlite_full.sql")
+    if not os.path.isfile(full_src):
+        print(f"[FAIL] 未找到全量脚本: {full_src}")
         sys.exit(1)
-    os.makedirs(full_dst_dir, exist_ok=True)
-    for f in os.listdir(full_dst_dir):
-        os.remove(os.path.join(full_dst_dir, f))
-    for f in os.listdir(full_src_dir):
-        if f.endswith(".sql"):
-            shutil.copy2(os.path.join(full_src_dir, f), os.path.join(full_dst_dir, f))
-    print(f"[OK] 已复制全量初始化脚本到 {full_dst_dir}")
+    os.makedirs(os.path.dirname(full_dst), exist_ok=True)
+    shutil.copy2(full_src, full_dst)
+    print(f"[OK] 已复制全量初始化脚本到 {full_dst}")
 
 
 def build_desktop_go(platform_key):

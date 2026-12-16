@@ -93,7 +93,7 @@ func TestRunMigrations_PackagedFreshDB(t *testing.T) {
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 
-	full, err := os.ReadFile("../../migrations/full/sqlite_full.sql")
+	full, err := os.ReadFile("../../migrations/sqlite_full.sql")
 	if err != nil {
 		t.Fatalf("读取全量脚本失败：%v", err)
 	}

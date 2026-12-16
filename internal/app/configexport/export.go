@@ -181,7 +181,7 @@ var ddlSQLiteByTable = map[string]string{
 }
 
 // ddlMySQLByTable 为 MySQL/MariaDB 管理库对应的建表语句。
-// 列类型、字符集与 migrations/full/mysql_full.sql 保持一致：提示词正文用 MEDIUMTEXT
+// 列类型、字符集与 migrations/mysql_full.sql 保持一致：提示词正文用 MEDIUMTEXT
 // （TEXT 仅 64KB，长提示词会导入失败），时间列使用 TIMESTAMP 默认值，并声明 ENGINE/CHARSET。
 var ddlMySQLByTable = map[string]string{
 	"t_system_config": "CREATE TABLE IF NOT EXISTS `t_system_config` (\n" +

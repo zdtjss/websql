@@ -49,13 +49,13 @@ tasks:
   copy:migrations:
     cmds:
       - cmd: powershell -Command "if (!(Test-Path 'migrations/sqlite')) { New-Item -ItemType Directory -Path 'migrations/sqlite' -Force | Out-Null }; Copy-Item -Force '../../migrations/sqlite/*.sql' 'migrations/sqlite/'"
-      - cmd: powershell -Command "if (!(Test-Path 'migrations/full')) { New-Item -ItemType Directory -Path 'migrations/full' -Force | Out-Null }; Copy-Item -Force '../../migrations/full/sqlite_full.sql' 'migrations/full/'"
+      - cmd: powershell -Command "if (!(Test-Path 'migrations')) { New-Item -ItemType Directory -Path 'migrations' -Force | Out-Null }; Copy-Item -Force '../../migrations/sqlite_full.sql' 'migrations/sqlite_full.sql'"
     sources:
       - ../../migrations/sqlite/*.sql
-      - ../../migrations/full/sqlite_full.sql
+      - ../../migrations/sqlite_full.sql
     generates:
       - migrations/sqlite/*.sql
-      - migrations/full/sqlite_full.sql
+      - migrations/sqlite_full.sql
 
   generate:icons:
     cmds:

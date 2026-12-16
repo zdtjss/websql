@@ -20,7 +20,7 @@ var configData []byte
 var migrationFS embed.FS
 
 // fullInitSQL 嵌入 SQLite 全量初始化脚本，用于全新库快速建库。
-// 构建脚本会在 go build 前将项目根 migrations/full/sqlite_full.sql 复制到 cmd/desktop/migrations/full/。
+// 构建脚本会在 go build 前将项目根 migrations/sqlite_full.sql 复制到 cmd/desktop/migrations/sqlite_full.sql。
 //
-//go:embed migrations/full/sqlite_full.sql
+//go:embed migrations/sqlite_full.sql
 var fullInitSQL []byte

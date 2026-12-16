@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """WebSQL 交互式构建脚本：前端、后端、Docker 镜像与 MySQL 管理库。
 
-支持两种构建方式（运行时选择），前后端编译始终在本机完成，区别只在 Docker 环节：
+支持两种构建方式（运行时选择，默认 2 远程构建），前后端编译始终在本机完成，区别只在 Docker 环节：
   1) 本地构建：在本机构建镜像并启动容器；
   2) 远程构建：把编译产物与运行时资源打包上传到 lab@192.168.56.105:/data/workspace/websql/build，
      在远端构建镜像并启动容器（远端只需 docker、tar、gzip）。
@@ -11,7 +11,7 @@
   1. 选择构建方式；
   2. 前端 npm run build；后端交叉编译为根目录 WebSql；
   3. 把 web-src/dist 同步到 static/，以项目根目录作为 Docker 构建上下文制作镜像；
-  4. 可选创建 MySQL 管理库与专用账号、导入 migrations/full/mysql_full.sql
+  4. 可选创建 MySQL 管理库与专用账号、导入 migrations/mysql_full.sql
      （远程构建方式下优先复用远端 MySQL/MariaDB 容器内的客户端，本机无需安装
      mysql 或 docker；本地方式或远端无容器时才使用本机客户端）；
   5. 可选生成 config.docker.json（已加入 .gitignore），供 Docker 构建使用；
@@ -25,7 +25,7 @@ root 执行（root 密码运行时输入，不回显）；SSH 密码同样在运
 直接回车采用方括号中的默认值。
 
 用法：
-  python build.py
+  python scripts/build_docker.py
 """
 
 import base64
@@ -47,14 +47,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web-src"
 WEB_DIST = WEB_DIR / "dist"
 AGENTS_MD = ROOT / "AGENTS.md"
 EMBEDDED_AGENTS_MD = ROOT / "internal" / "ai" / "agent" / "_embedded_agents.md"
 CONFIG_FILE = ROOT / "config.json"
 DOCKER_CONFIG_FILE = ROOT / "config.docker.json"
-MYSQL_FULL_SQL = ROOT / "migrations" / "full" / "mysql_full.sql"
+MYSQL_FULL_SQL = ROOT / "migrations" / "mysql_full.sql"
 BACKEND_BINARY = ROOT / "WebSql"
 STATIC_DIR = ROOT / "static"
 EFFECTIVE_DOCKER_CONFIG = ROOT / ".docker-config.json"
@@ -91,7 +91,7 @@ REMOTE_DOCKER_USE_SU = True
 REMOTE_ROOT_PASSWORD = ""       # root 密码；留空则运行时输入（不回显）
 CONTEXT_ARCHIVE_NAME = ".websql-context.tar.gz"
 
-# 远端 Docker 构建上下文：编译产物与运行时资源（.dockerignore 只放行这些条目）
+# 远端 Docker 构建上下文：本机编译产物与运行时资源（.dockerignore 只放行这些条目）
 DOCKER_CONTEXT_ENTRIES = (
     "Dockerfile", ".dockerignore", "WebSql", "static", "skills", "migrations",
     "AGENTS.md", EFFECTIVE_DOCKER_CONFIG.name,
@@ -1202,19 +1202,19 @@ def remote_build(image: str, host_port: int, config_path: Path,
 
 
 def choose_build_mode() -> str:
-    print("\n请选择构建方式（前后端均在本机编译）：")
+    print("\n请选择构建方式（默认 2 远程构建；前后端均在本机编译）：")
     print("  1) 本地构建：在本机构建 Docker 镜像并启动容器")
     print("  2) 远程构建：上传构建产物到 {}@{}:{}，在远端构建镜像并启动容器".format(
         REMOTE_USER, REMOTE_HOST, REMOTE_DIR))
     while True:
         try:
-            answer = input("构建方式 [1]: ").strip()
+            answer = input("构建方式 [2]: ").strip()
         except EOFError:
-            return "local"
-        if not answer or answer == "1":
-            return "local"
-        if answer == "2":
             return "remote"
+        if not answer or answer == "2":
+            return "remote"
+        if answer == "1":
+            return "local"
         print("请输入 1 或 2")
 
 

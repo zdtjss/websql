@@ -93,6 +93,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 构建前端
+        working-directory: web-src
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+          npm run build-only
+
+      - name: 交叉编译后端并准备运行时产物
+        run: |
+          rm -rf static && cp -r web-src/dist static
+          cp AGENTS.md internal/ai/agent/_embedded_agents.md
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+            -ldflags "-s -w -X websql/internal/version.Version=ci" -o WebSql main.go
+          cp docker/config.json .docker-config.json
+
       - uses: docker/setup-buildx-action@v3
 
       - name: 构建镜像（不推送）
@@ -101,4 +123,3 @@ jobs:
           context: .
           push: false
           tags: websql:ci
-          build-args: VERSION=ci

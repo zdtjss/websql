@@ -124,8 +124,8 @@ xcopy /Y /E /Q "%WEB_SRC%\dist\*" "%S%\static\" >nul 2>&1
 :: 复制迁移脚本目录（供 MySQL/MariaDB 手动升级和运维使用）
 mkdir "%S%\migrations\sqlite"
 copy /Y "%MIGRATIONS_DIR%\sqlite\*.sql" "%S%\migrations\sqlite\" >nul 2>&1
-mkdir "%S%\migrations\full"
-copy /Y "%MIGRATIONS_DIR%\full\*.sql" "%S%\migrations\full\" >nul 2>&1
+copy /Y "%MIGRATIONS_DIR%\sqlite_full.sql" "%S%\migrations\" >nul 2>&1
+copy /Y "%MIGRATIONS_DIR%\mysql_full.sql" "%S%\migrations\" >nul 2>&1
 
 :: 复制配置文件
 copy /Y "%PROJECT_ROOT%config.json" "%S%\" >nul 2>&1

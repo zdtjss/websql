@@ -62,8 +62,8 @@ class _PackageFixture(unittest.TestCase):
         self._write(self.project_root, "db_migrate.py", "print('migrate')\n")
         self._write(self.project_root, "AGENTS.md", "# agents\n")
         self._write(self.project_root, "migrations/sqlite/0001_baseline.sql", "-- baseline\n")
-        self._write(self.project_root, "migrations/full/sqlite_full.sql", "-- sqlite\n")
-        self._write(self.project_root, "migrations/full/mysql_full.sql", "-- mysql\n")
+        self._write(self.project_root, "migrations/sqlite_full.sql", "-- sqlite\n")
+        self._write(self.project_root, "migrations/mysql_full.sql", "-- mysql\n")
         self._write(self.project_root, "skills/demo/SKILL.md", "# demo\n")
         self._write(self.static_dir, "index.html", "<html></html>\n")
 
@@ -84,8 +84,8 @@ class _PackageFixture(unittest.TestCase):
             "CONFIG_FILE": os.path.join(self.project_root, "config.json"),
             "DB_MIGRATE_SCRIPT": os.path.join(self.project_root, "db_migrate.py"),
             "MIGRATIONS_DIR": os.path.join(self.project_root, "migrations"),
-            "SQLITE_FULL_SQL": os.path.join(self.project_root, "migrations", "full", "sqlite_full.sql"),
-            "MYSQL_FULL_SQL": os.path.join(self.project_root, "migrations", "full", "mysql_full.sql"),
+            "SQLITE_FULL_SQL": os.path.join(self.project_root, "migrations", "sqlite_full.sql"),
+            "MYSQL_FULL_SQL": os.path.join(self.project_root, "migrations", "mysql_full.sql"),
             "BUNDLE_PYTHON_DIR": self.bundle_dir,
         }
         for name, value in replacements.items():

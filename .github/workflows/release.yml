@@ -69,10 +69,43 @@ jobs:
           gh release upload "$TAG" dist-pack/*.zip --clobber
 
   docker:
-    name: 构建并推送镜像到 GHCR
+    name: 构建镜像（${{ matrix.arch }}）
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+          - arch: arm64
+            platform: linux/arm64
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 构建前端
+        working-directory: web-src
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+          npm run build-only
+
+      - name: 交叉编译后端并准备运行时产物
+        env:
+          GOARCH: ${{ matrix.arch }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+        run: |
+          rm -rf static && cp -r web-src/dist static
+          cp AGENTS.md internal/ai/agent/_embedded_agents.md
+          CGO_ENABLED=0 GOOS=linux go build -trimpath \
+            -ldflags "-s -w -X websql/internal/version.Version=${VERSION}" -o WebSql main.go
+          cp docker/config.json .docker-config.json
 
       - uses: docker/setup-qemu-action@v3
 
@@ -85,24 +118,66 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 计算镜像名与标签
+      - name: 计算镜像名
         id: meta
         run: |
           IMAGE="ghcr.io/$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
-          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            echo "tags=${IMAGE}:${GITHUB_REF_NAME},${IMAGE}:latest" >> "$GITHUB_OUTPUT"
-          else
-            echo "tags=${IMAGE}:edge" >> "$GITHUB_OUTPUT"
-          fi
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
 
-      - name: 构建并推送（linux/amd64 + linux/arm64）
+      - name: 构建并按 digest 推送（${{ matrix.platform }}）
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          platforms: ${{ matrix.platform }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          build-args: |
-            VERSION=${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+          outputs: type=image,name=${{ steps.meta.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: 导出 digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  docker-manifest:
+    name: 合并多架构镜像并推送 GHCR
+    needs: docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 合并多架构清单并推送标签
+        run: |
+          IMAGE="ghcr.io/$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAGS=("${IMAGE}:${GITHUB_REF_NAME}" "${IMAGE}:latest")
+          else
+            TAGS=("${IMAGE}:edge")
+          fi
+          args=()
+          for tag in "${TAGS[@]}"; do
+            args+=("-t" "${tag}")
+          done
+          cd /tmp/digests
+          docker buildx imagetools create "${args[@]}" \
+            $(printf "${IMAGE}@sha256:%s " *)

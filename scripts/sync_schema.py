@@ -1,6 +1,6 @@
 """
 SQLite 表结构同步脚本
-从 migrations/full/sqlite_full.sql 读取表结构定义，同步到 nway.sqlite3.db
+从 migrations/sqlite_full.sql 读取表结构定义，同步到 nway.sqlite3.db
 - 源库中存在但目标库中不存在的表：创建
 - 两边都存在的表：对比列差异，新增缺失列
 - 源库中不存在但目标库中存在的表：仅提示，不删除
@@ -17,7 +17,7 @@ if sys.platform == 'win32':
     sys.stdout = codecs.getwriter('utf-8')(sys.stdout.buffer, 'strict')
     sys.stderr = codecs.getwriter('utf-8')(sys.stderr.buffer, 'strict')
 
-SQL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrations', 'full', 'sqlite_full.sql')
+SQL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrations', 'sqlite_full.sql')
 DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'nway.sqlite3.db')
 
 
