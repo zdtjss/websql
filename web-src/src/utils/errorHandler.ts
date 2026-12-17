@@ -173,6 +173,16 @@ function extractAxiosErrorMsg(err: unknown): string {
 }
 
 /**
+ * 判断是否为未授权（401）错误：统一由请求层 session-expired 流程提示，
+ * 调用方 handleError 不再重复弹窗（避免退出登录/会话过期时堆积多条错误提示）。
+ */
+function isUnauthorizedError(err: unknown): boolean {
+  if (!isPlainObject(err)) return false
+  const e = err as AxiosLikeError
+  return e.response?.status === 401
+}
+
+/**
  * 统一错误处理：从 axios 错误中提取业务消息并展示给用户
  * @param err 错误对象（通常是 axios 错误）
  * @param context 操作上下文描述，如"加载备份列表"
@@ -186,7 +196,7 @@ export function handleError(
 ): string {
   const msg = extractAxiosErrorMsg(err) || sanitizeError(err)
   const display = context ? `${context}失败: ${msg}` : msg
-  if (!options.silent) {
+  if (!options.silent && !isUnauthorizedError(err)) {
     // 动态导入避免循环依赖
     import('element-plus').then(({ ElMessage }) => {
       ElMessage.error(display)

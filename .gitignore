@@ -87,9 +87,6 @@ internal/app/sqlopt/data/
 .verify/
 .trae/
 canvases/
-web-src/package-lock.json
-go.sum
-package-lock.json
 docs/测试用例/
 migrations/mysql/
 migrations/sqlite/

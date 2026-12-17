@@ -1,29 +1,16 @@
 <template>
   <div class="input-area">
-    <!-- 提示文字 + 工具栏 -->
-    <div class="input-label">
-      <span>描述你的需求（数据查询 / 数据分析 / SQL 生成 / 数据导出 / 数据导入）</span>
-      <slot name="toolbar" />
-    </div>
-
-    <!-- Schema / 表 / 模型 选择器 -->
+    <!-- Schema / 表 / 模型 选择器：紧凑单行，占位符即字段名 -->
     <div class="table-selector-row">
       <!-- Schema 选择器 -->
-      <div class="table-selector-container" v-if="shouldShowSchemaSelector">
-        <div class="selector-header">
-          <label class="table-selector-label">数据库 / Schema</label>
-          <span v-if="schemasLoading" class="selector-badge loading">加载中...</span>
-          <span v-else-if="selectedSchemas.length" class="selector-badge">{{ selectedSchemas.length }} 已选</span>
-        </div>
-        <div v-if="schemasLoading" class="selector-skeleton">
-          <div class="skeleton-shimmer"></div>
-        </div>
-        <el-tree-select v-else
+      <div class="table-selector-container schema-col" v-if="shouldShowSchemaSelector">
+        <el-tree-select
           v-model="schemasRef"
           :data="processedConnList"
           :props="treeSelectProps"
-          placeholder="搜索数据库 / Schema..."
+          :placeholder="schemasLoading ? '数据库 / Schema 加载中…' : '数据库 / Schema'"
           class="modern-tree-select"
+          size="small"
           @change="emit('schema-change')"
           filterable
           multiple
@@ -34,17 +21,15 @@
       </div>
 
       <!-- 表选择器 -->
-      <div class="table-selector-container" :class="{ 'full-width': !shouldShowSchemaSelector }">
-        <div class="selector-header">
-          <label class="table-selector-label">相关表</label>
-          <span v-if="tablesLoading" class="selector-badge loading">加载中...</span>
-          <span v-else-if="selectedTables.length" class="selector-badge">{{ selectedTables.length }} 已选</span>
-          <span v-else-if="tableList.length" class="selector-badge ready">{{ tableList.length }} 可用</span>
-        </div>
-        <div v-if="tablesLoading" class="selector-skeleton">
-          <div class="skeleton-shimmer"></div>
-        </div>
-        <el-select v-else v-model="tablesRef" multiple filterable placeholder="搜索表名..." class="modern-select">
+      <div class="table-selector-container table-col">
+        <el-select
+          v-model="tablesRef"
+          multiple
+          filterable
+          size="small"
+          :placeholder="tablesLoading ? '相关表加载中…' : '相关表'"
+          class="modern-select"
+        >
           <template #tag="{ data, deleteTag, selectDisabled }">
             <el-tag
               v-for="item in data.slice(0, 2)"
@@ -81,10 +66,7 @@
 
       <!-- AI 模型选择器 -->
       <div class="table-selector-container model-selector-container">
-        <div class="selector-header">
-          <label class="table-selector-label">AI 模型</label>
-        </div>
-        <el-select v-model="modelRef" filterable placeholder="选择模型..." class="modern-select">
+        <el-select v-model="modelRef" filterable size="small" placeholder="AI 模型" class="modern-select">
           <el-option v-for="model in aiModelList" :key="model.id"
             :label="model.model"
             :value="model.id">
@@ -99,47 +81,51 @@
       </div>
     </div>
 
-    <!-- 输入框 + 待发送文件卡片（卡片位于输入框内部上方）+ 操作按钮 -->
-    <div class="input-action-row">
-      <div
-        class="textarea-wrapper"
-        :class="{ 'drop-active': isDraggingFiles }"
-        @dragenter="handleDragEnter"
-        @dragover="handleDragOver"
-        @dragleave="handleDragLeave"
-        @drop="handleDrop"
-      >
-        <!-- 拖放提示遮罩：文件拖到输入框内即视为上传 -->
-        <div v-if="isDraggingFiles" class="drop-mask">
-          <el-icon><Upload /></el-icon>
-          <span>松开鼠标上传文件</span>
-        </div>
-        <!-- 待发送文件卡片（上传进度/失败重试/移除；发送后进入聊天历史） -->
-        <div v-if="attachments.length > 0" class="attachment-row">
-          <ChatFileCard
-            v-for="file in attachments"
-            :key="file.localId"
-            :file="file"
-            mode="pending"
-            @remove="emit('remove-attachment', $event)"
-            @retry="emit('retry-attachment', $event)"
-          />
-        </div>
-        <el-input
-          v-model="questionRef"
-          type="textarea"
-          :rows="5"
-          placeholder="描述你想查询的内容，或使用语音录入... (Ctrl+Enter 发送)"
-          :disabled="loading"
-          @keydown.ctrl.enter="emit('send')"
-          class="question-input"
+    <!-- 输入卡片：附件行 + 输入框 + 底栏（工具 / 发送） -->
+    <div class="textarea-wrapper"
+      :class="{ 'drop-active': isDraggingFiles }"
+      @dragenter="handleDragEnter"
+      @dragover="handleDragOver"
+      @dragleave="handleDragLeave"
+      @drop="handleDrop"
+    >
+      <!-- 拖放提示遮罩：文件拖到输入框内即视为上传 -->
+      <div v-if="isDraggingFiles" class="drop-mask">
+        <el-icon><Upload /></el-icon>
+        <span>松开鼠标上传文件</span>
+      </div>
+      <!-- 待发送文件卡片（上传进度/失败重试/移除；发送后进入聊天历史） -->
+      <div v-if="attachments.length > 0" class="attachment-row">
+        <ChatFileCard
+          v-for="file in attachments"
+          :key="file.localId"
+          :file="file"
+          mode="pending"
+          @remove="emit('remove-attachment', $event)"
+          @retry="emit('retry-attachment', $event)"
         />
+      </div>
+      <el-input
+        v-model="questionRef"
+        type="textarea"
+        :autosize="{ minRows: 2, maxRows: 6 }"
+        placeholder="描述你的需求：查询 / 分析 / 生成 SQL / 导出 / 导入，可拖入文件（Ctrl+Enter 发送）"
+        :disabled="loading"
+        @keydown.ctrl.enter="emit('send')"
+        class="question-input"
+      />
+      <!-- 底栏：左侧工具按钮（由父组件插槽提供），右侧发送/停止 -->
+      <div class="composer-footer">
+        <div class="composer-tools">
+          <slot name="toolbar" />
+        </div>
         <el-button
           v-if="loading"
           type="danger"
           @click="emit('stop')"
           class="action-btn stop-btn"
           circle
+          title="停止生成"
         >
           <el-icon><VideoPause /></el-icon>
         </el-button>
@@ -150,6 +136,7 @@
           @click="emit('send')"
           class="action-btn send-btn"
           circle
+          title="发送（Ctrl+Enter）"
         >
           <el-icon><Promotion /></el-icon>
         </el-button>
@@ -161,8 +148,8 @@
 <script setup lang="ts">
 /**
  * 聊天输入区域组件。
- * 包含：工具栏插槽、Schema/表/模型选择器、输入框、发送/停止按钮。
- * 工具栏（文件上传、提示词、历史会话等）由父组件通过具名插槽 "toolbar" 提供。
+ * 包含：紧凑上下文选择器行（Schema / 表 / 模型）、输入卡片、工具栏插槽、发送/停止按钮。
+ * 工具栏（文件上传、提示词、历史会话等）由父组件通过具名插槽 "toolbar" 提供，位于输入卡片底栏。
  */
 import { computed, ref } from 'vue'
 import { Promotion, Upload, VideoPause } from '@element-plus/icons-vue'
@@ -292,163 +279,86 @@ const modelRef = computed({
 </script>
 
 <style scoped>
-/* ========== 主容器 ========== */
+/* ========== 输入区外壳 ========== */
 .input-area {
   flex-shrink: 0;
-  padding: 14px 20px 12px;
+  padding: 10px 20px 12px;
   background: var(--bg-secondary);
   border-top: 1px solid var(--border-primary);
-  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.04);
   box-sizing: border-box;
 }
 
-/* ========== 提示标签 ========== */
-.input-label {
-  margin-bottom: 10px;
-  font-size: 13px;
-  color: var(--text-secondary);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-weight: 500;
-}
-
-.input-label span {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.input-label span::before {
-  content: '\1F4A1';
-  font-size: 14px;
-}
-
-/* ========== 选择器行 ========== */
+/* ========== 选择器行：紧凑单行，占位符即字段名 ========== */
 .table-selector-row {
   display: flex;
-  gap: 12px;
-  margin-bottom: 10px;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
   flex-shrink: 0;
-  align-items: flex-start;
-}
-
-.table-selector-row .table-selector-container:first-child {
-  flex: 0 0 22%;
-}
-
-.table-selector-row .table-selector-container:nth-child(2) {
-  flex: 0 0 calc(56% - 12px);
-}
-
-.table-selector-row .model-selector-container {
-  flex: 0 0 21%;
-}
-
-.table-selector-row .table-selector-container.full-width {
-  flex: 0 0 calc(82% - 12px);
-}
-
-.table-selector-row .table-selector-container.full-width + .model-selector-container {
-  flex: 0 0 18%;
 }
 
 .table-selector-container {
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  min-width: 0;
 }
 
-.selector-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 6px;
+.table-selector-row .table-selector-container.schema-col {
+  flex: 0 0 21%;
 }
 
-.table-selector-label {
-  font-size: 12px;
-  color: var(--text-secondary);
-  font-weight: 600;
-  letter-spacing: 0.3px;
+.table-selector-row .table-selector-container.table-col {
+  flex: 1 1 auto;
 }
 
-.selector-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  border-radius: 100px;
-  background: linear-gradient(135deg, rgba(0, 122, 204, 0.12), rgba(0, 122, 204, 0.05));
-  color: var(--accent-color);
-  white-space: nowrap;
-  transition: all 0.3s ease;
+.table-selector-row .table-selector-container.model-selector-container {
+  flex: 0 0 19%;
 }
 
-.selector-badge.loading {
-  animation: badgePulse 1.5s ease-in-out infinite;
-}
-
-.selector-badge.ready {
-  background: linear-gradient(135deg, rgba(103, 194, 58, 0.12), rgba(103, 194, 58, 0.05));
-  color: var(--success-color);
-}
-
-@keyframes badgePulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.6; }
-}
-
-/* 骨架屏 */
-.selector-skeleton {
-  width: 100%;
-  height: 32px;
-  border-radius: 8px;
-  border: 1.5px solid var(--border-primary);
-  overflow: hidden;
-  position: relative;
-  box-sizing: border-box;
-}
-
-.selector-skeleton::after {
-  content: '\52A0\8F7D\4E2D...';
-  position: absolute;
-  left: 12px;
-  top: 50%;
-  transform: translateY(-50%);
-  font-size: 13px;
-  color: var(--text-placeholder);
-  pointer-events: none;
-}
-
-.skeleton-shimmer {
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(90deg, var(--bg-hover) 0%, var(--bg-active) 35%, var(--bg-hover) 65%);
-  background-size: 200% 100%;
-  animation: skeletonSlide 1.5s ease-in-out infinite;
-  border-radius: 8px;
-}
-
-@keyframes skeletonSlide {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
-}
-
-/* 选择器 */
 .modern-tree-select,
 .modern-select {
   width: 100%;
   margin: 0;
 }
 
-/* ========== 待发送文件卡片（位于输入框内部上方） ========== */
+/* 紧凑触发器：细边框、圆角 8px，亮暗主题统一走变量 */
+.table-selector-row :deep(.el-select__wrapper) {
+  min-height: 26px;
+  padding: 1px 8px;
+  border-radius: 8px;
+  background: var(--bg-primary);
+  box-shadow: 0 0 0 1px var(--border-primary) inset;
+  transition: box-shadow 0.2s ease;
+}
+
+.table-selector-row :deep(.el-select__wrapper:hover) {
+  box-shadow: 0 0 0 1px var(--border-secondary) inset;
+}
+
+.table-selector-row :deep(.el-select__wrapper.is-focused) {
+  box-shadow: 0 0 0 1px var(--accent-color) inset;
+}
+
+.table-selector-row :deep(.el-select__placeholder) {
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.table-selector-row :deep(.el-select__placeholder.is-transparent) {
+  color: var(--text-secondary);
+}
+
+.table-selector-row :deep(.el-tag) {
+  height: 20px;
+  font-size: 12px;
+}
+
+/* ========== 待发送文件卡片（位于输入卡片内部上方） ========== */
 .attachment-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px 12px 0;
+  gap: 6px;
+  padding: 10px 10px 0;
   max-height: 132px;
   overflow-y: auto;
   flex-shrink: 0;
@@ -463,39 +373,36 @@ const modelRef = computed({
   border-radius: 2px;
 }
 
-/* ========== 输入区域 ========== */
+/* ========== 输入卡片 ========== */
 .input-action-row {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   flex-shrink: 0;
 }
 
-/* 输入框容器：边框/背景/焦点态由容器统一承载，文件卡片与文本同处一个框内 */
 .textarea-wrapper {
   position: relative;
-  border: 1.5px solid var(--border-primary);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-primary);
   border-radius: 12px;
   background: var(--bg-primary);
-  transition: all 0.25s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
   box-sizing: border-box;
 }
 
 .textarea-wrapper:hover {
   border-color: var(--border-secondary);
-  box-shadow: 0 0 0 3px rgba(0, 122, 204, 0.06);
 }
 
 .textarea-wrapper:focus-within {
   border-color: var(--accent-color);
-  box-shadow: 0 0 0 3px rgba(0, 122, 204, 0.1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-color) 14%, transparent);
 }
 
 /* 拖放上传：悬停态与提示遮罩 */
 .textarea-wrapper.drop-active {
   border-style: dashed;
   border-color: var(--accent-color);
-  background: rgba(0, 122, 204, 0.04);
+  background: color-mix(in srgb, var(--accent-color) 4%, var(--bg-primary));
 }
 
 .drop-mask {
@@ -507,7 +414,7 @@ const modelRef = computed({
   justify-content: center;
   gap: 8px;
   border-radius: 11px;
-  background: rgba(0, 122, 204, 0.08);
+  background: color-mix(in srgb, var(--accent-color) 8%, transparent);
   color: var(--accent-color);
   font-size: 13px;
   font-weight: 600;
@@ -526,8 +433,13 @@ const modelRef = computed({
   transition: all 0.25s ease;
   font-size: 14px;
   line-height: 1.6;
-  padding: 10px 52px 44px 12px;
+  padding: 10px 12px 4px;
   resize: none;
+  color: var(--text-primary);
+}
+
+.question-input :deep(.el-textarea__inner::placeholder) {
+  color: var(--text-tertiary);
 }
 
 .question-input :deep(.el-textarea__inner:hover),
@@ -537,28 +449,40 @@ const modelRef = computed({
   outline: none;
 }
 
-/* 发送/停止按钮 - 位于文本框右下角 */
+/* ========== 输入卡片底栏：工具按钮 + 发送/停止 ========== */
+.composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 8px 10px;
+}
+
+.composer-tools {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .action-btn {
-  position: absolute;
-  bottom: 10px;
-  right: 10px;
-  z-index: 1;
-  width: 36px;
-  height: 36px;
-  transition: all 0.25s ease;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .action-btn :deep(.el-icon) {
-  font-size: 16px;
+  font-size: 15px;
 }
 
 .send-btn:hover:not(:disabled) {
-  transform: scale(1.08);
-  box-shadow: 0 4px 12px rgba(64, 158, 255, 0.35);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent-color) 35%, transparent);
 }
 
 .send-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
 .stop-btn {
@@ -567,7 +491,7 @@ const modelRef = computed({
 
 @keyframes stopPulse {
   0%, 100% { opacity: 1; }
-  50% { opacity: 0.7; }
+  50% { opacity: 0.72; }
 }
 
 /* ========== 下拉选项样式 ========== */
@@ -603,7 +527,7 @@ const modelRef = computed({
 .table-option-schema {
   font-size: 11px;
   color: var(--accent-color);
-  background: rgba(0, 122, 204, 0.08);
+  background: var(--bg-active);
   padding: 1px 6px;
   border-radius: 4px;
   font-weight: 500;
@@ -629,84 +553,13 @@ const modelRef = computed({
   line-height: 1;
   padding: 2px 5px;
   border-radius: 4px;
-  background: rgba(64, 158, 255, 0.12);
-  color: #409eff;
+  background: var(--bg-active);
+  color: var(--accent-color);
   flex-shrink: 0;
 }
 
 .model-cap-badge.video {
-  background: rgba(103, 194, 58, 0.12);
-  color: #67c23a;
-}
-
-/* ========== 暗色主题 ========== */
-[data-theme="dark"] .input-area {
-  background: var(--bg-secondary);
-  border-top-color: var(--border-primary);
-  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.2);
-}
-
-[data-theme="dark"] .textarea-wrapper {
-  background: #202032;
-  border-color: var(--border-primary);
-}
-
-[data-theme="dark"] .textarea-wrapper:hover {
-  border-color: var(--border-secondary);
-  box-shadow: 0 0 0 3px rgba(137, 180, 250, 0.06);
-}
-
-[data-theme="dark"] .textarea-wrapper:focus-within {
-  border-color: var(--accent-color);
-  box-shadow: 0 0 0 3px rgba(137, 180, 250, 0.1);
-}
-
-[data-theme="dark"] .textarea-wrapper.drop-active {
-  background: rgba(137, 180, 250, 0.06);
-}
-
-[data-theme="dark"] .drop-mask {
-  background: rgba(137, 180, 250, 0.1);
-}
-
-[data-theme="dark"] .question-input :deep(.el-textarea__inner) {
-  background: transparent;
-  color: var(--text-primary);
-}
-
-[data-theme="dark"] .question-input :deep(.el-textarea__inner::placeholder) {
-  color: var(--text-placeholder);
-}
-
-[data-theme="dark"] :deep(.modern-select .el-input__wrapper),
-[data-theme="dark"] :deep(.modern-tree-select .el-input__wrapper) {
-  background-color: #202032;
-  box-shadow: 0 0 0 1px var(--border-primary) inset;
-}
-
-[data-theme="dark"] :deep(.modern-select .el-input__wrapper:hover),
-[data-theme="dark"] :deep(.modern-tree-select .el-input__wrapper:hover) {
-  box-shadow: 0 0 0 1px var(--border-secondary) inset;
-}
-
-[data-theme="dark"] :deep(.modern-select .el-input__wrapper.is-focus),
-[data-theme="dark"] :deep(.modern-tree-select .el-input__wrapper.is-focus) {
-  box-shadow: 0 0 0 1px var(--accent-color) inset;
-}
-
-[data-theme="dark"] .table-selector-label {
-  color: var(--text-secondary);
-}
-
-[data-theme="dark"] .selector-badge {
-  background: linear-gradient(135deg, rgba(0, 122, 204, 0.2), rgba(0, 122, 204, 0.1));
-}
-
-[data-theme="dark"] .selector-badge.ready {
-  background: linear-gradient(135deg, rgba(78, 201, 176, 0.2), rgba(78, 201, 176, 0.1));
-}
-
-[data-theme="dark"] .skeleton-shimmer {
-  background: linear-gradient(90deg, var(--bg-hover) 0%, var(--bg-active) 35%, var(--bg-hover) 65%);
+  background: color-mix(in srgb, var(--success-color) 14%, transparent);
+  color: var(--success-color);
 }
 </style>

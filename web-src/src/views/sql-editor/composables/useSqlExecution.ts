@@ -1,4 +1,4 @@
-import { ref, computed, type Ref, type ComputedRef } from 'vue'
+import { ref, computed, toValue, type Ref, type ComputedRef, type MaybeRef } from 'vue'
 import { ElMessage, ElLoading } from 'element-plus'
 import { cancelSql, execSQL, newRequestId, pageQuery } from '@/api/sql'
 import { isCancel } from '@/api'
@@ -9,8 +9,8 @@ import { buildWhereCondition, fmtVal, quoteId, stripBigNumberMarker } from '@/ut
 import type { EditorView } from '@codemirror/view'
 
 export interface UseSqlExecutionOptions {
-    connId: string
-    schema: string
+    connId: MaybeRef<string>
+    schema: MaybeRef<string>
     maxLine: Ref<string>
     getEditorView: () => EditorView | undefined
     canModify: Ref<boolean>
@@ -513,8 +513,8 @@ export function useSqlExecution(options: UseSqlExecutionOptions) {
         }
         // 记录分页上下文：语句自身带 LIMIT 时不再提供「继续加载」
         lastPageSql = effiectiveSql
-        lastPageSchema = schema
-        lastPageConnId = connId
+        lastPageSchema = toValue(schema)
+        lastPageConnId = toValue(connId)
         hasMoreResults.value = false
         currentSelectTable.value = extractTableName(sqlExec)
         isBatchMode.value = false
@@ -527,8 +527,8 @@ export function useSqlExecution(options: UseSqlExecutionOptions) {
         currentRequestId = newRequestId()
         execSQL(
             {
-                connId,
-                schema,
+                connId: toValue(connId),
+                schema: toValue(schema),
                 sql: effiectiveSql,
                 maxLine: maxLine.value,
                 tableName: currentSelectTable.value,
@@ -581,7 +581,7 @@ export function useSqlExecution(options: UseSqlExecutionOptions) {
 
         abortController = new AbortController()
         currentRequestId = newRequestId()
-        execSQL({ connId, schema, sql: fullSql, maxLine: maxLine.value, batch: 'true', requestId: currentRequestId }, abortController.signal)
+        execSQL({ connId: toValue(connId), schema: toValue(schema), sql: fullSql, maxLine: maxLine.value, batch: 'true', requestId: currentRequestId }, abortController.signal)
             .then((resp) => {
                 executionTime.value = Math.round(performance.now() - startTime)
                 batchResults.value = resp.data.data.results || []
@@ -712,7 +712,7 @@ export function useSqlExecution(options: UseSqlExecutionOptions) {
         abortController = new AbortController()
         currentRequestId = newRequestId()
         execSQL(
-            { connId, schema, sql: text, maxLine: maxLine.value, batch: 'true', isFile: 'true', requestId: currentRequestId },
+            { connId: toValue(connId), schema: toValue(schema), sql: text, maxLine: maxLine.value, batch: 'true', isFile: 'true', requestId: currentRequestId },
             abortController.signal
         )
             .then((resp) => {

@@ -1,60 +1,80 @@
 <template>
-    <div class="sql-editor-panel" @keyup.f9="execSmart" @keyup.ctrl.shift.f="formatSql">
-        <el-splitter layout="vertical" @resize="onResultDivResize">
-            <SqlEditorToolbar
-                :execting-sql="exectingSql"
-                :execution-time="executionTime"
-                :result-length="result.length"
-                :can-inline-edit="canInlineEdit"
-                v-model:can-modify="canModify"
-                :role-forbid-modify="roleForbidModify"
-                v-model:max-line="maxLine"
-                :refreshing-schema="refreshingSchema"
-                @exec="execSmart"
-                @format="formatSql"
-                @optimize="toggleOptimizePanel"
-                @export="handleExportResult"
-                @open-table-manager="openTableManager"
-                @show-history="historyPanelVisible = true"
-                @show-snippet="snippetVisible = true"
-                @exec-file="execFile"
-                @refresh-schema="refreshSchema"
-            />
-            <el-splitter-panel size="55%">
-                <div id="sqlArea" ref="sqlAreaRef" class="sql-area">
-                    <div ref="codemirror" class="codemirror" :class="{ 'table-link-cursor': tableNameUnderCursor }"
-                        @contextmenu.prevent="openEditorMenu"
-                        @keyup="onKeyup" @keydown="onEditorKeydown" @mousemove="onEditorMousemove"
-                        @click="onEditorClick"></div>
-                </div>
-            </el-splitter-panel>
-            <el-splitter-panel size="45%">
-                <SqlResultPanel
-                    :result="result"
-                    :raw-columns="rawColumns"
-                    :sql-error="sqlError"
-                    :is-batch-mode="isBatchMode"
-                    :batch-display-tabs="batchDisplayTabs"
-                    :active-result-tab="activeResultTab"
-                    :can-inline-edit="canInlineEdit"
-                    :can-modify="canModify"
-                    :can-edit="canEdit"
-                    :table-keys="tableKeys"
-                    :conn-id="connId"
-                    :schema="schema"
-                    :max-line="maxLine"
-                    :current-select-table="currentSelectTable"
-                    :effective-db-type="effectiveDbType"
-                    :has-more="hasMoreResults"
-                    :loading-more="loadingMore"
-                    @update:active-result-tab="activeResultTab = $event"
-                    @batch-tab-change="onBatchTabChange"
-                    @open-data-details="openDataDetails"
-                    @exec-refresh="exec(true)"
-                    @load-more="loadMoreResults"
-                />
-            </el-splitter-panel>
-        </el-splitter>
+    <div class="sql-editor-panel" :class="{ 'is-result-maximized': maximizeMode === 'result' }" @keyup.f9="execSmart" @keyup.ctrl.shift.f="formatSql">
+        <div ref="splitHostRef" class="sql-split-host" @dblclick="onSplitHostDblClick">
+            <el-splitter layout="vertical" @resize-end="onSplitResizeEnd">
+                <el-splitter-panel :size="editorPaneSize" :min="editorMinSize" :resizable="maximizeMode === 'none'">
+                    <div class="sql-split-pane">
+                        <SqlEditorToolbar
+                            v-show="maximizeMode !== 'result'"
+                            :execting-sql="exectingSql"
+                            v-model:max-line="maxLine"
+                            :refreshing-schema="refreshingSchema"
+                            @exec="execSmart"
+                            @format="formatSql"
+                            @optimize="toggleOptimizePanel"
+                            @open-table-manager="openTableManager"
+                            @show-history="historyPanelVisible = true"
+                            @show-snippet="snippetVisible = true"
+                            @exec-file="execFile"
+                            @refresh-schema="refreshSchema"
+                            @toggle-maximize="toggleEditorMaximize"
+                        />
+                        <div id="sqlArea" ref="sqlAreaRef" class="sql-area">
+                            <div ref="codemirror" class="codemirror" :class="{ 'table-link-cursor': tableNameUnderCursor }"
+                                @contextmenu.prevent="openEditorMenu"
+                                @keyup="onKeyup" @keydown="onEditorKeydown" @mousemove="onEditorMousemove"
+                                @click="onEditorClick"></div>
+                            <el-tooltip :content="maximizeMode === 'editor' ? '恢复编辑器' : '最大化编辑器'" placement="bottom" :show-after="400">
+                                <button
+                                    type="button"
+                                    class="editor-max-btn"
+                                    :aria-label="maximizeMode === 'editor' ? '恢复编辑器' : '最大化编辑器'"
+                                    @click="toggleEditorMaximize"
+                                >
+                                    <el-icon :size="13">
+                                        <ScaleToOriginal v-if="maximizeMode === 'editor'" />
+                                        <FullScreen v-else />
+                                    </el-icon>
+                                </button>
+                            </el-tooltip>
+                        </div>
+                    </div>
+                </el-splitter-panel>
+                <el-splitter-panel :size="resultPaneSize" :min="resultMinSize" :resizable="maximizeMode === 'none'">
+                    <div class="sql-split-pane">
+                        <SqlResultPanel
+                            :result="result"
+                            :raw-columns="rawColumns"
+                            :sql-error="sqlError"
+                            :is-batch-mode="isBatchMode"
+                            :batch-display-tabs="batchDisplayTabs"
+                            :active-result-tab="activeResultTab"
+                            :can-inline-edit="canInlineEdit"
+                            v-model:can-modify="canModify"
+                            :role-forbid-modify="roleForbidModify"
+                            :can-edit="canEdit"
+                            :table-keys="tableKeys"
+                            :conn-id="connId"
+                            :schema="schema"
+                            :max-line="maxLine"
+                            :current-select-table="currentSelectTable"
+                            :effective-db-type="effectiveDbType"
+                            :has-more="hasMoreResults"
+                            :loading-more="loadingMore"
+                            :execution-time="executionTime"
+                            :maximized="maximizeMode === 'result'"
+                            @update:active-result-tab="activeResultTab = $event"
+                            @batch-tab-change="onBatchTabChange"
+                            @open-data-details="openDataDetails"
+                            @exec-refresh="execSmart"
+                            @load-more="loadMoreResults"
+                            @export="handleExportResult"
+                            @toggle-maximize="toggleResultMaximize"
+                        />
+                    </div>
+                </el-splitter-panel>
+            </el-splitter>
+        </div>
     </div>
 
     <el-dialog v-model="exportDialogVisible" title="导表" width="60%" center :draggable="true" :destroyOnClose="true">
@@ -137,11 +157,11 @@ import { standardKeymap, insertTab, history, redo, undo } from '@codemirror/comm
 import { sql } from '@codemirror/lang-sql'
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language'
 import { autocompletion } from '@codemirror/autocomplete'
-import { search, searchKeymap } from '@codemirror/search'
 import { tags } from '@lezer/highlight'
 import { ref, shallowRef, onMounted, onBeforeUnmount, watch, computed, nextTick } from 'vue'
 import { useDbSchemaStore } from '@/stores/dbSchema'
 import { ElMessage } from 'element-plus'
+import { FullScreen, ScaleToOriginal } from '@element-plus/icons-vue'
 import type { SqlLanguage } from 'sql-formatter'
 import DBExport from './DBExport.vue'
 import SqlSnippetManager from '@/components/sql-editor/SqlSnippetManager.vue'
@@ -159,6 +179,12 @@ import { useTheme } from '@/utils/useTheme'
 import { useSqlExecution } from './composables/useSqlExecution'
 import { useSqlFormat } from './composables/useSqlFormat'
 import { useSqlHistory } from './composables/useSqlHistory'
+import {
+    sqlSplitRatio,
+    setSqlSplitRatio,
+    getLastGoodSplitRatio,
+    resetSqlSplitRatio,
+} from './composables/useSqlSplit'
 
 const { currentTheme } = useTheme()
 const dbSchemaProxy = useDbSchemaStore()
@@ -206,16 +232,24 @@ const themeCompartment = new Compartment()
 const highlightCompartment = new Compartment()
 
 // ── Props / Emits ──
-const { tabId, connId, schema, schemaPath, dbType } = defineProps<{
+const props = defineProps<{
     tabId: string
     connId: string
     schema: string
     schemaPath: string
     tableName?: string
     dbType?: string
+    connName?: string
 }>()
 
-const emit = defineEmits(['openTableManager', 'openDataBrowser', 'viewTableInfo'])
+const emit = defineEmits<{
+    openTableManager: [payload: any]
+    openDataBrowser: [payload: any]
+    viewTableInfo: [payload: any]
+}>()
+
+const connIdRef = computed(() => props.connId)
+const schemaRef = computed(() => props.schema)
 
 // ── 主容器状态 ──
 const editorView = shallowRef<EditorView>()
@@ -236,11 +270,11 @@ const ctrlHeld = ref(false)
 const tableNameUnderCursor = ref('')
 const lastMousePos = ref({ x: -1, y: -1 })
 
-const effectiveDbType = computed(() => dbType || dbSchemaProxy.getDbType(schema) || '')
+const effectiveDbType = computed(() => props.dbType || dbSchemaProxy.getDbType(props.schema) || '')
 
 const tableList = computed(() => {
     try {
-        return dbSchemaProxy.getTable(schema).map((t: any) => t.label)
+        return dbSchemaProxy.getTable(props.schema).map((t: any) => t.label)
     } catch {
         return []
     }
@@ -252,11 +286,11 @@ function getEditorView() {
 }
 
 function getSqlKey() {
-    return 'go-web-sql-' + tabId
+    return 'go-web-sql-' + props.tabId
 }
 
 function getSqlLang(): SqlLanguage {
-    return getSqlDialect(dbSchemaProxy.getDbType(schema) || '')
+    return getSqlDialect(dbSchemaProxy.getDbType(props.schema) || '')
 }
 
 const getEditorDoc = (): string => {
@@ -274,7 +308,7 @@ const {
     hasMoreResults, loadingMore, loadMoreResults,
     exec, execSmart, execFile, onBatchTabChange, handleExportResult,
 } = useSqlExecution({
-    connId, schema, maxLine, getEditorView, canModify, effectiveDbType,
+    connId: connIdRef, schema: schemaRef, maxLine, getEditorView, canModify, effectiveDbType,
 })
 
 const { optimizePanelVisible, optimizeSql, formatSql, toggleOptimizePanel } = useSqlFormat({
@@ -282,7 +316,7 @@ const { optimizePanelVisible, optimizeSql, formatSql, toggleOptimizePanel } = us
 })
 
 const { backupData, backupDataDrawerShow, showBackupData, exportBackupData } = useSqlHistory({
-    connId, schema,
+    connId: props.connId, schema: props.schema,
 })
 
 // ── 编辑器右键菜单（计划 3.1） ──
@@ -368,16 +402,13 @@ function createEditor(editorContainer: any, doc: any) {
             { key: 'Tab', run: insertTab, preventDefault: true },
         ]),
         sqlCompartment.of(sql({
-            dialect: dbSchemaProxy.getDialect(schema),
-            schema: JSON.parse(JSON.stringify(dbSchemaProxy.getAll(schema) || {})),
+            dialect: dbSchemaProxy.getDialect(props.schema),
+            schema: JSON.parse(JSON.stringify(dbSchemaProxy.getAll(props.schema) || {})),
         })),
         history(),
         lineNumbers(),
         highlightActiveLineGutter(),
         autocompletion(),
-        // 查找/替换（Ctrl+F）；PageFindBar 在编辑器内不再拦截 Ctrl+F
-        search({ top: true }),
-        keymap.of([...searchKeymap]),
         EditorView.editable.of(true),
         themeCompartment.of(getEditorTheme()),
         highlightCompartment.of(syntaxHighlighting(isDark ? oneDarkHighlightStyle : lightHighlightStyle, { fallback: true })),
@@ -390,11 +421,11 @@ function createEditor(editorContainer: any, doc: any) {
 
 function reconfigureSql() {
     if (!editorView.value) return
-    const schemaData = dbSchemaProxy.getAll(schema)
+    const schemaData = dbSchemaProxy.getAll(props.schema)
     const plainSchema = schemaData ? JSON.parse(JSON.stringify(schemaData)) : {}
     editorView.value.dispatch({
         effects: sqlCompartment.reconfigure(sql({
-            dialect: dbSchemaProxy.getDialect(schema),
+            dialect: dbSchemaProxy.getDialect(props.schema),
             schema: plainSchema,
         }))
     })
@@ -413,10 +444,12 @@ function reconfigureTheme() {
 
 function refreshSchema() {
     refreshingSchema.value = true
-    showTree({ connId, key: schema, type: 'schema', level: 2, schema })
+    const targetConnId = props.connId
+    const targetSchema = props.schema
+    showTree({ connId: targetConnId, key: targetSchema, type: 'schema', level: 2, schema: targetSchema })
         .then((resp) => {
             if (resp.data.data) {
-                dbSchemaProxy.addTable(schema, effectiveDbType.value, resp.data.data, connId)
+                dbSchemaProxy.addTable(targetSchema, effectiveDbType.value, resp.data.data, targetConnId)
             }
             ElMessage({ message: '补全信息已刷新', type: 'success' })
         })
@@ -445,6 +478,10 @@ function onKeyup(e: KeyboardEvent) {
 }
 
 function onEditorKeydown(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        return
+    }
     if (e.key === 'Control' || e.key === 'Meta') {
         ctrlHeld.value = true
         detectTableAtMouse()
@@ -463,6 +500,17 @@ function onGlobalKeyup(e: KeyboardEvent) {
         ctrlHeld.value = false
         tableNameUnderCursor.value = ''
     }
+}
+
+function onGlobalKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape') return
+    if (maximizeMode.value === 'none') return
+    // 存在打开中的弹窗/抽屉时，ESC 交给弹层自己关闭
+    const hasVisibleOverlay = Array.from(document.querySelectorAll<HTMLElement>('.el-overlay'))
+        .some(el => el.style.display !== 'none')
+    if (hasVisibleOverlay) return
+    maximizeMode.value = 'none'
+    nextTick(() => editorView.value?.requestMeasure())
 }
 
 function extractTablesFromSql(sql: string): string[] {
@@ -528,7 +576,7 @@ function onEditorClick(e: MouseEvent) {
     const tableName = tableNameUnderCursor.value
     tableNameUnderCursor.value = ''
     ctrlHeld.value = false
-    emit('openDataBrowser', { connId, schema, tableName, dbType })
+    emit('openDataBrowser', { connId: props.connId, schema: props.schema, tableName, dbType: props.dbType })
 }
 
 // ── 数据详情弹窗 ──
@@ -556,7 +604,7 @@ function saveData(rowData: any) {
     effiectiveSql += updateColumnSets.join(', ') + ' where '
     effiectiveSql += whereColumns.join(' and ')
     onDataSaving.value = true
-    execSQL({ connId, schema, sql: effiectiveSql, maxLine: maxLine.value, tableName: currentSelectTable.value })
+    execSQL({ connId: props.connId, schema: props.schema, sql: effiectiveSql, maxLine: maxLine.value, tableName: currentSelectTable.value })
         .then((resp) => {
             onDataSaving.value = false
             const sqlResult = resp.data.data as SQLResult
@@ -597,31 +645,128 @@ function onApplySnippet(sql: string) {
     ElMessage({ message: '已填入编辑器', type: 'success' })
 }
 
-// ── 布局 ──
-function onResultDivResize(index: number, sizes: number[]) {
-    nextTick(() => {
-        if (sqlAreaRef.value) {
-            sqlAreaRef.value.style.height = (sizes[index] - 25) + 'px'
-            sqlAreaRef.value.style.setProperty('height', (sizes[index] - 25) + 'px', 'important')
-        }
+// ── 分栏布局 / 最大化 / 自动恢复结果区 ──
+const COLLAPSED_HEIGHT = 28
+
+const maximizeMode = ref<'none' | 'editor' | 'result'>('none')
+const splitHostRef = ref<HTMLElement | null>(null)
+const splitContainerHeight = ref(0)
+
+const splitRatio = sqlSplitRatio
+
+const editorPaneSize = computed(() => {
+    if (maximizeMode.value === 'editor') {
+        return splitContainerHeight.value > 0
+            ? `${Math.max(splitContainerHeight.value - COLLAPSED_HEIGHT, 60)}px`
+            : '100%'
+    }
+    if (maximizeMode.value === 'result') return '0px'
+    return `${(splitRatio.value * 100).toFixed(2)}%`
+})
+
+const resultPaneSize = computed(() => {
+    if (maximizeMode.value === 'editor') return `${COLLAPSED_HEIGHT}px`
+    if (maximizeMode.value === 'result') return '100%'
+    return `${((1 - splitRatio.value) * 100).toFixed(2)}%`
+})
+
+const editorMinSize = computed(() => (maximizeMode.value === 'none' ? 80 : 0))
+const resultMinSize = computed(() => (maximizeMode.value === 'none' ? 60 : 0))
+
+function onSplitResizeEnd(_index: number, sizes: number[]) {
+    if (maximizeMode.value !== 'none') return
+    const total = (sizes[0] || 0) + (sizes[1] || 0)
+    if (total <= 0) return
+    setSqlSplitRatio(sizes[0] / total)
+}
+
+function onSplitHostDblClick(e: MouseEvent) {
+    const target = e.target as HTMLElement | null
+    if (!target?.closest('.el-splitter-bar')) return
+    resetSplit()
+}
+
+function resetSplit() {
+    maximizeMode.value = 'none'
+    resetSqlSplitRatio()
+}
+
+function toggleEditorMaximize() {
+    maximizeMode.value = maximizeMode.value === 'editor' ? 'none' : 'editor'
+    nextTick(() => editorView.value?.requestMeasure())
+}
+
+function toggleResultMaximize() {
+    maximizeMode.value = maximizeMode.value === 'result' ? 'none' : 'result'
+    nextTick(() => editorView.value?.requestMeasure())
+}
+
+/** 结果区折叠 / 过低时，执行成功返回行自动恢复到上次非零比例 */
+function restoreResultAreaIfNeeded() {
+    const resultTooSmall = 1 - splitRatio.value < 0.15 || splitRatio.value > 0.85
+    if (maximizeMode.value !== 'editor' && !resultTooSmall) return
+    maximizeMode.value = 'none'
+    setSqlSplitRatio(getLastGoodSplitRatio())
+    nextTick(() => editorView.value?.requestMeasure())
+}
+
+watch(result, (rows) => {
+    if (Array.isArray(rows) && rows.length > 0) {
+        restoreResultAreaIfNeeded()
+    }
+})
+
+function openTableManager() {
+    emit('openTableManager', {
+        connId: props.connId,
+        connName: props.connName || '',
+        schema: props.schema,
+        dbType: props.dbType || '',
+        schemaPath: props.schemaPath,
     })
 }
 
-function openTableManager() {
-    emit('openTableManager', { connId, schema, schemaPath })
+// ── 对外方法（供父级填充 SQL / 聚焦编辑器） ──
+function setContent(sql: string) {
+    const view = editorView.value
+    if (!view) return
+    view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: sql },
+    })
+    view.focus()
+    try {
+        storage.setItem(getSqlKey(), sql)
+    } catch {
+        // ignore
+    }
 }
+
+function focusEditor() {
+    editorView.value?.focus()
+}
+
+defineExpose({
+    getContent: getEditorDoc,
+    setContent,
+    focus: focusEditor,
+})
+
+let splitObserver: ResizeObserver | null = null
+let editorObserver: ResizeObserver | null = null
 
 // ── 生命周期 ──
 onMounted(() => {
     window.addEventListener('keyup', onGlobalKeyup)
+    window.addEventListener('keydown', onGlobalKeydown)
     dbSchemaProxy.registLsn((changedSchema: any) => {
-        if (changedSchema === schema) {
+        if (changedSchema === props.schema) {
             reconfigureSql()
         }
     })
     const doc = localStorage.getItem(getSqlKey()) || '\n\n\n\n\n'
     createEditor(codemirror, doc)
-    const schemaPathLower = schemaPath.toLowerCase()
+    editorView.value?.focus()
+    const schemaPathLower = String(props.schemaPath || '').toLowerCase()
     const schemaCanModify = schemaPathLower.indexOf('_test') != -1 || schemaPathLower.indexOf('_uat') != -1 || schemaPathLower.indexOf('_dev') != -1 || schemaPathLower.indexOf('_read') != -1
     canModifyData().then(resp => {
         const allowed = resp.data.data?.allowed !== false
@@ -634,10 +779,39 @@ onMounted(() => {
     }).catch(() => {
         canModify.value = schemaCanModify
     })
+
+    if (typeof ResizeObserver !== 'undefined') {
+        if (splitHostRef.value) {
+            splitContainerHeight.value = Math.round(splitHostRef.value.getBoundingClientRect().height)
+            splitObserver = new ResizeObserver((entries) => {
+                const h = entries[0]?.contentRect?.height || 0
+                splitContainerHeight.value = Math.round(h)
+                editorView.value?.requestMeasure()
+            })
+            splitObserver.observe(splitHostRef.value)
+        }
+        if (sqlAreaRef.value) {
+            editorObserver = new ResizeObserver(() => {
+                editorView.value?.requestMeasure()
+            })
+            editorObserver.observe(sqlAreaRef.value)
+        }
+    }
 })
 
 onBeforeUnmount(() => {
     window.removeEventListener('keyup', onGlobalKeyup)
+    window.removeEventListener('keydown', onGlobalKeydown)
+    if (saveTimer) {
+        clearTimeout(saveTimer)
+        saveTimer = null
+    }
+    splitObserver?.disconnect()
+    splitObserver = null
+    editorObserver?.disconnect()
+    editorObserver = null
+    editorView.value?.destroy()
+    editorView.value = undefined
 })
 
 watch(currentTheme, () => {
@@ -650,7 +824,7 @@ watch(canModify, (can) => {
         ElMessage({ message: '当前角色禁止修改数据，请联系管理员开通', type: 'warning' })
         return
     }
-    const schemaPathLower = schemaPath.toLowerCase()
+    const schemaPathLower = String(props.schemaPath || '').toLowerCase()
     if (can && !(schemaPathLower.indexOf('_test') != -1 || schemaPathLower.indexOf('_uat') != -1 || schemaPathLower.indexOf('_dev') != -1 || schemaPathLower.indexOf('_read') != -1)) {
         ElMessage({ message: '当前可能为生产库，请谨慎修改。', type: 'error' })
     }
@@ -659,14 +833,67 @@ watch(canModify, (can) => {
 
 <style>
 .sql-editor-panel {
-    height: calc(100vh - 32px);
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.sql-split-host {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    overflow: hidden;
+}
+
+/* 结果区最大化时隐藏分栏拖拽条，结果区占满整个面板 */
+.sql-editor-panel.is-result-maximized .el-splitter-bar {
+    display: none;
+}
+
+.sql-split-pane {
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
 }
 
 .sql-area {
+    position: relative;
+    flex: 1;
+    min-height: 0;
     padding: 0;
-    margin-top: 2px;
-    border-top: 1px solid var(--border-primary);
-    height: calc(100vh * 0.55 - 50px);
+    overflow: hidden;
+}
+
+.editor-max-btn {
+    position: absolute;
+    top: 6px;
+    right: 10px;
+    z-index: 5;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--border-primary);
+    border-radius: 5px;
+    background: var(--bg-primary);
+    color: var(--text-tertiary);
+    cursor: pointer;
+    opacity: 0.75;
+    transition: opacity 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.editor-max-btn:hover,
+.editor-max-btn:focus-visible {
+    opacity: 1;
+    color: var(--accent-color);
+    border-color: var(--accent-color);
 }
 
 .cm-editor {
@@ -682,6 +909,7 @@ watch(canModify, (can) => {
 
 .codemirror {
     height: 100%;
+    min-height: 0;
 }
 
 /* 编辑器右键菜单 */

@@ -7,9 +7,28 @@ const MAX_SYNC_SIZE = 512 * 1024
 const pendingSync = new Map<string, string>()
 let syncTimer: ReturnType<typeof setTimeout> | null = null
 
+/** 远程模式下未登录（或已退出登录）时不允许同步到后端，避免 401 与越权写入 */
+function canSyncToBackend(): boolean {
+  if (sessionStorage.getItem('isRemote') !== 'true') return true
+  return !!sessionStorage.getItem('authentication')
+}
+
+/** 清空尚未发送的后端同步队列（退出登录时调用，避免旧账号数据延迟写入） */
+export function clearPendingSync() {
+  if (syncTimer) {
+    clearTimeout(syncTimer)
+    syncTimer = null
+  }
+  pendingSync.clear()
+}
+
 function flushSyncQueue() {
   syncTimer = null
   if (pendingSync.size === 0) return
+  if (!canSyncToBackend()) {
+    pendingSync.clear()
+    return
+  }
   const batch = new Map(pendingSync)
   pendingSync.clear()
   for (const [key, value] of batch) {
@@ -21,6 +40,7 @@ function flushSyncQueue() {
 
 function scheduleSync(key: string, value: string) {
   if (value.length > MAX_SYNC_SIZE) return
+  if (!canSyncToBackend()) return
   pendingSync.set(key, value)
   if (syncTimer) clearTimeout(syncTimer)
   // 500ms 防抖，合并连续写入（如编辑器输入）
@@ -29,6 +49,7 @@ function scheduleSync(key: string, value: string) {
 
 function syncDelete(key: string) {
   pendingSync.delete(key)
+  if (!canSyncToBackend()) return
   http.post('/storage/delete', { key }).catch(() => {
     // 静默降级
   })

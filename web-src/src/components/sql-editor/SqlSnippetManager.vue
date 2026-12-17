@@ -63,7 +63,7 @@
         clearable
         @change="loadList"
       >
-        <el-option :label="`当前 Schema（${currentSchemaLabel}）`" value="__current__" />
+        <el-option :label="`${currentSchemaLabel}（当前 Schema）`" value="__current__" />
         <el-option
           v-for="s in schemaOptions"
           :key="s.name"

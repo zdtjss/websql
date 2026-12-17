@@ -1,12 +1,14 @@
 <template>
     <el-tabs v-model="activeName" type="card" class="table-editor-tabs" @tab-click="loadData">
         <el-tab-pane label="字段" name="colums">
-            <div style="margin-bottom: 8px; display: flex; gap: 8px;">
+            <div class="tab-body">
+            <div class="tab-toolbar">
                 <el-button size="small" @click="addColAtEnd">添加字段</el-button>
                 <el-button size="small" type="danger" :disabled="selectedColumns.length === 0" @click="batchDelCols">删除选中</el-button>
                 <el-button size="small" type="warning" plain :disabled="!columnOrderDirty || hasNewCol" @click="saveColumnOrder">保存顺序</el-button>
                 <el-button size="small" :disabled="!columnOrderDirty" @click="resetColumnOrder">重置顺序</el-button>
             </div>
+            <div class="tab-table">
             <el-table :data="columnList" style="width: 100%" class="col-table" height="100%" ref="colTableRef"
                 :row-class-name="rowClassName" @selection-change="onColSelectionChange"
                 @dragover="onTableDragOver" @drop="onTableDrop" @dragend="onDragEnd">
@@ -126,11 +128,15 @@
                     </template>
                 </el-table-column>
             </el-table>
+            </div>
+            </div>
         </el-tab-pane>
         <el-tab-pane label="索引" name="indexes">
-            <div style="margin-bottom: 8px;">
+            <div class="tab-body">
+            <div class="tab-toolbar">
                 <el-button size="small" @click="showAddIndexDialog">新建索引</el-button>
             </div>
+            <div class="tab-table">
             <el-table :data="indexList" style="width: 100%" class="col-table" row-key="rowKey" height="100%">
                 <el-table-column label="索引名" width="200" resizable>
                     <template #default="scope">
@@ -186,6 +192,8 @@
                     </template>
                 </el-table-column>
             </el-table>
+            </div>
+            </div>
         </el-tab-pane>
 
         <el-tab-pane label="外键" name="foreignKeys">
@@ -1409,6 +1417,7 @@ function copyCreateScript() {
 
     :deep(.el-tabs__content) {
         flex: 1;
+        min-height: 0;
         overflow: auto;
         padding: 8px;
     }
@@ -1416,6 +1425,27 @@ function copyCreateScript() {
     :deep(.el-tab-pane) {
         height: 100%;
     }
+}
+
+/* 工具栏 + 表格纵向撑满，表格自身滚动，避免底部行被遮挡 */
+.tab-body {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.tab-toolbar {
+    flex-shrink: 0;
+    display: flex;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.tab-table {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
 }
 
 /* 在 TableManager 页面内使用时，撑满剩余高度 */

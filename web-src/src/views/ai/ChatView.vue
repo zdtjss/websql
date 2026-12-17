@@ -278,7 +278,7 @@
                   </template>
                 </el-dialog>
                 <template #reference>
-                  <el-button class="toolbar-btn" circle size="small" title="常用提示词">
+                  <el-button class="toolbar-btn" size="small" title="常用提示词">
                     <el-icon><ChatLineRound /></el-icon>
                   </el-button>
                 </template>
@@ -307,7 +307,7 @@
                 </template>
               </el-popover>
               <!-- 语音录入 -->
-              <el-button class="toolbar-btn" :type="isRecording ? 'danger' : 'primary'" size="small"
+              <el-button class="toolbar-btn" :type="isRecording ? 'danger' : 'default'" size="small"
                 @click="toggleRecording" :title="isRecording ? '停止录音' : '开始录音'">
                 <el-icon style="vertical-align: middle;">
                   <component :is="isRecording ? VideoPause : Microphone" />
@@ -382,7 +382,7 @@ import { logout as logoutApi, canUseClassicView as canUseClassicViewApi, getSysM
 import { getPublicConfig } from '@/api/system'
 import { unwrapResponse } from '@/utils/dbMetadata'
 import { useTheme } from '@/utils/useTheme'
-import { useStorage } from '@/composables/useStorage'
+import { useStorage, clearPendingSync } from '@/composables/useStorage'
 import { useMarkdownRenderer } from './composables/useMarkdownRenderer'
 import { useChatHistory } from './composables/useChatHistory'
 import { useSqlConfirm } from './composables/useSqlConfirm'
@@ -1232,6 +1232,7 @@ function logout(): void {
     ElMessage(resp.data.data)
     sessionStorage.removeItem('authentication')
     sessionStorage.removeItem('currentUser')
+    clearPendingSync()
     // 保留 isRemote/isDesktop：部署模式不随登录态变化
     clearSession()
     // 清空历史会话浮层与搜索状态，避免共享终端残留上一账号内容
@@ -1601,12 +1602,11 @@ onUnmounted(() => {
   gap: 6px;
 }
 
-/* 工具栏按钮美化 */
-/* 工具栏：统一由 gap 控制间距，覆盖 Element Plus 相邻按钮默认的 margin-left */
+/* 工具栏：紧凑图标按钮，与经典视图 icon-btn 语言一致 */
 .chat-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
 }
 
 .chat-toolbar .el-button {
@@ -1614,41 +1614,43 @@ onUnmounted(() => {
 }
 
 .toolbar-btn {
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
   border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary);
   font-weight: 500;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 
-.toolbar-btn:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0, 122, 204, 0.2);
+.toolbar-btn:hover,
+.toolbar-btn:focus-visible {
+  color: var(--accent-color);
+  background: var(--bg-hover);
 }
 
-/* 输入框美化 */
-:deep(.el-textarea__inner) {
-  border-radius: 10px;
-  border: 1px solid var(--border-primary);
-  transition: all 0.3s ease;
-  font-size: 14px;
+/* 激活态（高级导出开启）：浅主色底 + 主色图标 */
+.toolbar-btn.el-button--primary {
+  color: var(--accent-color);
+  background: var(--bg-active);
+  border-color: transparent;
 }
 
-:deep(.el-textarea__inner:hover) {
-  border-color: var(--border-secondary);
-  box-shadow: 0 0 0 3px rgba(0, 122, 204, 0.08);
+.toolbar-btn.el-button--primary:hover {
+  background: var(--bg-hover);
 }
 
-:deep(.el-textarea__inner:focus) {
-  border-color: var(--accent-color);
-  box-shadow: 0 0 0 3px rgba(0, 122, 204, 0.12);
+/* 录音态：红色图标 */
+.toolbar-btn.el-button--danger {
+  color: var(--danger-color);
+  background: var(--bg-hover);
+  border-color: transparent;
 }
 
-/* 选择器美化 */
-:deep(.el-select) {
-  width: 100%;
-}
-
-:deep(.el-select .el-input__inner) {
-  border-radius: 10px;
+.toolbar-btn :deep(.el-icon) {
+  font-size: 15px;
 }
 
 :deep(.el-select-dropdown__item.selected) {

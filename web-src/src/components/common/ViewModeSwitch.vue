@@ -1,5 +1,10 @@
 <template>
-  <div class="view-mode-switch" role="group" aria-label="交互模式切换">
+  <div
+    class="view-mode-switch"
+    :class="{ 'view-mode-switch--compact': compact }"
+    role="group"
+    aria-label="交互模式切换"
+  >
     <button
       v-for="opt in options"
       :key="opt.value"
@@ -10,7 +15,7 @@
       :title="opt.hint"
       @click="switchTo(opt.value)"
     >
-      <el-icon :size="14"><component :is="opt.icon" /></el-icon>
+      <el-icon :size="compact ? 13 : 14"><component :is="opt.icon" /></el-icon>
       <span class="view-mode-switch__label">{{ opt.label }}</span>
     </button>
   </div>
@@ -37,7 +42,9 @@ const props = withDefaults(defineProps<{
   active: 'ai' | 'classical'
   /** 是否展示「经典视图」入口（远程模式由角色权限决定） */
   showClassic?: boolean
-}>(), { showClassic: true })
+  /** 紧凑横向形态：用于经典视图工作栏（保留图标 + 完整文字） */
+  compact?: boolean
+}>(), { showClassic: true, compact: false })
 
 const router = useRouter()
 
@@ -45,8 +52,8 @@ const options = computed<ViewModeOption[]>(() => {
   const list: ViewModeOption[] = [
     { value: 'ai', label: 'AI 对话', icon: MagicStick, hint: '大模型对话：用自然语言查数、分析、生成 SQL、导出文件' },
   ]
-  if (props.showClassic) {
-    list.push({ value: 'classical', label: '经典视图', icon: Grid, hint: '经典视图：数据库树、SQL 编辑器、表管理与数据浏览' })
+  if (props.showClassic && props.active !== 'classical') {
+    list.push({ value: 'classical', label: '经典视图', icon: Grid, hint: '经典视图：数据库对象、SQL 编辑器、表管理与数据浏览' })
   }
   return list
 })
@@ -97,6 +104,30 @@ function switchTo(mode: 'ai' | 'classical'): void {
   box-shadow: 0 2px 8px rgba(64, 158, 255, 0.35);
 }
 
+/* 紧凑横向形态：保持完整文字与图标，适配 34px 工作栏 */
+.view-mode-switch--compact {
+  height: 26px;
+  padding: 2px;
+  border-radius: 6px;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.view-mode-switch--compact .view-mode-switch__item {
+  height: 22px;
+  padding: 0 8px;
+  gap: 4px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.view-mode-switch--compact .view-mode-switch__item.is-active {
+  color: var(--accent-color);
+  background: var(--bg-active);
+  box-shadow: none;
+  font-weight: 600;
+}
+
 /* 深色主题下底色与侧栏接近，加深背景与描边保证控件边界清晰 */
 [data-theme='dark'] .view-mode-switch {
   background: var(--bg-secondary);
@@ -105,5 +136,11 @@ function switchTo(mode: 'ai' | 'classical'): void {
 [data-theme='dark'] .view-mode-switch__item.is-active {
   background: linear-gradient(135deg, var(--accent-color) 0%, #2f8fd6 100%);
   box-shadow: 0 2px 8px rgba(0, 122, 204, 0.45);
+}
+
+[data-theme='dark'] .view-mode-switch--compact .view-mode-switch__item.is-active {
+  background: var(--bg-active);
+  box-shadow: none;
+  color: var(--accent-color);
 }
 </style>

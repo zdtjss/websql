@@ -1449,51 +1449,12 @@ body.mermaid-resizing * {
   box-shadow: 0 2px 8px rgba(166, 227, 161, 0.08);
 }
 
-/* ── Input Area ── */
-[data-theme="dark"] .input-area {
-  background: var(--bg-secondary);
-  border-top-color: var(--border-primary);
-  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.2);
-}
-
-
-
-/* ── Textarea (general) ── */
-[data-theme="dark"] .el-textarea__inner {
-  background-color: #202032;
-  color: var(--text-primary);
-  border-color: var(--border-primary);
-}
-
-[data-theme="dark"] .el-textarea__inner:hover {
-  border-color: var(--border-secondary);
-}
-
-[data-theme="dark"] .el-textarea__inner:focus {
-  border-color: var(--accent-color);
-}
-
 /* ── Select / Tree-Select ── */
 /* (已迁移至 ChatInputArea.vue) */
 
 [data-theme="dark"] .el-select-dropdown__item.selected {
   background: linear-gradient(90deg, rgba(137, 180, 250, 0.12) 0%, transparent 100%);
   color: var(--accent-color);
-}
-
-
-
-
-
-/* ── Buttons ── */
-[data-theme="dark"] .toolbar-btn.el-button--primary {
-  background-color: rgba(137, 180, 250, 0.15);
-  border-color: rgba(137, 180, 250, 0.25);
-}
-
-[data-theme="dark"] .toolbar-btn.el-button--danger {
-  background-color: rgba(243, 139, 168, 0.15);
-  border-color: rgba(243, 139, 168, 0.25);
 }
 
 

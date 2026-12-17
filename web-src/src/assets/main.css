@@ -732,7 +732,8 @@
 
 /* Unified panel style */
 .classical-panel {
-    height: calc(100vh - 36px) !important;
+    height: 100% !important;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     background: var(--bg-primary);

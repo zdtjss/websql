@@ -7,7 +7,7 @@
             <el-input v-model="sqlHistorySearch" placeholder="搜索 SQL..." clearable size="small" />
         </div>
         <el-table :data="filteredSqlHistory" stripe size="small" style="width: 100%;"
-            max-height="calc(100vh - 240px)">
+            max-height="calc(100vh - 130px)">
             <el-table-column prop="exec_time" label="时间" width="160" resizable />
             <el-table-column prop="operation_type" label="类型" width="80" resizable>
                 <template #default="scope">

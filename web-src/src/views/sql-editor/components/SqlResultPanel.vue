@@ -1,33 +1,97 @@
 <template>
-    <div style="height: 100%; display: flex; flex-direction: column;">
-        <SqlBatchResultTabs v-if="isBatchMode && batchDisplayTabs.length > 0" :tabs="batchDisplayTabs"
-            :model-value="activeResultTab"
-            @update:model-value="emit('update:activeResultTab', $event)"
-            @change="emit('batchTabChange', $event)" />
-        <SqlErrorPanel v-if="sqlError" :error="sqlError" />
-        <!-- 行数反馈：结果可能被行数上限截断时必须明示，避免用户误判数据量（缺陷 D7） -->
-        <div v-else-if="result.length > 0" class="result-rowhint">
-            <span class="result-rowhint-text">
-                {{ hasMore ? `已显示前 ${result.length} 行（可能仍有更多数据）` : `共 ${result.length} 行` }}
-            </span>
-            <el-button v-if="hasMore" size="small" type="primary" link :loading="loadingMore"
-                @click="emit('loadMore')">
-                继续加载
-            </el-button>
-        </div>
-        <div v-if="!sqlError" style="flex: 1; overflow: hidden;">
-            <el-auto-resizer>
-                <template #default="{ height: autoHeight, width: autoWidth }">
-                    <div ref="resultScrollRef"
-                        :style="{ height: autoHeight + 'px', overflowX: 'auto', overflowY: 'hidden' }"
-                        @paste="handlePaste2" @keydown="onTableKeydown2" @scroll="onResultScroll"
-                        @mouseup="onTableMouseUp2" @mouseleave="onTableMouseUp2">
-                        <el-table-v2 :columns="displayColumns" :data="result"
-                            :width="Math.max(totalColumnWidth, autoWidth)" :height="autoHeight"
-                            :row-height="30" :header-height="28" scrollbar-always-on />
-                    </div>
+    <div class="result-panel" :class="{ 'is-maximized': maximized }">
+        <!-- 统一结果头部 28px：结果页签 / 行数 / 错误摘要 + 耗时 / 导出 / 刷新 / 继续加载 / 最大化 -->
+        <div class="result-head" @dblclick="onHeadDblClick">
+            <div class="result-head-left">
+                <template v-if="sqlError">
+                    <button
+                        type="button"
+                        class="error-summary"
+                        :aria-expanded="errorExpanded"
+                        title="点击展开 / 收起完整错误"
+                        @click="errorExpanded = !errorExpanded"
+                    >
+                        <el-icon :size="13" class="error-icon"><WarningFilled /></el-icon>
+                        <span class="error-summary-text">{{ errorSummary }}</span>
+                        <el-icon :size="11" class="error-caret" :class="{ 'is-open': errorExpanded }"><CaretRight /></el-icon>
+                    </button>
                 </template>
-            </el-auto-resizer>
+                <template v-else-if="isBatchMode && batchDisplayTabs.length > 0">
+                    <SqlBatchResultTabs
+                        :tabs="batchDisplayTabs"
+                        :model-value="activeResultTab"
+                        @update:model-value="emit('update:activeResultTab', $event)"
+                        @change="emit('batchTabChange', $event)"
+                    />
+                </template>
+                <template v-else>
+                    <span class="result-title" :title="rowHintText">
+                        <template v-if="result.length > 0">结果 · {{ result.length }} 行</template>
+                        <template v-else>结果</template>
+                    </span>
+                    <span v-if="executionTime !== null && executionTime !== undefined" class="exec-time"
+                        :title="`执行耗时 ${formatDuration(executionTime)}`">{{ formatDuration(executionTime) }}</span>
+                </template>
+            </div>
+            <div class="result-head-right">
+                <span v-if="canInlineEdit && result.length > 0" class="inline-edit-badge" title="当前结果集有主键，支持双击单元格内联编辑">可编辑</span>
+                <el-tooltip
+                    :content="roleForbidModify ? '当前角色禁止修改数据' : (canModify ? '当前允许修改数据，点击切换为只读' : '当前为只读模式，点击允许修改数据')"
+                    placement="bottom" :show-after="400">
+                    <label class="modify-toggle">
+                        <el-switch :model-value="canModify" size="small" :disabled="roleForbidModify"
+                            @update:model-value="(v: string | number | boolean) => emit('update:canModify', !!v)" />
+                        <span class="modify-label">{{ canModify ? '可写' : '只读' }}</span>
+                    </label>
+                </el-tooltip>
+                <el-divider direction="vertical" class="head-divider" />
+                <el-dropdown trigger="click" @command="(c: string) => emit('export', c)">
+                    <el-button size="small" text class="head-export-btn" :disabled="result.length === 0" title="导出结果">
+                        导出<el-icon class="el-icon--right" :size="11"><ArrowDown /></el-icon>
+                    </el-button>
+                    <template #dropdown>
+                        <el-dropdown-menu>
+                            <el-dropdown-item :disabled="result.length === 0" command="insert">SQL 新增</el-dropdown-item>
+                            <el-dropdown-item :disabled="result.length === 0" command="update">SQL 修改</el-dropdown-item>
+                            <el-dropdown-item :disabled="result.length === 0" command="xlsx" divided>Excel (.xlsx)</el-dropdown-item>
+                            <el-dropdown-item :disabled="result.length === 0" command="csv">CSV</el-dropdown-item>
+                            <el-dropdown-item :disabled="result.length === 0" command="json">JSON</el-dropdown-item>
+                        </el-dropdown-menu>
+                    </template>
+                </el-dropdown>
+                <el-tooltip content="刷新结果" placement="bottom" :show-after="400">
+                    <button type="button" class="head-icon-btn" aria-label="刷新结果" @click="emit('execRefresh', true)">
+                        <el-icon :size="13"><Refresh /></el-icon>
+                    </button>
+                </el-tooltip>
+                <el-button v-if="hasMore" size="small" type="primary" link class="head-btn" :loading="loadingMore" @click="emit('loadMore')">
+                    继续加载
+                </el-button>
+                <el-tooltip :content="maximized ? '恢复结果区' : '最大化结果'" placement="bottom" :show-after="400">
+                    <button type="button" class="head-icon-btn" :aria-label="maximized ? '恢复结果区' : '最大化结果'" @click="emit('toggleMaximize')">
+                        <el-icon :size="13"><ScaleToOriginal v-if="maximized" /><FullScreen v-else /></el-icon>
+                    </button>
+                </el-tooltip>
+            </div>
+        </div>
+
+        <div class="result-body">
+            <SqlErrorPanel v-if="sqlError && errorExpanded" :error="sqlError" />
+            <div v-else-if="sqlError" class="error-collapsed-hint">点击上方错误摘要展开完整错误</div>
+            <div v-else class="result-grid-wrap">
+                <el-auto-resizer>
+                    <template #default="{ height: autoHeight, width: autoWidth }">
+                        <div ref="resultScrollRef"
+                            :style="{ height: autoHeight + 'px', overflowX: 'auto', overflowY: 'hidden' }"
+                            @paste="handlePaste2" @keydown="onTableKeydown2" @scroll="onResultScroll"
+                            @mouseup="onTableMouseUp2" @mouseleave="onTableMouseUp2">
+                            <el-table-v2 :columns="displayColumns" :data="result"
+                                :width="Math.max(totalColumnWidth, autoWidth)" :height="autoHeight"
+                                :row-height="30" :header-height="28" scrollbar-always-on />
+                        </div>
+                    </template>
+                </el-auto-resizer>
+            </div>
         </div>
         <SqlInlineEditor v-if="canInlineEdit && inlineChangeCount > 0" :change-count="inlineChangeCount"
             :saving="savingInline" @save="saveInlineChanges" @discard="discardInlineChanges" />
@@ -46,8 +110,16 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, computed, watch, h, nextTick } from 'vue'
+import { ref, computed, watch, h, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
+import {
+    ArrowDown,
+    CaretRight,
+    FullScreen,
+    Refresh,
+    ScaleToOriginal,
+    WarningFilled,
+} from '@element-plus/icons-vue'
 import { execSQL } from '@/api/sql'
 import { buildWhereCondition, fmtVal, getDatePickerKind, isBinaryOrLobColumnType, quoteId } from '@/utils/sqlHelper'
 import { buildGridText, GRID_COPY_FORMAT_LABELS, type GridCopyFormat } from '@/utils/gridCopy'
@@ -64,6 +136,7 @@ const props = defineProps<{
     activeResultTab: string
     canInlineEdit: boolean
     canModify: boolean
+    roleForbidModify: boolean
     canEdit: boolean
     tableKeys: string[]
     connId: string
@@ -75,6 +148,10 @@ const props = defineProps<{
     maxLine: string
     currentSelectTable: string
     effectiveDbType: string
+    /** 执行耗时（毫秒），由结果头部统一展示 */
+    executionTime?: number | null
+    /** 结果区是否处于最大化状态 */
+    maximized?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -83,7 +160,59 @@ const emit = defineEmits<{
     openDataDetails: [rowIndex: number]
     execRefresh: [silent: boolean]
     loadMore: []
+    export: [command: string]
+    toggleMaximize: []
+    'update:canModify': [value: boolean]
 }>()
+
+const errorExpanded = ref(true)
+
+const errorSummary = computed(() => {
+    const text = String(props.sqlError || '').trim()
+    if (!text) return ''
+    const firstLine = text.split('\n')[0].trim()
+    return firstLine.length > 140 ? firstLine.slice(0, 140) + '…' : firstLine
+})
+
+const rowHintText = computed(() =>
+    props.hasMore
+        ? `已显示前 ${props.result.length} 行（仍可能更多）`
+        : `共 ${props.result.length} 行`
+)
+
+watch(
+    () => props.sqlError,
+    (err) => {
+        if (err) errorExpanded.value = true
+    }
+)
+
+function onHeadDblClick(e: MouseEvent) {
+    const target = e.target as HTMLElement | null
+    if (target?.closest('button, a, input, textarea, select, [role="button"], .el-dropdown, .batch-tabs-inline')) return
+    emit('toggleMaximize')
+}
+
+function onEscKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || !props.maximized) return
+    if (editingCellRow.value >= 0 || ctxMenu.value.visible) return
+    if (document.querySelector(
+        '.el-overlay:not([style*="display: none"]), .el-message-box, .el-drawer__container:not([style*="display: none"])'
+    )) return
+    e.preventDefault()
+    emit('toggleMaximize')
+}
+
+onMounted(() => window.addEventListener('keydown', onEscKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onEscKeydown))
+
+function formatDuration(ms: number): string {
+    if (ms < 1000) return `${ms}ms`
+    if (ms < 60000) return `${(ms / 1000).toFixed(2)}s`
+    const minutes = Math.floor(ms / 60000)
+    const seconds = Math.round((ms % 60000) / 1000)
+    return `${minutes}m ${seconds}s`
+}
 
 // ── 显示列（含 cellRenderer），从 rawColumns 构建 ──
 const displayColumns = ref<any[]>([])
@@ -948,19 +1077,207 @@ watch([() => props.result, totalColumnWidth], () => {
 </script>
 
 <style scoped>
-/* 行数反馈栏 */
-.result-rowhint {
+/* 结果面板：高度由父级 splitter 驱动，头部 28px 统一承载页签 / 行数 / 操作 */
+.result-panel {
+    height: 100%;
+    min-height: 0;
     display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 2px 10px;
-    font-size: 12px;
-    color: var(--db-text-tertiary);
-    border-bottom: 1px solid var(--border-primary, #e4e7ed);
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg-main);
 }
 
-.result-rowhint-text {
+.result-head {
+    height: 28px;
+    flex: 0 0 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 8px;
+    background: var(--bg-toolbar);
+    border-bottom: 1px solid var(--border-primary);
+    box-sizing: border-box;
+    min-width: 0;
+    user-select: none;
+}
+
+.result-head-left {
+    display: flex;
+    align-items: center;
+    min-width: 0;
     flex: 1;
+    overflow: hidden;
+}
+
+.result-head-right {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.result-title {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+}
+
+.error-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    max-width: 100%;
+    height: 22px;
+    padding: 0 6px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    cursor: pointer;
+    text-align: left;
+}
+
+.error-summary:hover {
+    background: var(--bg-hover);
+}
+
+.error-icon {
+    color: var(--danger-color, #f56c6c);
+    flex-shrink: 0;
+}
+
+.error-summary-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--danger-color, #f56c6c);
+}
+
+.error-caret {
+    color: var(--text-tertiary);
+    flex-shrink: 0;
+    transition: transform 0.12s ease;
+}
+
+.error-caret.is-open {
+    transform: rotate(90deg);
+}
+
+.result-body {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+
+.result-grid-wrap {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.error-collapsed-hint {
+    padding: 18px 12px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--text-tertiary);
+}
+
+.head-btn {
+    height: 22px !important;
+    padding: 0 7px !important;
+    font-size: 12px !important;
+    border-radius: 4px;
+    margin-left: 0 !important;
+}
+
+.head-export-btn {
+    height: 22px !important;
+    padding: 0 6px !important;
+    font-size: 12px !important;
+    border: none !important;
+    border-radius: 4px !important;
+    background: transparent !important;
+    color: var(--text-secondary) !important;
+    margin-left: 0 !important;
+}
+
+.head-export-btn:hover,
+.head-export-btn:focus-visible {
+    color: var(--accent-color) !important;
+    background: var(--bg-hover) !important;
+}
+
+.head-export-btn.is-disabled,
+.head-export-btn.is-disabled:hover {
+    color: var(--text-tertiary) !important;
+    background: transparent !important;
+    opacity: 0.55;
+}
+
+.head-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+}
+
+.head-icon-btn:hover,
+.head-icon-btn:focus-visible {
+    color: var(--accent-color);
+    background: var(--bg-hover);
+}
+
+.exec-time {
+    margin-left: 8px;
+    font-size: 11.5px;
+    color: var(--success-color, #67c23a);
+    font-weight: 500;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    font-family: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+.modify-toggle {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+}
+
+.modify-label {
+    font-size: 12px;
+    color: var(--text-secondary);
+    user-select: none;
+    white-space: nowrap;
+}
+
+.result-head-right .head-divider {
+    margin: 0 2px;
+    height: 12px;
+}
+
+.inline-edit-badge {
+    font-size: 11.5px;
+    color: var(--accent-color);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: default;
 }
 
 /* 复制格式右键菜单 */

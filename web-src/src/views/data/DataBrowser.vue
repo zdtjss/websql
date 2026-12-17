@@ -737,7 +737,8 @@ onMounted(() => {
 
 <style scoped>
 .data-browser {
-  height: calc(100vh - 60px);
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-primary);

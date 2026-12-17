@@ -558,7 +558,8 @@ watch(
 
 <style scoped>
 .table-manager {
-  height: calc(100vh - 60px);
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: #fff;

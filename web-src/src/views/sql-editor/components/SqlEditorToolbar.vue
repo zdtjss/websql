@@ -1,75 +1,48 @@
 <template>
-    <div class="sql-toolbar">
+    <div class="sql-toolbar" @dblclick="onToolbarDblClick">
         <div class="toolbar-left">
-            <el-button :type="exectingSql ? 'danger' : 'primary'" @click="emit('exec')"
+            <el-button :type="exectingSql ? 'danger' : 'primary'" size="small" class="tb-btn tb-btn-exec"
+                @click="emit('exec')"
                 :title="exectingSql ? '终止执行' : 'F9 执行选中内容或光标所在语句'">
-                <el-icon style="margin-right: 4px;">
+                <el-icon class="tb-btn-icon">
                     <Loading v-if="exectingSql" />
                     <VideoPlay v-else />
                 </el-icon>{{ exectingSql ? '终止' : '执行' }}
             </el-button>
+            <el-button size="small" class="tb-btn" @click="emit('format')" title="Ctrl + Shift + F">美化</el-button>
+            <el-button size="small" class="tb-btn" @click="emit('optimize')" title="AI SQL优化建议">优化</el-button>
             <el-divider direction="vertical" />
-            <el-button @click="emit('format')" title="Ctrl + Shift + F">美化</el-button>
-            <el-button type="success" @click="emit('optimize')" title="AI SQL优化建议">优化</el-button>
-            <el-divider direction="vertical" />
-            <el-dropdown @command="(c: string) => emit('export', c)">
-                <el-button :disabled="resultLength === 0">
-                    导出结果<el-icon class="el-icon--right">
-                        <ArrowDown />
-                    </el-icon>
+            <el-button size="small" class="tb-btn" @click="emit('showHistory')" title="执行历史">历史</el-button>
+            <el-button size="small" class="tb-btn" @click="emit('showSnippet')" title="SQL 收藏夹">收藏</el-button>
+            <el-dropdown trigger="click" @command="onMoreCommand">
+                <el-button size="small" class="tb-btn tb-more-btn" title="更多" aria-label="更多操作">
+                    <el-icon :size="14"><MoreFilled /></el-icon>
                 </el-button>
                 <template #dropdown>
                     <el-dropdown-menu>
-                        <el-dropdown-item :disabled="resultLength === 0" command="insert">SQL  新增</el-dropdown-item>
-                        <el-dropdown-item :disabled="resultLength === 0" command="update">SQL  修改</el-dropdown-item>
-                        <el-dropdown-item :disabled="resultLength === 0" command="xlsx" divided>Excel (.xlsx)</el-dropdown-item>
-                        <el-dropdown-item :disabled="resultLength === 0" command="csv">CSV</el-dropdown-item>
-                        <el-dropdown-item :disabled="resultLength === 0" command="json">JSON</el-dropdown-item>
+                        <el-dropdown-item command="execFile">执行 SQL 文件</el-dropdown-item>
+                        <el-dropdown-item command="refreshSchema">刷新补全信息</el-dropdown-item>
+                        <el-dropdown-item command="openTableManager">表管理</el-dropdown-item>
                     </el-dropdown-menu>
                 </template>
             </el-dropdown>
-            <el-divider direction="vertical" />
-            <el-button @click="emit('openTableManager')">表管理</el-button>
-            <el-button @click="emit('showHistory')">历史</el-button>
-            <el-button @click="emit('showSnippet')" title="SQL 收藏夹">收藏</el-button>
-            <el-upload :show-file-list="false" accept=".sql" :http-request="handleExecFile">
-                <el-button title="执行 SQL 文件">执行文件</el-button>
-            </el-upload>
-            <el-button @click="emit('refreshSchema')" :loading="refreshingSchema" title="刷新表结构（更新自动补全）">
-                <el-icon style="margin-right: 4px;"><Refresh /></el-icon>
-            </el-button>
+            <input ref="fileInputRef" type="file" accept=".sql" class="hidden-file-input" @change="onFileChange" />
         </div>
+
         <div class="toolbar-right">
-            <span v-if="executionTime !== null" class="exec-time">{{ formatDuration(executionTime) }}</span>
-            <span v-if="canInlineEdit && resultLength > 0" class="inline-edit-badge"
-                title="当前结果集有主键，支持双击单元格内联编辑">✎ 可编辑</span>
-            <el-tooltip
-                :content="roleForbidModify ? '当前角色禁止修改数据' : (canModify ? '当前允许修改数据，点击切换为只读' : '当前为只读模式，点击允许修改数据')"
-                placement="bottom" :show-after="400">
-                <label class="modify-toggle">
-                    <el-switch :model-value="canModify" size="small" :disabled="roleForbidModify"
-                        @update:model-value="(v: string | number | boolean) => emit('update:canModify', !!v)" />
-                    <span class="modify-label">{{ canModify ? '可写' : '只读' }}</span>
-                </label>
-            </el-tooltip>
-            <el-divider direction="vertical" />
             <span class="max-rows-label">行数上限</span>
-            <el-input :model-value="maxLine" style="width: 48px;" size="small"
+            <el-input :model-value="maxLine" style="width: 44px;" size="small" class="max-rows-input"
                 @update:model-value="(v: string) => emit('update:maxLine', v)" />
         </div>
     </div>
 </template>
 
 <script lang="ts" setup>
-import { ArrowDown, VideoPlay, Loading, Refresh } from '@element-plus/icons-vue'
+import { ref } from 'vue'
+import { Loading, MoreFilled, VideoPlay } from '@element-plus/icons-vue'
 
 defineProps<{
     exectingSql: boolean
-    executionTime: number | null
-    resultLength: number
-    canInlineEdit: boolean
-    canModify: boolean
-    roleForbidModify: boolean
     maxLine: string
     refreshingSchema: boolean
 }>()
@@ -78,76 +51,101 @@ const emit = defineEmits<{
     exec: []
     format: []
     optimize: []
-    export: [command: string]
-    openTableManager: []
     showHistory: []
     showSnippet: []
     execFile: [options: any]
     refreshSchema: []
-    'update:canModify': [value: boolean]
+    openTableManager: []
+    toggleMaximize: []
     'update:maxLine': [value: string]
 }>()
 
-function formatDuration(ms: number): string {
-    if (ms < 1000) return `${ms}ms`
-    if (ms < 60000) return `${(ms / 1000).toFixed(2)}s`
-    const minutes = Math.floor(ms / 60000)
-    const seconds = Math.round((ms % 60000) / 1000)
-    return `${minutes}m ${seconds}s`
+const fileInputRef = ref<HTMLInputElement | null>(null)
+
+// ── 双击工具栏空白处切换编辑器最大化（忽略按钮/输入框等交互控件） ──
+function onToolbarDblClick(e: MouseEvent) {
+    const target = e.target as HTMLElement | null
+    if (target?.closest('button, input, .el-dropdown')) return
+    emit('toggleMaximize')
 }
 
-function handleExecFile(opts: any): Promise<void> {
-    emit('execFile', opts)
-    return Promise.resolve()
+// ── 更多菜单 ──
+function onMoreCommand(command: string) {
+    if (command === 'execFile') {
+        fileInputRef.value?.click()
+    } else if (command === 'refreshSchema') {
+        emit('refreshSchema')
+    } else if (command === 'openTableManager') {
+        emit('openTableManager')
+    }
+}
+
+function onFileChange(e: Event) {
+    const input = e.target as HTMLInputElement
+    const file = input.files?.[0]
+    if (file) emit('execFile', { file })
+    input.value = ''
 }
 </script>
 
 <style scoped>
 .sql-toolbar {
+    height: 28px;
+    flex: 0 0 28px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 3px 8px;
+    padding: 0 8px;
     background: var(--bg-toolbar);
     border-bottom: 1px solid var(--border-primary);
     gap: 4px;
+    box-sizing: border-box;
+    min-width: 0;
 }
 
 .sql-toolbar .toolbar-left {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
+    min-width: 0;
 }
 
 .sql-toolbar .toolbar-right {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
+    flex-shrink: 0;
 }
 
-.sql-toolbar .el-button {
-    height: 24px;
-    padding: 0 8px;
-    font-size: 13px;
+.sql-toolbar .tb-btn {
+    height: 22px;
+    padding: 0 7px;
+    font-size: 12px;
     border-radius: 4px;
+    margin-left: 0 !important;
+}
+
+.sql-toolbar .tb-btn-exec {
+    padding: 0 9px;
+}
+
+.tb-btn-icon {
+    margin-right: 3px;
+}
+
+.sql-toolbar .tb-more-btn {
+    width: 24px;
+    padding: 0;
+    justify-content: center;
 }
 
 .sql-toolbar .el-divider--vertical {
-    margin: 0;
+    margin: 0 3px;
     height: 12px;
 }
 
-.modify-toggle {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    cursor: pointer;
-}
-
-.modify-label {
-    font-size: 12px;
-    color: var(--text-secondary);
-    user-select: none;
+.hidden-file-input {
+    display: none;
 }
 
 .max-rows-label {
@@ -156,21 +154,14 @@ function handleExecFile(opts: any): Promise<void> {
     white-space: nowrap;
 }
 
-.exec-time {
-    font-size: 12px;
-    color: #67c23a;
-    font-weight: 500;
-    white-space: nowrap;
-    margin-right: 4px;
-    font-family: 'JetBrains Mono', 'Fira Code', monospace;
+.max-rows-input :deep(.el-input__wrapper) {
+    min-height: 20px;
+    padding: 0 4px;
 }
 
-.inline-edit-badge {
+.max-rows-input :deep(.el-input__inner) {
     font-size: 12px;
-    color: #409eff;
-    font-weight: 500;
-    white-space: nowrap;
-    margin-right: 4px;
-    cursor: default;
+    text-align: center;
 }
+
 </style>

@@ -421,7 +421,8 @@ export function listDbObjects(params: {
   schema: string
   type: DbObjectType
 }): Promise<AxiosResponse<ApiResponse<any[]>>> {
-  return http.get('/db/objects', { params })
+  // 对象分组由经典模式对象面板自行展示加载失败状态，跳过全局弹窗避免批量加载时重复提示
+  return http.get('/db/objects', { params, skipGlobalError: true })
 }
 
 /** 获取对象的 DDL 定义文本，对应 GET /db/object/ddl */
