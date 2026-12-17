@@ -5,6 +5,7 @@
         <!-- 会话历史消息 -->
         <div class="msg-list-wrapper">
           <ChatMessageList
+            v-show="!showWelcome"
             ref="msgListRef"
             :visible-messages="chatHistory.visibleChatHistory.value"
             :hidden-msg-count="chatHistory.hiddenMsgCount.value"
@@ -25,6 +26,8 @@
             @retry="chatStream.retryAssistantMessage"
             @extract-prompt="handleExtractPrompt"
           />
+          <!-- 空态欢迎区：新会话/无消息时展示场景快捷入口 -->
+          <ChatWelcome v-if="showWelcome" />
           <!-- 回复完成后的提示词沉淀建议：滑入、自动关闭、可手动关闭 -->
           <Transition name="prompt-suggestion-slide">
             <div v-if="promptSuggestionVisible" class="prompt-suggestion-anchor">
@@ -126,12 +129,6 @@
                   <el-icon v-if="!fileUpload.uploading.value"><Upload /></el-icon>
                 </el-button>
               </el-upload>
-              <!-- 高级导出开关：仅桌面/本地模式提供（远程模式后端不注册 export_by_code，等同一律隐藏） -->
-              <el-button v-if="!isRemote" class="toolbar-btn" size="small" :type="advancedExport ? 'primary' : 'default'"
-                @click="handleAdvancedExportToggle"
-                :title="advancedExport ? '高级导出已开启：本轮按需求输出报告级文件——优先内置 Word/PPT/Excel/HTML（封面/目录/指标卡/图表/结论），四类格式不满足时才用只读 Python 生成自定义格式；已导出文件有问题可在对话中直接说明，AI 会定位原文件局部修复并返回新版本（点击关闭）' : '开启高级导出：生成可直接汇报的报告级文件——优先 Word/PPT/Excel/HTML 内置报告导出，自定义格式（PDF/CSV/XML/ZIP 等）再降级只读 Python 生成；已导出文件有问题可在对话中直接指出，AI 将局部修复并保留原文件'">
-                <el-icon><DataAnalysis /></el-icon>
-              </el-button>
               <!-- 提示词 Popover -->
               <el-popover placement="top" :width="380" trigger="click" v-model:visible="promptPopoverVisible"
                 @show="loadPrompts()">
@@ -283,29 +280,6 @@
                   </el-button>
                 </template>
               </el-popover>
-              <!-- 历史会话 Popover -->
-              <el-popover placement="top" :width="380" trigger="click" v-model:visible="chatHistory.sessionHistoryVisible.value"
-                @show="chatHistory.loadSessionList()">
-                <ChatHistorySidebar
-                  v-model:search-keyword="chatHistory.sessionSearchKeyword.value"
-                  v-model:current-page="chatHistory.sessionCurrentPage.value"
-                  v-model:page-size="chatHistory.sessionPageSize.value"
-                  :session-list="chatHistory.sessionList.value"
-                  :total="chatHistory.sessionListTotal.value"
-                  :loading="chatHistory.loadingSessions.value"
-                  :format-date="chatHistory.formatDate"
-                  @search-input="chatHistory.handleSessionSearchInput"
-                  @page-change="chatHistory.handleSessionPageChange"
-                  @size-change="chatHistory.handleSessionSizeChange"
-                  @click-session="chatHistory.handleClickSession"
-                  @delete-session="chatHistory.deleteSession"
-                />
-                <template #reference>
-                  <el-button class="toolbar-btn" size="small" title="历史会话">
-                    <el-icon><Document /></el-icon>
-                  </el-button>
-                </template>
-              </el-popover>
               <!-- 语音录入 -->
               <el-button class="toolbar-btn" :type="isRecording ? 'danger' : 'default'" size="small"
                 @click="toggleRecording" :title="isRecording ? '停止录音' : '开始录音'">
@@ -313,39 +287,67 @@
                   <component :is="isRecording ? VideoPause : Microphone" />
                 </el-icon>
               </el-button>
-              <!-- 清空会话 -->
-              <el-button class="toolbar-btn" size="small" @click="clearSession(true)" title="清空并新建会话">
-                <el-icon><Delete /></el-icon>
-              </el-button>
-              <!-- 经典视图：胶囊入口 + 分隔线，与仅图标的工具按钮区分 -->
-              <div v-if="canUseClassicView" class="classic-entry">
-                <span class="classic-entry-divider" aria-hidden="true"></span>
-                <el-button class="classic-entry-btn" size="small"
+              <!-- 会话操作：新建会话与历史会话入口 -->
+              <div class="toolbar-modes">
+                <el-button class="toolbar-btn mode-btn" size="small" @click="clearSession(true)" title="清空当前对话并新建会话">
+                  <el-icon><Plus /></el-icon>
+                </el-button>
+                <el-popover placement="top" :width="380" trigger="click" v-model:visible="chatHistory.sessionHistoryVisible.value"
+                  @show="chatHistory.loadSessionList()">
+                  <ChatHistorySidebar
+                    v-model:search-keyword="chatHistory.sessionSearchKeyword.value"
+                    v-model:current-page="chatHistory.sessionCurrentPage.value"
+                    v-model:page-size="chatHistory.sessionPageSize.value"
+                    :session-list="chatHistory.sessionList.value"
+                    :total="chatHistory.sessionListTotal.value"
+                    :loading="chatHistory.loadingSessions.value"
+                    :format-date="chatHistory.formatDate"
+                    @search-input="chatHistory.handleSessionSearchInput"
+                    @page-change="chatHistory.handleSessionPageChange"
+                    @size-change="chatHistory.handleSessionSizeChange"
+                    @click-session="chatHistory.handleClickSession"
+                    @delete-session="chatHistory.deleteSession"
+                  />
+                  <template #reference>
+                    <el-button class="toolbar-btn" size="small" title="历史会话">
+                      <el-icon><Document /></el-icon>
+                    </el-button>
+                  </template>
+                </el-popover>
+              </div>
+              <!-- 模式入口：使用轻量胶囊表达开关/跳转 -->
+              <div v-if="!isRemote || canUseClassicView" class="toolbar-modes">
+                <!-- 高级导出开关：仅桌面/本地模式提供（远程模式后端不注册 export_by_code，等同一律隐藏） -->
+                <el-button v-if="!isRemote" class="toolbar-btn mode-btn" :class="{ 'is-on': advancedExport }" size="small"
+                  @click="handleAdvancedExportToggle"
+                  :title="advancedExport ? '高级导出已开启：本轮按需求输出报告级文件——优先内置 Word/PPT/Excel/HTML（封面/目录/指标卡/图表/结论），四类格式不满足时才用只读 Python 生成自定义格式；已导出文件有问题可在对话中直接说明，AI 会定位原文件局部修复并返回新版本（点击关闭）' : '开启高级导出：生成可直接汇报的报告级文件——优先 Word/PPT/Excel/HTML 内置报告导出，自定义格式（PDF/CSV/XML/ZIP 等）再降级只读 Python 生成；已导出文件有问题可在对话中直接指出，AI 将局部修复并保留原文件'">
+                  <el-icon><DataAnalysis /></el-icon>
+                </el-button>
+                <el-button v-if="canUseClassicView" class="toolbar-btn mode-btn" size="small"
                   @click="$router.push('/classical')"
                   title="切换到经典视图：数据库树、SQL 编辑器、表管理与数据浏览">
-                  <el-icon class="classic-entry-icon"><Grid /></el-icon>
-                  <span>经典视图</span>
+                  <el-icon><Grid /></el-icon>
+                </el-button>
+              </div>
+              <!-- 偏好与账户：靠近发送键，弱化为纯图标 -->
+              <div class="toolbar-utility">
+                <span class="toolbar-divider" aria-hidden="true"></span>
+                <el-button class="toolbar-btn" size="small" @click="toggleTheme" :title="currentTheme === 'light' ? '切换到夜色模式' : '切换到日间模式'">
+                  <el-icon><component :is="currentTheme === 'light' ? Moon : Sunny" /></el-icon>
+                </el-button>
+                <el-button v-if="currentUser.isAdmin || !isRemote" class="toolbar-btn" size="small" @click="openSystemManagement" title="系统管理">
+                  <el-icon><Setting /></el-icon>
+                </el-button>
+                <el-button v-if="!loginSucc && isRemote" class="toolbar-btn" size="small" @click="showLoginDialog" title="登录">
+                  <el-icon><User /></el-icon>
+                </el-button>
+                <el-button v-else-if="loginSucc && isRemote" class="toolbar-btn" size="small" @click="logout" title="退出登录">
+                  <el-icon><SwitchButton /></el-icon>
                 </el-button>
               </div>
             </div>
           </template>
         </ChatInputArea>
-      </div>
-    </div>
-    <div class="login-button-container">
-      <div style="display: flex; flex-direction: column; gap: 8px; align-items: center;">
-        <el-button circle size="small" @click="toggleTheme" :title="currentTheme === 'light' ? '切换到夜色模式' : '切换到日间模式'">
-          <el-icon><component :is="currentTheme === 'light' ? Moon : Sunny" /></el-icon>
-        </el-button>
-        <el-button v-if="currentUser.isAdmin || !isRemote" circle size="small" @click="openSystemManagement" title="系统管理">
-          <el-icon><Setting /></el-icon>
-        </el-button>
-        <el-button v-if="!loginSucc && isRemote" circle size="small" @click="showLoginDialog" title="登录">
-          <el-icon><User /></el-icon>
-        </el-button>
-        <el-button v-else-if="loginSucc && isRemote" circle size="small" @click="logout" title="退出登录">
-          <el-icon><SwitchButton /></el-icon>
-        </el-button>
       </div>
     </div>
     <PromptEditDialog
@@ -371,6 +373,7 @@ import SqlConfirmDialog from './components/SqlConfirmDialog.vue'
 import BatchSqlConfirmDialog from './components/BatchSqlConfirmDialog.vue'
 import RetryConfirmDialog from './components/RetryConfirmDialog.vue'
 import ChatHistorySidebar from './components/ChatHistorySidebar.vue'
+import ChatWelcome from './components/ChatWelcome.vue'
 import PromptEditDialog from '@/components/ai/PromptEditDialog.vue'
 import LoginDialog from '@/components/auth/LoginDialog.vue'
 import { preloadVditor } from '@/utils/vditorLoader'
@@ -389,7 +392,7 @@ import { useSqlConfirm } from './composables/useSqlConfirm'
 import { useChatStream, type SkillQueueNotice } from './composables/useChatStream'
 import { useFileUpload } from './composables/useFileUpload'
 import { ACCEPT_ATTR } from './utils/fileTypes'
-import { ArrowRight, Bottom, BottomLeft, ChatLineRound, Clock, Coin, DataAnalysis, Delete, Document, Edit, Grid, Loading, MagicStick, Microphone, Moon, Plus, Promotion, Search, Setting, Share, Sunny, SwitchButton, Upload, User, VideoPause, View } from '@element-plus/icons-vue'
+import { Bottom, BottomLeft, ChatLineRound, Coin, DataAnalysis, Delete, Document, Edit, Grid, Loading, MagicStick, Microphone, Moon, Plus, Promotion, Search, Setting, Share, Sunny, SwitchButton, Upload, User, VideoPause, View } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -484,27 +487,45 @@ let doRenderMermaidBlocksFn = async (_scroll?: boolean): Promise<void> => { }
 let resetCurrentSessionFn = (_showMsg?: boolean): void => { }
 
 // ── 辅助函数 ──
-/** 贴底状态：true 时流式内容更新自动滚动到底部；用户手动上滚后解除，发起新提问时恢复 */
+/** 贴底状态：true 时流式思考/回复内容更新自动滚动到底部；用户主动上滚后解除，回到底部时恢复 */
 const stickToBottom = ref(true)
 /** 是否显示悬浮「回到底部」按钮（用户已离开底部） */
 const showBackToBottom = computed(() => !stickToBottom.value)
-
-/** 判断用户是否已滚动到底部附近（80px 容差） */
-function isNearBottom(): boolean {
-  const el = msgContainer.value
-  if (!el) return true
-  return el.scrollHeight - el.scrollTop - el.clientHeight < 80
-}
+/** 上一次滚动位置与内容高度：用于区分用户主动上滚与布局收缩导致的滚动位置回退 */
+let lastScrollTop = 0
+let lastScrollHeight = 0
 
 /**
  * 滚动事件处理：同步贴底状态。
- * 用户上滚离开底部 → 解除自动滚动；滚回底部（滚轮/拖滚动条/键盘/触屏）→ 自动恢复。
- * 程序滚动到底部时同样触发本事件，此时必然 near-bottom，状态保持 true，不会误判。
+ * - 用户主动上滚（滚轮/拖动滚动条/键盘/触屏）→ 立即解除自动滚动（即使仍在底部容差内）；
+ * - 滚回或拖动滚动条到最下方（80px 容差内）→ 自动恢复跟随；
+ * - 布局收缩导致的滚动位置被动回退不算用户上滚。
  */
 function handleMsgScroll(): void {
-  stickToBottom.value = isNearBottom()
-  // 用户上滚查看历史时收起沉淀建议，避免遮挡内容
-  if (!stickToBottom.value) promptSuggestionVisible.value = false
+  const el = msgContainer.value
+  if (!el) return
+  const top = el.scrollTop
+  const height = el.scrollHeight
+  const scrolledUp = top < lastScrollTop
+  const layoutShrank = height < lastScrollHeight
+  lastScrollTop = top
+  lastScrollHeight = height
+
+  if (scrolledUp && !layoutShrank) {
+    stickToBottom.value = false
+    // 用户上滚查看历史时收起沉淀建议，避免遮挡内容
+    promptSuggestionVisible.value = false
+  } else if (height - top - el.clientHeight < 80) {
+    stickToBottom.value = true
+  }
+}
+
+/** 处于贴底状态时立即滚动到底部（供内容真正写入 DOM 后调用） */
+function followBottomIfSticky(): void {
+  if (!stickToBottom.value) return
+  const el = msgContainer.value
+  if (!el) return
+  el.scrollTop = el.scrollHeight
 }
 
 function scrollToBottom(force?: boolean): void {
@@ -577,6 +598,10 @@ const chatHistory = useChatHistory({
   handleSessionExpired,
   resetCurrentSession: (...args: [boolean?]) => resetCurrentSessionFn(...args),
 })
+
+// ── 空态欢迎区 ──
+/** 空态欢迎区：无消息且未在生成时展示 */
+const showWelcome = computed(() => chatHistory.chatHistory.value.length === 0 && !loading.value)
 
 // ── 2. 创建 useMarkdownRenderer（需要 chatHistory） ──
 const mdRenderer = useMarkdownRenderer({
@@ -1295,6 +1320,8 @@ function getSysModel(): void {
 
 // ── Mermaid 事件绑定到 msgContainer ──
 let _prevMsgEl: HTMLElement | null = null
+/** 监听消息区 DOM 内容增长：思考/回复的 HTML 经节流渲染后才写入 DOM，需在真正增长后再次贴底 */
+let msgContentObserver: MutationObserver | null = null
 function attachMsgContainerEvents(el: HTMLElement | null): void {
   if (!el || el === _prevMsgEl) return
   detachMsgContainerEvents(_prevMsgEl)
@@ -1303,8 +1330,13 @@ function attachMsgContainerEvents(el: HTMLElement | null): void {
   el.addEventListener('wheel', mdRenderer.handleMermaidWheel, { passive: false })
   el.addEventListener('mousedown', mdRenderer.handleMermaidMouseDown)
   el.addEventListener('mousedown', mdRenderer.handleMermaidResizeDown)
+  msgContentObserver?.disconnect()
+  msgContentObserver = new MutationObserver(() => { followBottomIfSticky() })
+  msgContentObserver.observe(el, { childList: true, subtree: true, characterData: true })
 }
 function detachMsgContainerEvents(el: HTMLElement | null): void {
+  msgContentObserver?.disconnect()
+  msgContentObserver = null
   if (!el) return
   el.removeEventListener('scroll', handleMsgScroll)
   el.removeEventListener('wheel', mdRenderer.handleMermaidWheel)
@@ -1397,15 +1429,21 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  background: var(--bg-primary);
 }
 
-/* 内容容器 - 添加左右留白 */
+/* 内容容器：消息区与输入区共用同一居中列宽，随分辨率适度放大 */
 .container {
-  width: 70%;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: clamp(900px, 52vw, 1500px);
   margin: 0 auto;
-  height: 100%;
+  padding: 0 24px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
+  background: transparent;
 }
 
 /* 消息列表包裹层：承载贴底跟随的悬浮按钮 */
@@ -1417,11 +1455,11 @@ onUnmounted(() => {
   position: relative;
 }
 
-/* 提示词沉淀建议：右下角紧凑提示条，滑入/滑出且不挤压输入框 */
+/* 提示词沉淀建议：右下角紧凑提示条，与「回到底部」垂直错开 */
 .prompt-suggestion-anchor {
   position: absolute;
-  right: 20px;
-  bottom: 12px;
+  right: 24px;
+  bottom: 64px;
   z-index: 6;
   pointer-events: none;
 }
@@ -1496,117 +1534,14 @@ onUnmounted(() => {
   transform: translateY(8px);
 }
 
-/* 登录按钮容器 - 固定在左下角 */
-.login-button-container {
-  position: fixed;
-  left: 20px;
-  bottom: 20px;
-  z-index: 1000;
-  opacity: 0.6;
-  transition: opacity 0.3s ease;
-}
-
-.login-button-container:hover {
-  opacity: 1;
-}
-
-/* 覆盖 Element Plus 的默认按钮间距，确保垂直布局不受影响 */
-.login-button-container .el-button + .el-button {
-  margin-left: 0 !important;
-}
-
-/* 经典视图入口：胶囊按钮 + 竖向分隔线，与仅图标的工具按钮区分 */
-.classic-entry {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.classic-entry-divider {
-  width: 1px;
-  height: 16px;
-  background: linear-gradient(180deg, transparent, var(--border-inline) 25%, var(--border-inline) 75%, transparent);
-}
-
-.classic-entry-btn {
-  height: 24px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 1px solid var(--border-inline);
-  background: linear-gradient(135deg, var(--bg-active) 0%, var(--bg-inline-bar) 100%);
-  color: var(--accent-color);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.2px;
-  transition: color 0.25s ease, background 0.25s ease, border-color 0.25s ease,
-    box-shadow 0.25s ease, transform 0.25s ease;
-}
-
-.classic-entry-btn:hover {
-  color: #fff;
-  background: var(--accent-color);
-  border-color: var(--accent-color);
-  box-shadow: 0 4px 12px -4px rgba(64, 158, 255, 0.65);
-  transform: translateY(-1px);
-}
-
-.classic-entry-btn:active {
-  transform: translateY(0);
-  box-shadow: 0 2px 6px -3px rgba(64, 158, 255, 0.55);
-}
-
-.classic-entry-btn:focus-visible {
-  outline: none;
-  border-color: var(--accent-color);
-  box-shadow: 0 0 0 3px rgba(64, 158, 255, 0.2);
-}
-
-.classic-entry-btn .classic-entry-icon {
-  margin-right: 4px;
-  transition: transform 0.25s ease;
-}
-
-.classic-entry-btn:hover .classic-entry-icon {
-  transform: scale(1.08);
-}
-
-.classic-entry-btn .classic-entry-arrow {
-  margin-left: 2px;
-  font-size: 11px;
-  opacity: 0.65;
-  transition: transform 0.25s ease, opacity 0.25s ease;
-}
-
-.classic-entry-btn:hover .classic-entry-arrow {
-  opacity: 1;
-  transform: translateX(2px);
-}
-
-/* ========== 主容器 - 专业蓝灰渐变 ========== */
-.container {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  gap: 0;
-  padding: 0;
-  border-radius: 0;
-  background: linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%);
-}
-
-/* ========== 输入区域美化 ========== */
-/* ChatInputArea 子组件样式已迁移至 ChatInputArea.vue */
-
-/* 按钮组美化 */
-.el-button-group {
-  display: flex;
-  gap: 6px;
-}
-
-/* 工具栏：紧凑图标按钮，与经典视图 icon-btn 语言一致 */
+/* 工具栏：高频工具图标组 + 模式胶囊组 */
 .chat-toolbar {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 2px;
+  flex-wrap: wrap;
 }
 
 .chat-toolbar .el-button {
@@ -1614,11 +1549,11 @@ onUnmounted(() => {
 }
 
 .toolbar-btn {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: none;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-tertiary);
   font-weight: 500;
@@ -1631,17 +1566,6 @@ onUnmounted(() => {
   background: var(--bg-hover);
 }
 
-/* 激活态（高级导出开启）：浅主色底 + 主色图标 */
-.toolbar-btn.el-button--primary {
-  color: var(--accent-color);
-  background: var(--bg-active);
-  border-color: transparent;
-}
-
-.toolbar-btn.el-button--primary:hover {
-  background: var(--bg-hover);
-}
-
 /* 录音态：红色图标 */
 .toolbar-btn.el-button--danger {
   color: var(--danger-color);
@@ -1651,6 +1575,60 @@ onUnmounted(() => {
 
 .toolbar-btn :deep(.el-icon) {
   font-size: 15px;
+}
+
+/* 模式入口：分隔线 + 轻量胶囊（高级导出开关 / 经典视图） */
+.toolbar-modes {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+}
+
+.toolbar-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border-primary);
+}
+
+/* 偏好与账户图标：贴近发送键，视觉弱化 */
+.toolbar-utility {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding-left: 4px;
+}
+
+.toolbar-btn.mode-btn {
+  width: auto;
+  height: 26px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-primary);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.toolbar-btn.mode-btn:hover,
+.toolbar-btn.mode-btn:focus-visible {
+  color: var(--accent-color);
+  border-color: var(--border-inline);
+  background: var(--bg-hover);
+}
+
+.toolbar-btn.mode-btn.is-on {
+  color: var(--accent-color);
+  background: var(--bg-active);
+  border-color: var(--border-inline);
+}
+
+.toolbar-btn.mode-btn :deep(.el-icon) {
+  font-size: 13px;
 }
 
 :deep(.el-select-dropdown__item.selected) {
@@ -1829,10 +1807,10 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 5px;
-  border-radius: 5px;
+  padding: 8px;
+  border-radius: 8px;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background-color 0.15s ease;
   margin-bottom: 2px;
 }
 
@@ -1908,17 +1886,46 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 12px 6px;
+  margin: 0 0 8px;
   padding: 8px 12px;
-  border-radius: 8px;
-  background: rgba(64, 158, 255, 0.08);
-  border: 1px solid rgba(64, 158, 255, 0.25);
-  color: var(--el-text-color-regular);
+  border-radius: 10px;
+  background: var(--bg-active);
+  border: 1px solid var(--border-inline);
+  color: var(--text-secondary);
   font-size: 13px;
 }
 
 .skill-queue-text {
   flex: 1;
   min-width: 0;
+}
+
+@media (max-width: 768px) {
+  .container {
+    padding: 0 12px;
+  }
+
+  .prompt-suggestion-anchor {
+    right: 12px;
+    bottom: 60px;
+  }
+
+  .back-to-bottom {
+    right: 12px;
+    bottom: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prompt-suggestion-slide-enter-active,
+  .prompt-suggestion-slide-leave-active,
+  .fade-up-enter-active,
+  .fade-up-leave-active {
+    transition: none;
+  }
+
+  .new-msg-dot {
+    animation: none;
+  }
 }
 </style>

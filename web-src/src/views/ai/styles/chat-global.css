@@ -1,4 +1,12 @@
 /* ========== Markdown v-html 内容样式（unscoped，确保 v-html 注入的 DOM 元素能被正确样式化） ========== */
+.markdown-body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--text-primary);
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
 .markdown-body p {
   margin-top: 0;
   margin-bottom: 12px;
@@ -14,12 +22,12 @@
 .markdown-body h6 {
   margin-top: 20px;
   margin-bottom: 10px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1.3;
-  color: #1a202c;
+  color: var(--text-primary);
 }
-.markdown-body h1 { font-size: 24px; border-bottom: 2px solid #e2e8f0; padding-bottom: 6px; }
-.markdown-body h2 { font-size: 20px; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
+.markdown-body h1 { font-size: 22px; border-bottom: 1px solid var(--border-primary); padding-bottom: 6px; }
+.markdown-body h2 { font-size: 18px; border-bottom: 1px solid var(--border-primary); padding-bottom: 4px; }
 .markdown-body h3 { font-size: 18px; }
 .markdown-body h4 { font-size: 16px; }
 .markdown-body h5 { font-size: 14px; }
@@ -41,14 +49,14 @@
 }
 .markdown-body li+li { margin-top: 6px; }
 .markdown-body code {
-  padding: 3px 8px;
+  padding: 2px 6px;
   margin: 0;
   font-size: 13px;
-  background: linear-gradient(135deg, #eceff1 0%, #cfd8dc 100%);
-  border-radius: 6px;
+  background: var(--bg-secondary);
+  border-radius: 5px;
   font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
   color: #c62828;
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--border-primary);
 }
 .markdown-body eq {
   display: inline;
@@ -102,13 +110,12 @@
   background: transparent;
 }
 .markdown-body blockquote {
-  padding: 12px 16px;
-  color: #546e7a;
-  border-left: 4px solid #546e7a;
+  padding: 10px 14px;
+  color: var(--text-secondary);
+  border-left: 3px solid var(--border-inline);
   margin: 12px 0;
-  background: rgba(84, 110, 122, 0.05);
+  background: var(--bg-secondary);
   border-radius: 0 8px 8px 0;
-  font-style: italic;
 }
 .markdown-body table {
   border-collapse: collapse;
@@ -120,26 +127,24 @@
   display: block;
   overflow-x: auto;
   border-radius: 8px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--border-primary);
 }
 .markdown-body table th,
 .markdown-body table td {
-  padding: 10px 14px;
-  border: 1px solid #e2e8f0;
+  padding: 8px 12px;
+  border: 1px solid var(--border-primary);
   white-space: nowrap;
 }
 .markdown-body table th {
-  font-weight: 700;
-  background: linear-gradient(180deg, #eceff1 0%, #cfd8dc 100%);
-  color: #263238;
+  font-weight: 600;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
   position: sticky;
   top: 0;
-  text-transform: uppercase;
   font-size: 12px;
-  letter-spacing: 0.5px;
 }
-.markdown-body table tr:nth-child(2n) { background-color: #f5f5f5; }
-.markdown-body table tr:hover { background-color: #eceff1; }
+.markdown-body table tr:nth-child(2n) { background-color: var(--bg-secondary); }
+.markdown-body table tr:hover { background-color: var(--bg-hover); }
 .markdown-body .table-wrapper {
   overflow-x: auto;
   margin: 12px 0;
@@ -188,7 +193,7 @@
 }
 
 /* 思考区域内的 markdown 样式覆盖（更紧凑） */
-.thinking-content.markdown-body { font-size: 13px; color: #455a64; }
+.thinking-content.markdown-body { font-size: 13px; color: var(--text-secondary); }
 .thinking-content.markdown-body h1 { font-size: 18px; }
 .thinking-content.markdown-body h2 { font-size: 16px; }
 .thinking-content.markdown-body h3 { font-size: 15px; }
@@ -210,42 +215,33 @@
 .thinking-content.markdown-body table { font-size: 12px; margin: 8px 0; }
 .thinking-content.markdown-body table th,
 .thinking-content.markdown-body table td { padding: 6px 10px; }
-.thinking-content.markdown-body strong { color: #37474f; }
+.thinking-content.markdown-body strong { color: var(--text-primary); }
 
 /* 用户消息气泡中的链接 */
 .chat-bubble.user a {
-  color: #ffffff;
-  text-decoration-color: rgba(255, 255, 255, 0.6);
+  color: var(--accent-color);
 }
 .chat-bubble.user a:hover {
-  color: #e2e8f0;
-  text-decoration-color: #ffffff;
+  color: var(--text-link);
 }
 
-/* Mermaid 容器（unscoped） - 优雅毛玻璃风格 */
+/* Mermaid 容器（unscoped） - 浅边框轻卡片 */
 .mermaid-container {
   margin: 16px 0;
-  padding: 20px;
-  border-radius: 16px;
-  background: linear-gradient(145deg, #ffffff 0%, #f8faff 100%);
-  border: 1px solid rgba(168, 204, 245, 0.35);
-  box-shadow:
-    0 1px 3px rgba(77, 143, 219, 0.04),
-    0 4px 16px rgba(77, 143, 219, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  box-shadow: none;
   overflow: hidden;
   text-align: center;
   position: relative;
   max-height: 600px;
   cursor: grab;
-  transition: box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.3s ease, transform 0.2s ease;
+  transition: border-color 0.2s ease;
 }
 .mermaid-container:hover {
-  box-shadow:
-    0 2px 6px rgba(77, 143, 219, 0.08),
-    0 8px 24px rgba(77, 143, 219, 0.1),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  border-color: rgba(168, 204, 245, 0.55);
+  border-color: var(--border-secondary);
 }
 body.mermaid-ctrl-held .mermaid-container {
   cursor: zoom-in !important;
@@ -491,19 +487,12 @@ body.mermaid-dragging .mermaid-container {
 
 /* 暗色模式 Mermaid 容器背景 */
 [data-theme="dark"] .mermaid-container {
-  background: linear-gradient(145deg, #1e1e30 0%, #181825 100%);
-  border-color: rgba(91, 141, 239, 0.2);
-  box-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.2),
-    0 4px 16px rgba(0, 0, 0, 0.25),
-    inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  background: var(--bg-secondary);
+  border-color: var(--border-primary);
+  box-shadow: none;
 }
 [data-theme="dark"] .mermaid-container:hover {
-  box-shadow:
-    0 2px 6px rgba(0, 0, 0, 0.3),
-    0 8px 28px rgba(91, 141, 239, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  border-color: rgba(91, 141, 239, 0.35);
+  border-color: var(--border-secondary);
 }
 
 /* 暗色模式 Mermaid SVG 文本可见性 */
@@ -1235,9 +1224,9 @@ body.mermaid-resizing * {
 }
 
 [data-theme="dark"] .markdown-body code {
-  background: linear-gradient(135deg, #2d2d2d 0%, #3c3c3c 100%);
-  color: #d16969;
-  border-color: rgba(255, 255, 255, 0.1);
+  background: var(--bg-active);
+  color: #f48771;
+  border-color: var(--border-primary);
 }
 [data-theme="dark"] .markdown-body eq code,
 [data-theme="dark"] .markdown-body eqn code {
@@ -1258,27 +1247,9 @@ body.mermaid-resizing * {
 }
 
 [data-theme="dark"] .markdown-body blockquote {
-  color: #9cdcfe;
-  border-left-color: #007acc;
-  background: rgba(0, 122, 204, 0.1);
-}
-
-[data-theme="dark"] .markdown-body table th,
-[data-theme="dark"] .markdown-body table td {
-  border-color: #3c3c3c;
-}
-
-[data-theme="dark"] .markdown-body table th {
-  background: linear-gradient(180deg, #2d2d2d 0%, #3c3c3c 100%);
-  color: #d4d4d4;
-}
-
-[data-theme="dark"] .markdown-body table tr:nth-child(2n) {
-  background-color: #252526;
-}
-
-[data-theme="dark"] .markdown-body table tr:hover {
-  background-color: #2a2d2e;
+  color: var(--text-secondary);
+  border-left-color: var(--border-secondary);
+  background: var(--bg-secondary);
 }
 
 [data-theme="dark"] .markdown-body a {
@@ -1301,153 +1272,7 @@ body.mermaid-resizing * {
   color: #9cdcfe;
 }
 
-[data-theme="dark"] .thinking-content.markdown-body {
-  color: #9cdcfe;
-}
-
-[data-theme="dark"] .thinking-content.markdown-body strong {
-  color: #d4d4d4;
-}
-
-[data-theme="dark"] .thinking-content.markdown-body code {
-  background: rgba(0, 0, 0, 0.3);
-  color: #f44747;
-}
-[data-theme="dark"] .thinking-content.markdown-body pre code.hljs {
-  background: transparent;
-  color: inherit;
-}
-[data-theme="dark"] .thinking-content.markdown-body pre code:not(.hljs) {
-  color: #f44747;
-}
-
-[data-theme="dark"] .thinking-content.markdown-body pre {
-  background: rgba(0, 0, 0, 0.25);
-}
-
-/* ── Layout & Container ── */
-[data-theme="dark"] .ai-sql-panel-container {
-  background: var(--bg-tertiary);
-}
-
-[data-theme="dark"] .container {
-  background: var(--bg-tertiary);
-}
-
-[data-theme="dark"] .el-config-provider {
-  background: var(--bg-tertiary);
-}
-
-[data-theme="dark"] .login-button-container .el-button {
-  background-color: var(--bg-secondary);
-  border-color: var(--border-primary);
-  color: var(--text-secondary);
-}
-
-[data-theme="dark"] .login-button-container .el-button:hover {
-  color: var(--accent-color);
-  border-color: var(--accent-color);
-}
-
-/* ── Chat Messages ── */
-[data-theme="dark"] .chat-messages {
-  background: var(--bg-primary);
-  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.4);
-}
-
-[data-theme="dark"] .chat-messages::-webkit-scrollbar-track {
-  background: rgba(0, 0, 0, 0.15);
-}
-
-[data-theme="dark"] .chat-messages::-webkit-scrollbar-thumb {
-  background: linear-gradient(180deg, #505050 0%, #3c3c3c 100%);
-}
-
-[data-theme="dark"] .chat-messages::-webkit-scrollbar-thumb:hover {
-  background: linear-gradient(180deg, #6a6a6a 0%, #505050 100%);
-}
-
-/* ── Chat Bubbles ── */
-[data-theme="dark"] .chat-bubble.user {
-  background: linear-gradient(135deg, #2a4a7f 0%, #2d2d2d 100%);
-  color: #d4d4d4;
-  box-shadow: 0 4px 12px rgba(42, 74, 127, 0.3);
-}
-
-[data-theme="dark"] .chat-bubble.user .bubble-label {
-  color: rgba(212, 212, 212, 0.85);
-}
-
-[data-theme="dark"] .chat-bubble.assistant {
-  background: linear-gradient(135deg, #252526 0%, #1e1e1e 100%);
-  color: #d4d4d4;
-  border-color: var(--border-primary);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
-}
-
-[data-theme="dark"] .chat-bubble.assistant:hover {
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
-}
-
-[data-theme="dark"] .chat-bubble.assistant .bubble-label {
-  color: var(--text-tertiary);
-}
-
-/* AI 消息操作栏暗色主题 */
-[data-theme="dark"] .msg-action-bar {
-  border-top-color: rgba(255, 255, 255, 0.08);
-}
-[data-theme="dark"] .msg-action-btn {
-  color: var(--text-tertiary);
-}
-[data-theme="dark"] .msg-action-btn:hover {
-  color: var(--el-color-primary, #409eff);
-}
-
-/* ── Thinking Block ── */
-[data-theme="dark"] .thinking-block {
-  border-color: rgba(128, 128, 128, 0.3);
-  background: linear-gradient(135deg, rgba(60, 60, 60, 0.4) 0%, rgba(50, 50, 50, 0.3) 100%);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
-}
-
-[data-theme="dark"] .thinking-block:hover {
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-}
-
-[data-theme="dark"] .thinking-label {
-  color: var(--text-secondary);
-}
-
-[data-theme="dark"] .thinking-label:hover {
-  color: var(--text-primary);
-}
-
-[data-theme="dark"] .thinking-content {
-  color: var(--text-secondary);
-  background: rgba(30, 30, 30, 0.6);
-}
-
-[data-theme="dark"] .thinking-content code {
-  background: rgba(0, 0, 0, 0.3);
-  color: var(--danger-color);
-}
-
-[data-theme="dark"] .thinking-content pre {
-  background: rgba(0, 0, 0, 0.2);
-}
-
-[data-theme="dark"] .thinking-content::-webkit-scrollbar-thumb {
-  background: #505050;
-}
-
-/* ── Tool Call Block ── */
-[data-theme="dark"] .tool-call-block {
-  color: #a6e3a1;
-  background: linear-gradient(135deg, rgba(166, 227, 161, 0.1) 0%, rgba(166, 227, 161, 0.05) 100%);
-  border-color: rgba(166, 227, 161, 0.2);
-  box-shadow: 0 2px 8px rgba(166, 227, 161, 0.08);
-}
+/* 气泡 / 思考块 / 工具调用 / 布局容器等已统一使用 CSS 变量，可随日间/暗色主题自动切换，无需重复覆盖 */
 
 /* ── Select / Tree-Select ── */
 /* (已迁移至 ChatInputArea.vue) */
@@ -1632,8 +1457,8 @@ body.mermaid-resizing * {
   margin: 12px 0;
   border-radius: 10px;
   overflow: hidden;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
-  border: 1px solid rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--border-primary);
+  box-shadow: none;
 }
 .code-block-header {
   display: flex;
@@ -1693,142 +1518,159 @@ body.mermaid-resizing * {
 
 /* ── Load More Messages ── */
 .load-more-msgs {
-  text-align: center;
-  padding: 10px 0;
-  margin: 4px 0;
-  font-size: 13px;
-  color: #909399;
+  align-self: center;
+  padding: 5px 14px;
+  margin: 0;
+  border: 1px solid var(--border-primary);
+  border-radius: 999px;
+  background: var(--bg-primary);
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-tertiary);
   cursor: pointer;
-  border-radius: 8px;
-  transition: all 0.2s;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
   user-select: none;
 }
-.load-more-msgs:hover {
-  color: #1976d2;
-  background: rgba(25, 118, 210, 0.06);
-}
-[data-theme="dark"] .load-more-msgs {
-  color: var(--text-tertiary);
-}
-[data-theme="dark"] .load-more-msgs:hover {
+.load-more-msgs:hover,
+.load-more-msgs:focus-visible {
   color: var(--accent-color);
-  background: rgba(137, 180, 250, 0.06);
+  border-color: var(--border-inline);
+  background: var(--bg-hover);
+  outline: none;
 }
 
-/* ── 聊天气泡全局样式（确保流式输出和历史消息样式一致） ── */
+/* ── 聊天气泡全局样式（白纸风：确保流式输出和历史消息样式一致） ── */
 .chat-bubble {
-  border-radius: 16px;
-  padding: 12px 16px;
-  font-size: 14px;
-  line-height: 1.6;
   position: relative;
-  animation: chatBubbleSlideIn 0.3s ease-out;
-  backdrop-filter: blur(10px);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
-  /* 只过渡阴影，避免 hover 时位置/尺寸参与过渡产生位移 */
-  transition: box-shadow 0.3s ease;
+  max-width: 100%;
+  font-size: 14px;
+  line-height: 1.7;
+  word-break: break-word;
+  animation: chatBubbleSlideIn 0.25s ease-out;
 }
-/* hover 仅加深阴影，不做位移，避免鼠标移入时气泡“跳一下” */
-.chat-bubble:hover {
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
-}
+
 @keyframes chatBubbleSlideIn {
-  from { opacity: 0; transform: translateY(10px); }
+  from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* 用户消息：右侧浅主色气泡 */
 .chat-bubble.user {
   align-self: flex-end;
-  background: linear-gradient(135deg, #64b5f6 0%, #f0f0f0 100%);
-  color: #fff;
-  border-bottom-right-radius: 4px;
-  box-shadow: 0 4px 12px rgba(100, 181, 246, 0.25);
+  max-width: 78%;
+  padding: 10px 16px;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--bg-active);
+  color: var(--text-primary);
+  border: 1px solid var(--border-inline);
 }
-.chat-bubble.user .bubble-label {
-  color: rgba(255, 255, 255, 0.95);
+
+.chat-bubble.user .markdown-body {
+  color: inherit;
 }
+
+/* AI 消息：无气泡，靠排版本身呈现内容 */
 .chat-bubble.assistant {
-  align-self: flex-start;
-  background: linear-gradient(135deg, #ffffff 0%, #f5f5f5 100%);
-  color: #212121;
-  border-bottom-left-radius: 4px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  align-self: stretch;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  color: var(--text-primary);
+  border: none;
+  box-shadow: none;
 }
-.chat-bubble.assistant .bubble-label {
-  color: #546e7a;
+
+/* 用户上传文件卡片气泡：容器透明，卡片自带样式 */
+.chat-bubble.file {
+  align-self: flex-end;
+  max-width: 78%;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
 }
-.bubble-label {
-  font-size: 12px;
-  font-weight: 600;
-  margin-bottom: 4px;
-  letter-spacing: 0.3px;
-  text-transform: uppercase;
-}
+
 .bubble-content {
   word-break: break-word;
 }
-/* 思考过程块 */
+
+/* 思考过程块：安静的浅色折叠块 */
 .thinking-block {
-  border: 1px solid rgba(84, 110, 122, 0.2);
-  border-radius: 12px;
-  background: linear-gradient(135deg, rgba(236, 239, 241, 0.6) 0%, rgba(224, 228, 230, 0.4) 100%);
-  padding: 12px;
-  margin: 8px 0;
-  backdrop-filter: blur(10px);
-  box-shadow: 0 2px 8px rgba(84, 110, 122, 0.1);
-  transition: box-shadow 0.3s ease;
+  align-self: stretch;
+  border: 1px solid var(--border-primary);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  padding: 8px 12px;
 }
-/* hover 不再横向位移：右移会使块级元素越出容器右边界，产生水平滚动条 */
-.thinking-block:hover {
-  box-shadow: 0 4px 12px rgba(84, 110, 122, 0.15);
-}
+
 .thinking-label {
-  font-size: 13px;
-  color: #37474f;
-  margin-bottom: 8px;
-  font-weight: 600;
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-align: left;
   cursor: pointer;
-  transition: color 0.3s ease;
+  transition: color 0.15s ease;
 }
+
 .thinking-label:hover {
-  color: #546e7a;
+  color: var(--text-primary);
 }
+
 .thinking-content {
   font-size: 13px;
-  color: #455a64;
+  line-height: 1.6;
+  color: var(--text-secondary);
   word-break: break-word;
   max-height: 400px;
   overflow-y: auto;
-  margin: 0;
-  padding: 8px 12px;
-  background: rgba(255, 255, 255, 0.7);
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  background: var(--bg-primary);
   border-radius: 8px;
-  line-height: 1.6;
 }
 
-/* 暗色模式气泡 */
-[data-theme="dark"] .chat-bubble.user {
-  background: linear-gradient(135deg, #2a4a7f 0%, #2d2d2d 100%);
-  color: #d4d4d4;
-  box-shadow: 0 4px 12px rgba(42, 74, 127, 0.3);
+.thinking-content::-webkit-scrollbar {
+  width: 4px;
 }
-[data-theme="dark"] .chat-bubble.user .bubble-label {
-  color: rgba(212, 212, 212, 0.85);
+
+.thinking-content::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 2px;
 }
-[data-theme="dark"] .chat-bubble.assistant {
-  background: linear-gradient(135deg, #252526 0%, #1e1e1e 100%);
-  color: #d4d4d4;
-  border-color: var(--border-primary);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+
+/* 工具调用块：安静的步骤行 */
+.tool-call-block {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  font-size: 12.5px;
+  color: var(--text-secondary);
 }
-[data-theme="dark"] .chat-bubble.assistant:hover {
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
-}
-[data-theme="dark"] .chat-bubble.assistant .bubble-label {
+
+.tool-call-block .el-icon {
+  flex-shrink: 0;
+  font-size: 13px;
   color: var(--text-tertiary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-bubble {
+    animation: none;
+  }
 }
 
 /* ── Mermaid Smooth Transition ── */

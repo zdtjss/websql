@@ -1,32 +1,31 @@
-﻿﻿<template>
+<template>
   <!-- 思考过程（历史中的，可折叠） -->
   <div v-if="msg.role === 'thinking'" class="thinking-block">
-    <div class="thinking-label" style="cursor:pointer;" @click="emit('toggle-thinking', msg)">
-      💭 思考过程 <span style="font-size:11px;">{{ msg.collapsed ? '▶ 展开' : '▼ 折叠' }}</span>
-    </div>
+    <button type="button" class="thinking-label" :aria-expanded="!msg.collapsed" @click="emit('toggle-thinking', msg)">
+      <el-icon class="thinking-arrow" :class="{ expanded: !msg.collapsed }"><ArrowRight /></el-icon>
+      <span>思考过程</span>
+      <span class="thinking-toggle">{{ msg.collapsed ? '展开' : '收起' }}</span>
+    </button>
     <div v-show="!msg.collapsed" class="thinking-content markdown-body" v-html="getCachedHtml(msg)"></div>
   </div>
 
   <!-- 用户上传的文件卡片（类微信独立气泡） -->
-  <div v-else-if="msg.role === 'file' && msg.file" :class="['chat-bubble', 'file']">
-    <div class="bubble-label">你</div>
+  <div v-else-if="msg.role === 'file' && msg.file" class="chat-bubble file">
     <ChatFileCard :file="msg.file" mode="history" />
   </div>
 
   <!-- 用户消息 -->
-  <div v-else-if="msg.role === 'user'" :class="['chat-bubble', 'user']">
-    <div class="bubble-label">你</div>
+  <div v-else-if="msg.role === 'user'" class="chat-bubble user">
     <div class="bubble-content markdown-body" v-html="getCachedHtml(msg)"></div>
   </div>
 
   <!-- AI 消息 -->
-  <div v-else-if="msg.role === 'assistant'" :class="['chat-bubble', 'assistant']">
-    <div class="bubble-label">AI</div>
+  <div v-else-if="msg.role === 'assistant'" class="chat-bubble assistant">
     <div v-if="msg.hasSql" class="bubble-content">
       <pre class="sql-pre"><code v-html="highlightSql(msg.content)" /></pre>
     </div>
     <div v-else class="bubble-content markdown-body" v-html="getCachedHtml(msg)"></div>
-    <!-- AI 消息操作栏：复制、重试（hover 时显示） -->
+    <!-- AI 消息操作栏：位于消息底部，hover / focus 时显示 -->
     <div class="msg-action-bar">
       <el-button
         class="msg-action-btn"
@@ -65,7 +64,8 @@
 
   <!-- 工具调用 -->
   <div v-else-if="msg.role === 'tool_call'" class="tool-call-block">
-    <span>🔧 {{ msg.content }}</span>
+    <el-icon><Operation /></el-icon>
+    <span>{{ msg.content }}</span>
   </div>
 </template>
 
@@ -73,8 +73,9 @@
 /**
  * 单条聊天消息渲染组件。
  * 根据消息角色（thinking / user / assistant / tool_call）渲染不同样式。
+ * 气泡、思考块、Markdown 等公共样式统一在 styles/chat-global.css 中维护。
  */
-import { CopyDocument, MagicStick, RefreshRight } from '@element-plus/icons-vue'
+import { ArrowRight, CopyDocument, MagicStick, Operation, RefreshRight } from '@element-plus/icons-vue'
 import ChatFileCard from './ChatFileCard.vue'
 import type { ChatMessage } from '../composables/useChatHistory'
 
@@ -106,267 +107,87 @@ const emit = defineEmits<{
 </script>
 
 <style scoped>
-/* ========== 聊天气泡 ========== */
-.chat-bubble {
-  border-radius: 16px;
-  padding: 12px 16px;
-  font-size: 14px;
-  line-height: 1.6;
-  position: relative;
-  animation: slideIn 0.3s ease-out;
-  backdrop-filter: blur(10px);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
-  /* 只过渡阴影：过渡 all 会把位置/尺寸属性也纳入，hover 时容易出现位移与抖动 */
-  transition: box-shadow 0.3s ease;
-}
-
-/* hover 仅加深阴影，不做位移，避免鼠标移入时气泡“跳一下” */
-.chat-bubble:hover {
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
-}
-
-@keyframes slideIn {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-/* 用户消息气泡 - 浅蓝渐变 */
-.chat-bubble.user {
-  align-self: flex-end;
-  background: linear-gradient(135deg, #64b5f6 0%, #f0f0f0 100%);
-  color: #fff;
-  border-bottom-right-radius: 4px;
-  box-shadow: 0 4px 12px rgba(100, 181, 246, 0.25);
-}
-
-.chat-bubble.user .bubble-label {
-  color: rgba(255, 255, 255, 0.95);
-}
-
-/* AI 消息气泡 - 冷白色 */
-.chat-bubble.assistant {
-  align-self: flex-start;
-  background: linear-gradient(135deg, #ffffff 0%, #f5f5f5 100%);
-  color: #212121;
-  border-bottom-left-radius: 4px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
-}
-
-.chat-bubble.assistant .bubble-label {
-  color: #546e7a;
-}
-
-/* 用户上传的文件卡片气泡：容器透明，卡片自带样式（类微信文件消息） */
-.chat-bubble.file {
-  align-self: flex-end;
-  background: transparent;
-  box-shadow: none;
-  padding: 2px 0;
-  backdrop-filter: none;
-}
-
-.chat-bubble.file:hover {
-  transform: none;
-  box-shadow: none;
-}
-
-.chat-bubble.file .bubble-label {
-  color: #78909c;
-  text-align: right;
-  margin-bottom: 2px;
-  padding-right: 4px;
-}
-
-/* ========== 标签样式 ========== */
-.bubble-label {
-  font-size: 12px;
-  font-weight: 600;
-  margin-bottom: 4px;
-  letter-spacing: 0.3px;
-  text-transform: uppercase;
-}
-
-.bubble-content {
-  word-break: break-word;
-}
-
-/* ========== AI 消息操作栏（复制/重试） ========== */
-/* 悬浮在气泡右上角，不参与布局：hover 只切换透明度，
-   避免操作栏撑高气泡导致下方消息整体下移 */
+/* ========== AI 消息操作栏（复制/重试/提取提示词） ========== */
 .msg-action-bar {
-  position: absolute;
-  top: 6px;
-  right: 10px;
   display: flex;
   align-items: center;
-  gap: 0;
+  gap: 2px;
+  height: 26px;
+  margin-top: 4px;
+  margin-left: -6px;
   opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s ease;
-  z-index: 1;
+  transition: opacity 0.15s ease;
 }
-.chat-bubble.assistant:hover .msg-action-bar {
+
+.chat-bubble.assistant:hover .msg-action-bar,
+.chat-bubble.assistant:focus-within .msg-action-bar {
   opacity: 1;
-  pointer-events: auto;
 }
-/* 覆盖 Element Plus 相邻按钮默认的 margin-left: 12px，否则按钮间距会被撑大 */
+
+/* 覆盖 Element Plus 相邻按钮默认的 margin-left: 12px */
 .msg-action-bar .msg-action-btn {
   font-size: 12px !important;
-  color: #909399;
-  padding: 2px 4px !important;
+  color: var(--text-tertiary);
+  padding: 2px 6px !important;
   margin-left: 0;
   height: 24px;
 }
+
 .msg-action-btn:hover {
-  color: #409eff;
+  color: var(--accent-color);
 }
+
 .msg-action-btn.is-disabled {
   opacity: 0.4;
 }
+
 .msg-action-text {
   margin-left: 2px;
 }
 
-/* ========== 思考过程块 - 冷色调 ========== */
-.thinking-block {
-  border: 1px solid rgba(84, 110, 122, 0.2);
-  border-radius: 12px;
-  background: linear-gradient(135deg, rgba(236, 239, 241, 0.6) 0%, rgba(224, 228, 230, 0.4) 100%);
-  padding: 12px;
-  margin: 8px 0;
-  backdrop-filter: blur(10px);
-  box-shadow: 0 2px 8px rgba(84, 110, 122, 0.1);
-  transition: box-shadow 0.3s ease;
-}
-
-/* hover 不再横向位移：右移会使块级元素越出容器右边界，产生水平滚动条 */
-.thinking-block:hover {
-  box-shadow: 0 4px 12px rgba(84, 110, 122, 0.15);
-}
-
-.thinking-label {
-  font-size: 13px;
-  color: #37474f;
-  margin-bottom: 8px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  transition: color 0.3s ease;
-}
-
-.thinking-label:hover {
-  color: #546e7a;
-}
-
-.thinking-content {
-  font-size: 13px;
-  color: #455a64;
-  word-break: break-word;
-  max-height: 400px;
-  overflow-y: auto;
-  margin: 0;
-  padding: 8px 12px;
-  background: rgba(255, 255, 255, 0.7);
-  border-radius: 8px;
-  line-height: 1.6;
-}
-
-.thinking-content :deep(p) {
-  margin-top: 0;
-  margin-bottom: 8px;
-}
-
-.thinking-content :deep(p:last-child) {
-  margin-bottom: 0;
-}
-
-.thinking-content :deep(code) {
-  padding: 2px 6px;
-  background: rgba(0, 0, 0, 0.06);
-  border-radius: 4px;
-  font-family: 'Consolas', 'Monaco', monospace;
-  font-size: 12px;
-  color: #c62828;
-}
-
-.thinking-content :deep(pre) {
-  margin: 8px 0;
-  padding: 12px;
-  background: rgba(0, 0, 0, 0.04);
-  border-radius: 6px;
-  overflow: auto;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.thinking-content :deep(pre code) {
-  padding: 0;
-  background: transparent;
-  color: inherit;
-}
-
-.thinking-content::-webkit-scrollbar {
-  width: 4px;
-}
-
-.thinking-content::-webkit-scrollbar-thumb {
-  background: #78909c;
-  border-radius: 2px;
-}
-
-/* ========== 工具调用块 - 青绿色 ========== */
-.tool-call-block {
-  font-size: 13px;
-  color: #00796b;
-  padding: 10px 14px;
-  background: linear-gradient(135deg, rgba(224, 242, 241, 0.9) 0%, rgba(178, 223, 219, 0.7) 100%);
-  border-radius: 10px;
-  border: 1px solid rgba(0, 121, 107, 0.2);
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  box-shadow: 0 2px 8px rgba(0, 121, 107, 0.1);
-  animation: pulse 2s ease-in-out infinite;
-}
-
-@keyframes pulse {
-
-  0%,
-  100% {
+@media (hover: none) {
+  .msg-action-bar {
     opacity: 1;
   }
+}
 
-  50% {
-    opacity: 0.85;
+@media (prefers-reduced-motion: reduce) {
+  .msg-action-bar {
+    transition: none;
   }
 }
 
-/* ========== SQL 代码块 - VSCode 风格 ========== */
+/* ========== 思考过程折叠箭头 ========== */
+.thinking-arrow {
+  font-size: 12px;
+  transition: transform 0.15s ease;
+}
+
+.thinking-arrow.expanded {
+  transform: rotate(90deg);
+}
+
+.thinking-toggle {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+
+/* ========== SQL 代码块 ========== */
 .sql-pre {
   margin: 0;
-  padding: 12px;
+  padding: 12px 14px;
   overflow: auto;
   font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
   font-size: 13px;
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
-  background: linear-gradient(180deg, #1e1e1e 0%, #252526 100%);
+  background: #1e1e1e;
   color: #d4d4d4;
-  border-radius: 8px;
-  border: 1px solid #3c3c3c;
-  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.5);
+  border-radius: 10px;
+  border: 1px solid var(--border-primary);
 }
 
 .sql-pre::-webkit-scrollbar {
@@ -377,28 +198,4 @@ const emit = defineEmits<{
   background: #505050;
   border-radius: 3px;
 }
-
-.cursor-blink {
-  animation: blink 1s step-start infinite;
-  font-size: 14px;
-  color: #569cd6;
-}
-
-@keyframes blink {
-  50% {
-    opacity: 0;
-  }
-}
-
-/* ========== Markdown 样式（基础容器，子元素样式在 unscoped 块中） ========== */
-.markdown-body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  font-size: 14px;
-  line-height: 1.7;
-  color: #1f2937;
-  word-wrap: break-word;
-  overflow-wrap: break-word;
-}
-
-
 </style>

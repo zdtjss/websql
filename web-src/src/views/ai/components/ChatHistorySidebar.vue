@@ -159,35 +159,16 @@ const pageSizeRef = computed({
 .session-item {
   display: flex;
   align-items: center;
-  padding: 10px 16px;
+  padding: 10px 12px;
   border: 1px solid var(--border-primary);
   border-radius: 10px;
   background: var(--bg-primary);
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
-  position: relative;
-  overflow: hidden;
-}
-
-.session-item::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 0;
-  height: 100%;
-  width: 3px;
-  background: linear-gradient(180deg, var(--accent-color) 0%, var(--text-secondary) 100%);
-  opacity: 0;
-  transition: opacity 0.3s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .session-item:hover {
-  border-color: var(--border-secondary);
+  border-color: var(--border-inline);
   background: var(--bg-hover);
-}
-
-.session-item:hover::before {
-  opacity: 0.8;
 }
 
 .session-content {
@@ -199,13 +180,13 @@ const pageSizeRef = computed({
 
 .session-title {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-primary);
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition: color 0.3s ease;
+  transition: color 0.15s ease;
 }
 
 .session-item:hover .session-title {
@@ -218,7 +199,7 @@ const pageSizeRef = computed({
   display: flex;
   align-items: center;
   gap: 4px;
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .session-time .el-icon {
