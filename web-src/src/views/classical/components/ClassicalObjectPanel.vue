@@ -5,13 +5,13 @@
       <button
         type="button"
         class="conn-chip"
-        :title="`${scope.connName || '选择连接'}${scope.dbType ? ' · ' + scope.dbType : ''}`"
+        :title="chipTitle"
         aria-label="切换连接"
         @click="onChipClick"
       >
         <span class="conn-dot" :style="{ background: colorOf(scope.connId) }"></span>
         <span class="conn-chip-name">{{ scope.connName || '选择连接' }}</span>
-        <span v-if="scope.dbType" class="conn-chip-type">· {{ scope.dbType }}</span>
+        <span v-if="scope.dbType" class="conn-chip-type">· {{ dbTypeText }}</span>
         <el-icon :size="12" class="conn-chip-caret"><ArrowDown /></el-icon>
       </button>
       <div class="panel-head-actions">
@@ -31,6 +31,7 @@
           <ClassicalToolboxPopover
             :scope="scope"
             :can-manage-db="canManageDb"
+            :can-open-settings="canOpenSettings"
             @open="onToolOpen"
           />
         </el-popover>
@@ -75,7 +76,12 @@
           </button>
           <template #dropdown>
             <el-dropdown-menu>
+              <div class="user-menu-head">
+                <span class="user-menu-name">{{ currentUser?.name || '用户' }}</span>
+                <span v-if="currentUser?.isAdmin" class="role-badge role-badge--admin">管理员</span>
+              </div>
               <el-dropdown-item divided command="changePassword">修改密码</el-dropdown-item>
+              <el-dropdown-item command="bio">生物识别</el-dropdown-item>
               <el-dropdown-item command="logout">退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>
@@ -358,6 +364,7 @@ import {
 } from '@element-plus/icons-vue'
 import ClassicalToolboxPopover from './ClassicalToolboxPopover.vue'
 import { connectionColor } from '../utils/connectionColor'
+import { dbTypeLabel } from '@/utils/dbType'
 import { useTheme } from '@/utils/useTheme'
 import {
   getObjectGroups,
@@ -381,6 +388,7 @@ const props = defineProps<{
   recentObjects: RecentObject[]
   activeTableKey: string
   canManageDb: boolean
+  canOpenSettings: boolean
   refreshing: boolean
   currentUser?: { id?: string; name?: string; isAdmin?: boolean }
   isRemote: boolean
@@ -406,6 +414,7 @@ const emit = defineEmits<{
   login: []
   logout: []
   changePassword: []
+  bio: []
 }>()
 
 const {
@@ -425,6 +434,9 @@ const {
 
 const { currentTheme } = useTheme()
 const colorOf = (connId: string) => connectionColor(connId, currentTheme.value === 'dark')
+
+const dbTypeText = computed(() => dbTypeLabel(props.scope.dbType))
+const chipTitle = computed(() => props.scope.dbVersion || props.scope.connName || '选择连接')
 
 const keyword = ref('')
 const keywordTrimmed = computed(() => keyword.value.trim())
@@ -602,6 +614,7 @@ function onToolOpen(key: string) {
 
 function onUserCommand(command: string) {
   if (command === 'changePassword') emit('changePassword')
+  else if (command === 'bio') emit('bio')
   else if (command === 'logout') emit('logout')
 }
 
@@ -688,11 +701,19 @@ defineExpose({ openToolbox })
 }
 
 .user-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 8px 12px;
   font-size: 12px;
   color: var(--text-tertiary);
   border-bottom: 1px solid var(--border-secondary);
   white-space: nowrap;
+}
+
+.user-menu-name {
+  color: var(--text-secondary);
+  font-weight: 500;
 }
 
 .conn-chip {

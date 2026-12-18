@@ -18,16 +18,9 @@
               <el-icon><Search /></el-icon>
             </template>
           </el-input>
-          <el-tag v-if="dirDirty" class="dirty-tag" type="warning" effect="light" size="small">
-            未保存
-          </el-tag>
           <el-button size="small" @click="appendRootDir">
             <el-icon><Plus /></el-icon>
             新建根目录
-          </el-button>
-          <el-button type="primary" size="small" :disabled="!dirDirty" @click="saveDirTree">
-            <el-icon><Check /></el-icon>
-            保存目录结构
           </el-button>
         </div>
       </div>
@@ -97,7 +90,7 @@
             <!-- 连接节点：行内展示完整连接信息 -->
             <div v-else-if="data.type === 'conn'" class="tree-node-content tree-node--conn">
               <el-icon class="node-icon node-icon--conn" :size="16"><Connection /></el-icon>
-              <span class="conn-name" :title="data.label">{{ data.label }}</span>
+              <span class="conn-name" :title="connIdentity(data)">{{ data.label }}</span>
               <el-tag class="conn-type-tag" size="small" effect="plain">{{ getDbTypeLabel(data.dbType) }}</el-tag>
               <div class="conn-meta">
                 <span v-if="connUser(data)" class="conn-meta-item" :title="'用户名：' + connUser(data)">
@@ -332,12 +325,13 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, nextTick } from 'vue'
-import { listConn, saveConn, testDbConn, delConn, listDirTree, delTreeNode, saveTree, saveConnParent, unlockConnWrite } from '@/api/conn'
+import { listConn, saveConn, testDbConn, delConn, listDirTree, saveTree, saveConnParent, unlockConnWrite } from '@/api/conn'
 import { ElMessage } from 'element-plus'
 import { handleError } from '@/utils/errorHandler'
-import { ArrowDown, ArrowRight, Check, Connection, Delete, Edit, Folder, MagicStick, Plus, Search, UserFilled, Warning } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowRight, Connection, Delete, Edit, Folder, MagicStick, Plus, Search, UserFilled, Warning } from '@element-plus/icons-vue'
 import DbUserSchemaManager from '@/components/db-tools/DbUserSchemaManager.vue'
 import { parseJdbcUrl } from '@/utils/jdbcUrl'
+import { dbIdentityText } from '@/utils/dbType'
 
 // 「未指定（无目录）」虚拟分组节点 id，不落库
 const NONE_DIR_ID = '__none_dir__'
@@ -345,7 +339,6 @@ const NONE_DIR_ID = '__none_dir__'
 const treeRef = ref(null)
 const treeData = ref([])
 const filterText = ref('')
-const dirDirty = ref(false)
 
 // 新目录直接生成可落库的 id（19 位，与雪花 id 同长度，不超 MySQL varchar(36)）：
 // 拖动连接进入新目录后保存时，连接的 parentId 必须与目录 id 对得上，
@@ -368,6 +361,8 @@ const getDbTypeLabel = (dbType) => {
 const connUser = (data) => (data.raw && data.raw.user) || ''
 const connUrl = (data) => (data.raw && data.raw.url) || ''
 const connVersion = (data) => (data.raw && data.raw.dbVersion) || ''
+// 鼠标移入数据库名时展示标准数据库名与对应版本号（如 MySQL 8.0.36）
+const connIdentity = (data) => dbIdentityText(data.dbType, connVersion(data)) || data.label
 
 // ===== 目录标签行内编辑 =====
 const dirInputRefs = new Map()
@@ -394,7 +389,10 @@ const finishEditDir = (data) => {
   const next = String(data.label || '').trim()
   // 名称清空时回退为原值，避免出现无名称目录
   data.label = next || data.editOrigin || ''
-  if (data.label !== (data.editOrigin || '')) dirDirty.value = true
+  const changed = data.label !== (data.editOrigin || '')
+  if (!changed) return
+  // 新建目录名为空时不落库，等待再次命名；有名称即自动保存，无需手动点保存
+  if (data.label) saveDirTree()
 }
 
 // ===== 树构建 =====
@@ -457,7 +455,6 @@ const loadData = async () => {
   const connResult = connResp.data.data || {}
   const conns = Array.isArray(connResult.data) ? connResult.data : []
   treeData.value = buildTree(dirs, conns)
-  dirDirty.value = false
 }
 
 // ===== 树节点查找 / 移动 =====
@@ -528,7 +525,6 @@ const appendRootDir = () => {
   const noneIndex = treeData.value.findIndex(n => n.type === 'noneDir')
   const node = { id: generateDirId(), label: '', type: 'dir', isNew: true, children: [], editing: true, editOrigin: '' }
   treeData.value.splice(noneIndex, 0, node)
-  dirDirty.value = true
   focusDirInput(node.id)
 }
 
@@ -536,7 +532,6 @@ const appendChildDir = (data) => {
   if (!data.children) data.children = []
   const child = { id: generateDirId(), label: '', type: 'dir', isNew: true, children: [], editing: true, editOrigin: '' }
   data.children.push(child)
-  dirDirty.value = true
   nextTick(() => {
     const node = treeRef.value?.getNode(data.id)
     if (node) node.expand()
@@ -545,13 +540,10 @@ const appendChildDir = (data) => {
 }
 
 const removeDir = (node, data) => {
-  // 收集子树的目录 id 与连接节点
-  const savedDirIds = []
+  // 收集子树的连接节点
   const connsToMove = []
   const collect = (n) => {
     if (n.type === 'dir') {
-      // 新建未保存的目录不在库里，无需请求删除
-      if (!n.isNew) savedDirIds.push(n.id)
       ;(n.children || []).forEach(collect)
     } else if (n.type === 'conn') {
       connsToMove.push(n)
@@ -568,11 +560,8 @@ const removeDir = (node, data) => {
     noneNode.children.push(c)
   }
 
-  // 已落库的目录节点同步删除（保存目录结构时还会按最终树重建）
-  for (const id of savedDirIds) {
-    delTreeNode(id).catch(() => {})
-  }
-  dirDirty.value = true
+  // 目录树与连接归属立即自动落库（目录树整棵重建，已删除节点随之移除）
+  saveDirTree()
 }
 
 // 拖动过的连接：与加载时相比所属目录或同目录顺序变了才需要落库
@@ -595,7 +584,29 @@ const collectConnMoves = () => {
   return moves
 }
 
+const hasEditingDir = () => {
+  let found = false
+  const walk = (list) => {
+    for (const n of list) {
+      if (n.editing) { found = true; return }
+      if (n.children && n.children.length) walk(n.children)
+      if (found) return
+    }
+  }
+  walk(treeData.value)
+  return found
+}
+
+let dirSaving = false
+let dirSavePending = false
+
 const saveDirTree = () => {
+  // 失焦自动保存可能连续触发，串行执行并在结束后补一次最新保存，避免旧快照覆盖新改名
+  if (dirSaving) {
+    dirSavePending = true
+    return
+  }
+  dirSaving = true
   const dirs = extractDirs(treeData.value)
   // 目录、连接归属与同目录顺序一起保存：先落库目录（新目录已带可落库 id），
   // 再按同一批 id 调整 t_conn.parent_id / sort_no
@@ -604,10 +615,17 @@ const saveDirTree = () => {
     .then(() => (moves.length ? saveConnParent(moves) : null))
     .then(() => {
       ElMessage.success('保存成功')
-      dirDirty.value = false
-      loadData().catch(() => {})
+      // 正在编辑其他目录时先不回源刷新，避免把输入框状态冲掉
+      if (!hasEditingDir()) loadData().catch(() => {})
     })
     .catch(() => {})
+    .finally(() => {
+      dirSaving = false
+      if (dirSavePending) {
+        dirSavePending = false
+        saveDirTree()
+      }
+    })
 }
 
 // ===== 拖拽 =====
@@ -647,7 +665,8 @@ const onNodeDrop = (draggingNode, dropNode, dropType) => {
     const parent = dropType === 'inner' ? dropNode.data : (dropNode.parent ? dropNode.parent.data : null)
     if (dragging.raw) dragging.raw.parentId = parent && parent.type === 'dir' ? parent.id : ''
   }
-  dirDirty.value = true
+  // 拖拽落位即自动保存，无需手动点保存
+  saveDirTree()
 }
 
 // ===== 过滤 =====
@@ -985,10 +1004,6 @@ onMounted(() => {
 
 .filter-input {
   width: 200px;
-}
-
-.dirty-tag {
-  flex-shrink: 0;
 }
 
 .panel-body {

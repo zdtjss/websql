@@ -18,9 +18,8 @@
         />
       </el-form-item>
       <el-form-item label="来源">
-        <el-select v-model="queryParams.source" placeholder="全部" clearable style="width: 130px;">
-          <el-option label="Agent" value="agent" />
-          <el-option label="SQL编辑器" value="sqleditor" />
+        <el-select v-model="queryParams.source" placeholder="全部" clearable style="width: 140px;">
+          <el-option v-for="opt in sourceOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
       </el-form-item>
       <el-form-item label="SQL类型">
@@ -68,10 +67,10 @@
     <div class="table-wrapper">
       <el-table :data="logs" stripe border style="width: 100%" height="100%" v-loading="loading">
         <el-table-column prop="execTime" label="执行时间" width="160" sortable resizable />
-        <el-table-column prop="source" label="来源" width="80" resizable>
+        <el-table-column prop="source" label="来源" width="110" resizable>
           <template #default="{ row }">
             <el-tag :type="row.source === 'agent' ? 'primary' : 'info'" size="small">
-              {{ row.source === 'agent' ? 'Agent' : '编辑器' }}
+              {{ sourceLabel(row.source) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -132,7 +131,7 @@
     </div>
     <el-dialog v-model="sqlDialogVisible" title="SQL 详情" width="700px" :draggable="true" destroy-on-close class="sql-detail-dialog">
       <div style="margin-bottom: 8px; color: var(--text-tertiary); font-size: 13px;">
-        {{ isRemote ? sqlDetail.userName : "" }}<span v-if="sqlDetail.connName"> | {{ sqlDetail.connName }}</span><span v-if="sqlDetail.schemaName"> | {{ sqlDetail.schemaName }}</span> | {{ sqlDetail.execTime || '' }} | {{ sqlDetail.source === 'agent' ? 'Agent' : '编辑器' }}
+        {{ isRemote ? sqlDetail.userName : "" }}<span v-if="sqlDetail.connName"> | {{ sqlDetail.connName }}</span><span v-if="sqlDetail.schemaName"> | {{ sqlDetail.schemaName }}</span> | {{ sqlDetail.execTime || '' }} | {{ sourceLabel(sqlDetail.source) }}
       </div>
       <pre class="sql-full-text" v-html="highlightedSql"></pre>
     </el-dialog>
@@ -153,6 +152,25 @@ const logs = ref([])
 const loading = ref(false)
 const userList = ref([])
 const userLoading = ref(false)
+const sourceOptions = [
+  { label: 'Agent', value: 'agent' },
+  { label: 'SQL编辑器', value: 'sqleditor' },
+  { label: '数据导出', value: 'export' },
+  { label: '数据导入', value: 'import' },
+  { label: '表结构变更', value: 'ddl' },
+  { label: '模型设计', value: 'modeler' },
+  { label: '备份恢复', value: 'backup' },
+  { label: '数据同步', value: 'datasync' },
+  { label: '数据同步回滚', value: 'datasync-rollback' },
+  { label: '结构同步', value: 'schemasync' },
+  { label: '权限变更', value: 'permission' },
+  { label: '库账号管理', value: 'dbadmin' },
+]
+
+function sourceLabel(source) {
+  return sourceOptions.find((opt) => opt.value === source)?.label || source || '-'
+}
+
 const queryParams = reactive({ userId: '', source: '', sqlType: '', riskLevel: '', keyword: '' })
 const dateRange = ref([])
 const currentPage = ref(1)
@@ -238,7 +256,12 @@ function onSizeChange() {
 }
 
 function getTypeTag(type_) {
-  const map = { DROP: 'danger', TRUNCATE: 'danger', DELETE: 'warning', ALTER: 'warning', UPDATE: 'info', INSERT: 'success', SELECT: 'info', CREATE: 'info', IMPORT: 'warning', SHOW: 'info', DESCRIBE: 'info', EXPLAIN: 'info' }
+  const map = {
+    DROP: 'danger', TRUNCATE: 'danger', DELETE: 'warning', ALTER: 'warning', UPDATE: 'info', INSERT: 'success',
+    SELECT: 'info', CREATE: 'info', IMPORT: 'warning', SHOW: 'info', DESCRIBE: 'info', EXPLAIN: 'info',
+    EXPORT: 'warning', DDL: 'warning', RESTORE: 'danger', SYNC: 'warning', PERMISSION_CHANGE: 'danger',
+    DB_PRIVILEGE: 'danger', SHELL: 'danger', CODEGEN: 'warning', FS_WRITE: 'info', PERM_DENIED: 'danger',
+  }
   return map[type_] || 'info'
 }
 

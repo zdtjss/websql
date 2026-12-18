@@ -11,11 +11,13 @@ import (
 	"websql/internal/app/permission"
 	"websql/internal/app/sqleditor"
 	"websql/internal/app/system"
+	"websql/internal/audit"
 	"websql/internal/config"
 	"websql/internal/database"
 	"websql/internal/middleware"
 	"websql/internal/pkg/dbaccess"
 	"websql/internal/store"
+	"websql/internal/sysmetrics"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -54,10 +56,16 @@ func Init(db *sqlx.DB) {
 	// Oracle 连接版本回填：方言选择（12c 前后 FETCH/ROWNUM）依赖 db_version。
 	conn.StartOracleVersionBackfill()
 	registerAIConfigChangeHooks()
+	registerUnifiedConfigRefresh()
+	// 配置修订号对账：远程模式启动短周期轮询（本地/桌面模式内部自动跳过）。
+	system.StartConfigRevisionWatcher()
 }
 
 // Close 停止后台任务并释放连接池与容器外资源。
 func Close() {
+	system.StopConfigRevisionWatcher()
+	system.StopInstanceHeartbeat()
+	sysmetrics.Stop()
 	admin.StopPermissionRevisionWatcher()
 	agent.ShutdownLifecycle()
 	dbops.ShutdownLifecycle()
@@ -73,6 +81,24 @@ func Close() {
 
 // aiConfigHooksOnce 避免多次初始化时重复注册配置变更钩子。
 var aiConfigHooksOnce sync.Once
+
+// unifiedConfigRefreshOnce 避免多次初始化时重复注册统一刷新钩子。
+var unifiedConfigRefreshOnce sync.Once
+
+// registerUnifiedConfigRefresh 注册统一配置刷新编排（保存与多实例修订号对账共用）：
+// 刷新系统配置内存快照、AI 策略缓存、灰度缓存、审计配置，并注入审计配置保存的修订号递增钩子。
+// 由 bootstrap 统一编排，避免 system/audit/agent/admin 之间的循环依赖。
+func registerUnifiedConfigRefresh() {
+	unifiedConfigRefreshOnce.Do(func() {
+		system.SetConfigRefreshHook(func() {
+			admin.InvalidateAIPolicyCache()
+			agent.InvalidateRolloutCache()
+			audit.GetAuditService().ReloadConfig()
+		})
+		audit.SetConfigRevisionBumper(system.BumpConfigRevisionTx)
+		audit.SetConfigSavedHook(system.RefreshLocalConfig)
+	})
+}
 
 // registerAIConfigChangeHooks 在系统配置保存后失效 AI 安全相关的进程内缓存。
 //

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -69,22 +70,40 @@ func (s *AuditService) ShouldRecord(entry *AuditEntry) bool {
 		return false
 	}
 
-	switch entry.SQLType {
-	case "SELECT", "SHOW", "DESCRIBE", "EXPLAIN", "WITH":
-		if !cfg.RecordQuery {
-			return false
-		}
-	case "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "IMPORT":
-		if !cfg.RecordWrite {
-			return false
-		}
-	case "DROP", "TRUNCATE", "ALTER", "CREATE":
-		if !cfg.RecordDangerous {
-			return false
-		}
+	switch auditTypeCategory(entry.SQLType) {
+	case auditTypeQuery:
+		return cfg.RecordQuery
+	case auditTypeWrite:
+		return cfg.RecordWrite
+	case auditTypeDangerous:
+		return cfg.RecordDangerous
 	}
 
 	return true
+}
+
+const (
+	auditTypeQuery     = "query"
+	auditTypeWrite     = "write"
+	auditTypeDangerous = "dangerous"
+)
+
+// auditTypeCategory 将 SQLType 归类到审计配置的类型开关：
+// query=只读查询、write=写操作、dangerous=高风险操作；返回空串表示不受类型开关限制（始终记录）。
+// 覆盖全部已知事件类型，避免 DDL/RESTORE/SYNC/权限变更等类型绕过类型开关。
+func auditTypeCategory(sqlType string) string {
+	switch strings.ToUpper(strings.TrimSpace(sqlType)) {
+	case "SELECT", "SHOW", "DESCRIBE", "EXPLAIN", "WITH":
+		return auditTypeQuery
+	case "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "IMPORT", "SYNC", "FS_WRITE":
+		return auditTypeWrite
+	case "DROP", "TRUNCATE", "ALTER", "CREATE", "DDL", "RESTORE", "PERMISSION_CHANGE", "DB_PRIVILEGE", "SHELL", "CODEGEN":
+		return auditTypeDangerous
+	default:
+		// EXPORT（必须留痕）/PERM_DENIED/SEC_*/TOOL_RESULT_*/UNKNOWN/OTHER 等：
+		// 不受 SQL 类型开关限制，仍受总开关、来源开关与最低风险等级约束。
+		return ""
+	}
 }
 
 // auditRiskRank 风险级别排序，避免每次 ShouldRecord 构造 map。

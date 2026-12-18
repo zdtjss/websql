@@ -182,6 +182,8 @@ func MainRegister(r chi.Router) {
 			r.Get("/findUserByRole", admin.FindUserByRole)
 			r.Get("/findUser", admin.FindUser)
 			r.Get("/userEffectivePermissions", admin.GetUserEffectivePermissions)
+			// 管理驾驶舱概览聚合接口（仅管理员；本地模式放行）
+			r.Get("/admin/overview", system.GetAdminOverviewHandler)
 		})
 
 		r.Get("/promptList", admin.PromptList)
@@ -202,6 +204,8 @@ func MainRegister(r chi.Router) {
 		r.Get("/showBackupData", admin.ShowBackupData)
 
 		// 系统配置接口
+		// 公开配置仅返回 defaultHomepage；其余读写接口均要求管理员权限（本地模式放行）。
+		// 兼容期保留各旧配置接口（标记废弃），新设置页统一使用 /system/config/all/get|save 与模型接口。
 		r.Get("/system/config/public", system.GetPublicConfigHandler)
 		r.Get("/system/config/list", system.GetSystemConfig)
 		r.Post("/system/config/save", system.SaveSystemConfigHandler)

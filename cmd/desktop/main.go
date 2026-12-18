@@ -11,13 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
-	"strings"
 	"time"
 
 	app "websql/internal/app"
 	connpkg "websql/internal/app/conn"
 	"websql/internal/app/monitor"
 	sqlhand "websql/internal/app/sqleditor"
+	"websql/internal/app/system"
 	"websql/internal/audit"
 	"websql/internal/config"
 	"websql/internal/database"
@@ -25,7 +25,7 @@ import (
 	"websql/internal/migration"
 	"websql/internal/pkg/httpx"
 	"websql/internal/pkg/safego"
-	"websql/internal/store"
+	"websql/internal/sysmetrics"
 	"websql/internal/version"
 
 	"github.com/go-chi/chi/v5"
@@ -192,10 +192,6 @@ func main() {
 	monitor.StartMetricCleaner()
 	monitor.StartMetricCollector()
 
-	if strings.TrimSpace(config.Get().Redis.Addr) != "" {
-		store.InitRedis(config.Get())
-	}
-
 	app.Init(mngtDB)
 
 	// 确保 local 用户存在并自动登录
@@ -209,6 +205,11 @@ func main() {
 	internalPort := listener.Addr().(*net.TCPAddr).Port
 	internalURL := fmt.Sprintf("http://127.0.0.1:%d", internalPort)
 	log.Printf("[Desktop] 内部 HTTP 服务端口: %d", internalPort)
+
+	// 指标采集器与实例心跳（桌面单实例模式也会上报自身快照；配置修订号对账在 app.Init 内自动跳过）
+	system.SetInstanceAddr(listener.Addr().String())
+	sysmetrics.Start()
+	system.StartInstanceHeartbeat()
 
 	server := &http.Server{
 		Handler:           router,

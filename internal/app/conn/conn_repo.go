@@ -200,11 +200,12 @@ func (r *connRepo) FindConnBaseList() ([]*ConnCfgBase, error) {
 // 仅暴露展示所需字段：dbType 供前端解析方言（普通用户无管理员接口 /listConn2 可用），
 // 账号、密码、URL 等敏感信息一律不返回。
 type UserConnDTO struct {
-	ConnId   string  `json:"connId" db:"id"`
-	Name     string  `json:"name" db:"name"`
-	DbType   string  `json:"dbType" db:"db_type"`
-	DbSchema *string `json:"dbSchema" db:"db_schema"`
-	DirName  *string `json:"dirName" db:"dir_name"`
+	ConnId    string  `json:"connId" db:"id"`
+	Name      string  `json:"name" db:"name"`
+	DbType    string  `json:"dbType" db:"db_type"`
+	DbSchema  *string `json:"dbSchema" db:"db_schema"`
+	DbVersion *string `json:"dbVersion" db:"db_version"`
+	DirName   *string `json:"dirName" db:"dir_name"`
 }
 
 func (r *connRepo) FindUserConnList(userPower *admin.UserPower) ([]UserConnDTO, error) {
@@ -212,7 +213,7 @@ func (r *connRepo) FindUserConnList(userPower *admin.UserPower) ([]UserConnDTO, 
 	param := []any{}
 	sql := bytes.Buffer{}
 	// db_type 在 t_conn 上可为 NULL，脏数据会拖垮整条列表，统一按空串返回。
-	sql.WriteString("select c.id, c.name, coalesce(c.db_type, '') as db_type, c.db_schema, t.label as dir_name from t_conn c left join t_tree t on c.parent_id = t.id where 1 = 1 ")
+	sql.WriteString("select c.id, c.name, coalesce(c.db_type, '') as db_type, c.db_schema, c.db_version, t.label as dir_name from t_conn c left join t_tree t on c.parent_id = t.id where 1 = 1 ")
 	admin.AppendPmsn(&sql, "c.id", &param, userPower)
 
 	sql.WriteString(" order by t.sort_no, t.label, c.sort_no, c.name ")

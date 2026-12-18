@@ -49,6 +49,7 @@ import type {
   ClassicalObjectType,
   ClassicalObjectsController,
 } from '../composables/useClassicalObjects'
+import { dbTypeLabel } from '@/utils/dbType'
 
 export interface QuickObjectPayload {
   connId: string
@@ -228,7 +229,7 @@ const connItems = computed<QuickItem[]>(() => {
     kind: 'conn',
     key: `conn-${conn.id}`,
     label: conn.name || conn.id,
-    sublabel: [conn.dbType, conn.dirName, conn.host].filter(Boolean).join(' · '),
+    sublabel: [dbTypeLabel(conn.dbType), conn.dirName, conn.host].filter(Boolean).join(' · '),
     connId: conn.id,
     indices,
   }))

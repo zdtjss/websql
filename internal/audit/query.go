@@ -1,13 +1,28 @@
 package audit
 
 import (
+	"strings"
+
 	"websql/internal/logger"
 	"websql/internal/pkg/dbaccess"
 	"websql/internal/pkg/dberr"
 )
 
 func queryAuditLogs(userID, connID, sessionID, sqlType, riskLevel, source, startTime, endTime, keyword string, page, pageSize int) ([]AuditLog, int, error) {
-	whereClause := " WHERE 1=1"
+	db := dbaccess.GetOrNil()
+	if db == nil {
+		return []AuditLog{}, 0, nil
+	}
+	// SQLite 驱动存储 time.Time 为 RFC3339 文本（含 T 分隔符），前端传入的
+	// "YYYY-MM-DD HH:MM:SS" 需转换分隔符，否则同日内的时间比较会失真。
+	if driver := db.DriverName(); driver == "sqlite" || driver == "sqlite3" {
+		startTime = normalizeSQLiteTimeParam(startTime)
+		endTime = normalizeSQLiteTimeParam(endTime)
+	}
+
+	// AI 内部安全/清理事件（SEC_*、TOOL_RESULT_*）仅用于内部安全留痕，不属于用户操作，审计日志列表不展示；
+	// 兼容 Oracle（空串即 NULL）与历史 sql_type 为空的记录。
+	whereClause := " WHERE 1=1 AND (sql_type IS NULL OR NOT (sql_type LIKE 'SEC%' OR sql_type LIKE 'TOOL_RESULT%'))"
 	args := []any{}
 
 	if userID != "" {
@@ -45,11 +60,6 @@ func queryAuditLogs(userID, connID, sessionID, sqlType, riskLevel, source, start
 	if keyword != "" {
 		whereClause += " AND sql_text LIKE ?"
 		args = append(args, "%"+keyword+"%")
-	}
-
-	db := dbaccess.GetOrNil()
-	if db == nil {
-		return []AuditLog{}, 0, nil
 	}
 
 	total := 0
@@ -92,4 +102,13 @@ func queryAuditLogs(userID, connID, sessionID, sqlType, riskLevel, source, start
 	}
 
 	return logs, total, nil
+}
+
+// normalizeSQLiteTimeParam 将 "YYYY-MM-DD HH:MM:SS" 转为与 SQLite 存储一致的 "YYYY-MM-DDTHH:MM:SS"。
+func normalizeSQLiteTimeParam(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.Contains(s, "T") {
+		return s
+	}
+	return strings.Replace(s, " ", "T", 1)
 }

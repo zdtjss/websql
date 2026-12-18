@@ -1,0 +1,75 @@
+/* ============================================
+   管理员深紫主题令牌（远程管理员全局皮肤 + 管理页面固定皮肤）
+   ============================================ */
+
+html[data-role="admin"],
+.admin-scope {
+  --admin-accent: #6d28d9;
+  --admin-accent-strong: #5b21b6;
+  --admin-accent-soft: #f5f3ff;
+  --admin-accent-tint: #ede9fe;
+  --admin-accent-border: #ddd6fe;
+  --admin-gradient: linear-gradient(135deg, #4c1d95 0%, #6d28d9 55%, #8b5cf6 100%);
+  --admin-on-accent: #ffffff;
+}
+
+[data-theme="dark"][data-role="admin"],
+[data-theme="dark"] .admin-scope {
+  --admin-accent: #a78bfa;
+  --admin-accent-strong: #c4b5fd;
+  --admin-accent-soft: rgba(139, 92, 246, 0.12);
+  --admin-accent-tint: rgba(139, 92, 246, 0.2);
+  --admin-accent-border: rgba(167, 139, 250, 0.35);
+  --admin-gradient: linear-gradient(135deg, #2e1065 0%, #4c1d95 55%, #6d28d9 100%);
+  --admin-on-accent: #1e1b2e;
+}
+
+/* 远程管理员全局皮肤：强调色切换为深紫（浅/深色主题各自取对应令牌） */
+html[data-role="admin"] {
+  --accent-color: var(--admin-accent);
+  --text-link: var(--admin-accent);
+  --el-color-primary: var(--admin-accent);
+  --el-color-primary-dark-2: var(--admin-accent-strong);
+}
+
+/* 管理页面（/admin 与 /admin/settings/*）固定使用管理员令牌（本地/桌面进入同样呈现深紫品牌感） */
+.admin-scope {
+  --accent-color: var(--admin-accent);
+  --text-link: var(--admin-accent);
+  --el-color-primary: var(--admin-accent);
+  --el-color-primary-dark-2: var(--admin-accent-strong);
+  color: var(--text-primary);
+}
+
+/* 角色徽标 */
+.role-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  letter-spacing: 0.2px;
+}
+
+.role-badge--admin {
+  color: var(--admin-accent);
+  background: var(--admin-accent-soft);
+  border: 1px solid var(--admin-accent-border);
+}
+
+/* 身份条渐变背景上的徽标反色 */
+.admin-identity-bar .role-badge--admin {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.32);
+}
+
+[data-theme="dark"] .admin-identity-bar .role-badge--admin {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.28);
+}

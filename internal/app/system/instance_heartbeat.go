@@ -1,0 +1,427 @@
+package system
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"websql/internal/config"
+	"websql/internal/pkg/dbaccess"
+	"websql/internal/pkg/dberr"
+	"websql/internal/pkg/safego"
+	"websql/internal/sysmetrics"
+)
+
+// 多实例心跳：每个实例每 10 秒向共享管理库 UPSERT 自身快照（不含版本字段），
+// 在线判定阈值 30 秒；心跳写入与在线判定统一使用管理库当前时间，避免节点时钟偏差。
+// 超过 24 小时的过期行在启动时及定时清理；管理库不可用时静默跳过，不影响业务。
+const (
+	// HeartbeatInterval 心跳上报周期。
+	HeartbeatInterval = 10 * time.Second
+	// HeartbeatOnlineThreshold 在线判定阈值。
+	HeartbeatOnlineThreshold = 30 * time.Second
+	// HeartbeatRetention 过期心跳保留时长。
+	HeartbeatRetention = 24 * time.Hour
+	// instanceHeartbeatTable 心跳表名。
+	instanceHeartbeatTable = "t_instance_heartbeat"
+)
+
+var (
+	// processStartTime 进程启动时间（包初始化记录，供心跳与概览 uptime 使用）。
+	processStartTime = time.Now()
+
+	instanceIDOnce  sync.Once
+	instanceIDValue string
+
+	instanceAddrMu sync.RWMutex
+	instanceAddr   = os.Getenv("WEBSQL_INSTANCE_ADDR")
+
+	heartbeatStartOnce sync.Once
+	heartbeatStopOnce  sync.Once
+	heartbeatStopCh    chan struct{}
+)
+
+// InstanceID 返回当前进程实例 ID：hostname-pid-启动时间戳-短随机串（每次启动生成新 ID）。
+func InstanceID() string {
+	instanceIDOnce.Do(func() {
+		host, _ := os.Hostname()
+		host = strings.TrimSpace(host)
+		if host == "" {
+			host = "instance"
+		}
+		b := make([]byte, 3)
+		suffix := fmt.Sprintf("%06x", time.Now().UnixNano()&0xffffff)
+		if _, err := rand.Read(b); err == nil {
+			suffix = hex.EncodeToString(b)
+		}
+		instanceIDValue = fmt.Sprintf("%s-%d-%d-%s", host, os.Getpid(), processStartTime.Unix(), suffix)
+	})
+	return instanceIDValue
+}
+
+// SetInstanceAddr 设置本实例监听地址（由启动入口在确定端口后调用）。
+func SetInstanceAddr(addr string) {
+	instanceAddrMu.Lock()
+	instanceAddr = strings.TrimSpace(addr)
+	instanceAddrMu.Unlock()
+}
+
+func getInstanceAddr() string {
+	instanceAddrMu.RLock()
+	defer instanceAddrMu.RUnlock()
+	return instanceAddr
+}
+
+// ProcessStartTime 返回进程启动时间。
+func ProcessStartTime() time.Time {
+	return processStartTime
+}
+
+// CurrentInstanceMode 返回当前实例部署模式：remote / local / desktop。
+func CurrentInstanceMode() string {
+	cfg := config.Get()
+	if cfg == nil {
+		return "local"
+	}
+	if cfg.IsDesktop {
+		return "desktop"
+	}
+	if cfg.IsRemote {
+		return "remote"
+	}
+	return "local"
+}
+
+// StartInstanceHeartbeat 启动心跳上报循环（幂等）：立即上报一次并清理过期行。
+func StartInstanceHeartbeat() {
+	heartbeatStartOnce.Do(func() {
+		cleanupExpiredHeartbeats()
+		writeInstanceHeartbeat()
+		stopCh := make(chan struct{})
+		heartbeatStopCh = stopCh
+		safego.GoWithName("instance-heartbeat", func() {
+			ticker := time.NewTicker(HeartbeatInterval)
+			defer ticker.Stop()
+			cleanupTicker := time.NewTicker(time.Hour)
+			defer cleanupTicker.Stop()
+			for {
+				select {
+				case <-stopCh:
+					return
+				case <-ticker.C:
+					writeInstanceHeartbeat()
+				case <-cleanupTicker.C:
+					cleanupExpiredHeartbeats()
+				}
+			}
+		})
+	})
+}
+
+// StopInstanceHeartbeat 停止心跳上报并尽力删除本实例记录（退出时调用）。
+func StopInstanceHeartbeat() {
+	heartbeatStopOnce.Do(func() {
+		if heartbeatStopCh != nil {
+			close(heartbeatStopCh)
+		}
+	})
+	removeInstanceHeartbeat()
+}
+
+func writeInstanceHeartbeat() {
+	db := dbaccess.GetOrNil()
+	if db == nil {
+		return
+	}
+	snapshot := sysmetrics.Current()
+	metricsJSON, err := json.Marshal(snapshot)
+	if err != nil {
+		return
+	}
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "instance"
+	}
+	addr := getInstanceAddr()
+	mode := CurrentInstanceMode()
+	uptimeSec := int64(time.Since(processStartTime).Seconds())
+	if uptimeSec < 0 {
+		uptimeSec = 0
+	}
+
+	driver := db.DriverName()
+	var execErr error
+	switch driver {
+	case "mysql", "mariadb":
+		_, execErr = db.Exec(`
+			INSERT INTO t_instance_heartbeat (instance_id, hostname, addr, pid, mode, started_at, last_seen_at, metrics)
+			VALUES (?, ?, ?, ?, ?, DATE_SUB(NOW(), INTERVAL ? SECOND), NOW(), ?)
+			ON DUPLICATE KEY UPDATE hostname=VALUES(hostname), addr=VALUES(addr), pid=VALUES(pid),
+				mode=VALUES(mode), last_seen_at=NOW(), metrics=VALUES(metrics)`,
+			InstanceID(), host, addr, os.Getpid(), mode, uptimeSec, string(metricsJSON))
+	case "oracle":
+		_, execErr = db.Exec(`
+			MERGE INTO t_instance_heartbeat t
+			USING (SELECT ? AS instance_id FROM dual) s ON (t.instance_id = s.instance_id)
+			WHEN MATCHED THEN UPDATE SET hostname=?, addr=?, pid=?, mode=?, last_seen_at=SYSTIMESTAMP, metrics=?
+			WHEN NOT MATCHED THEN INSERT (instance_id, hostname, addr, pid, mode, started_at, last_seen_at, metrics)
+			VALUES (?, ?, ?, ?, ?, SYSTIMESTAMP - NUMTODSINTERVAL(?, 'SECOND'), SYSTIMESTAMP, ?)`,
+			InstanceID(), host, addr, os.Getpid(), mode, string(metricsJSON),
+			InstanceID(), host, addr, os.Getpid(), mode, uptimeSec, string(metricsJSON))
+	default: // sqlite / sqlite3
+		_, execErr = db.Exec(`
+			INSERT INTO t_instance_heartbeat (instance_id, hostname, addr, pid, mode, started_at, last_seen_at, metrics)
+			VALUES (?, ?, ?, ?, ?, datetime(CURRENT_TIMESTAMP, ?), CURRENT_TIMESTAMP, ?)
+			ON CONFLICT(instance_id) DO UPDATE SET hostname=excluded.hostname, addr=excluded.addr,
+				pid=excluded.pid, mode=excluded.mode, last_seen_at=CURRENT_TIMESTAMP, metrics=excluded.metrics`,
+			InstanceID(), host, addr, os.Getpid(), mode, fmt.Sprintf("-%d seconds", uptimeSec), string(metricsJSON))
+	}
+	if execErr != nil {
+		// 管理库不可用或表缺失时静默跳过，不影响主流程
+		return
+	}
+}
+
+func removeInstanceHeartbeat() {
+	db := dbaccess.GetOrNil()
+	if db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = db.ExecContext(ctx, "DELETE FROM t_instance_heartbeat WHERE instance_id = ?", InstanceID())
+}
+
+func cleanupExpiredHeartbeats() {
+	db := dbaccess.GetOrNil()
+	if db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var query string
+	switch db.DriverName() {
+	case "mysql", "mariadb":
+		query = "DELETE FROM t_instance_heartbeat WHERE last_seen_at < DATE_SUB(NOW(), INTERVAL 24 HOUR)"
+	case "oracle":
+		query = "DELETE FROM t_instance_heartbeat WHERE last_seen_at < SYSTIMESTAMP - INTERVAL '24' HOUR"
+	default:
+		query = "DELETE FROM t_instance_heartbeat WHERE last_seen_at < datetime(CURRENT_TIMESTAMP, '-24 hours')"
+	}
+	if _, err := db.ExecContext(ctx, query); err != nil && !dberr.IsTableNotExist(err) {
+		return
+	}
+}
+
+// flexTime 兼容扫描各驱动返回的 time.Time / string / []byte 时间值。
+// 无时区字符串按 UTC 解析（SQLite CURRENT_TIMESTAMP 为 UTC）；对同一管理库同一驱动的
+// 时间值比较（dbNow/lastSeen/started）使用一致解析口径即可得到正确差值。
+type flexTime struct {
+	Time  time.Time
+	Valid bool
+}
+
+func (t *flexTime) Scan(src any) error {
+	t.Time = time.Time{}
+	t.Valid = false
+	if src == nil {
+		return nil
+	}
+	switch v := src.(type) {
+	case time.Time:
+		t.Time = v
+		t.Valid = true
+		return nil
+	case string:
+		return t.parse(v)
+	case []byte:
+		return t.parse(string(v))
+	default:
+		return fmt.Errorf("flexTime: unsupported type %T", src)
+	}
+}
+
+func (t *flexTime) parse(s string) error {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05.999999999 -0700 MST",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		if tm, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+			t.Time = tm
+			t.Valid = true
+			return nil
+		}
+	}
+	return nil
+}
+
+// parseAnyDBTime 将查询返回的数据库当前时间值解析为 time.Time。
+func parseAnyDBTime(v any) (time.Time, bool) {
+	var ft flexTime
+	if err := ft.Scan(v); err != nil {
+		return time.Time{}, false
+	}
+	return ft.Time, ft.Valid
+}
+
+type heartbeatRow struct {
+	InstanceID string   `db:"instance_id"`
+	Hostname   string   `db:"hostname"`
+	Addr       string   `db:"addr"`
+	PID        int      `db:"pid"`
+	Mode       string   `db:"mode"`
+	StartedAt  flexTime `db:"started_at"`
+	LastSeenAt flexTime `db:"last_seen_at"`
+	Metrics    string   `db:"metrics"`
+	Online     int      `db:"online"`
+}
+
+// SnapshotInstance 概览接口返回的实例信息（不含版本字段）。
+type SnapshotInstance struct {
+	InstanceID    string              `json:"instanceId"`
+	Hostname      string              `json:"hostname"`
+	Addr          string              `json:"addr"`
+	PID           int                 `json:"pid"`
+	Mode          string              `json:"mode"`
+	IsCurrent     bool                `json:"isCurrent"`
+	Online        bool                `json:"online"`
+	StartedAt     string              `json:"startedAt"`
+	LastSeenAt    string              `json:"lastSeenAt"`
+	UptimeSeconds int64               `json:"uptimeSeconds"`
+	Metrics       sysmetrics.Snapshot `json:"metrics"`
+}
+
+func dbNowAndThreshold(driver string) (nowExpr, thresholdExpr string) {
+	switch driver {
+	case "mysql", "mariadb":
+		return "NOW()", "DATE_SUB(NOW(), INTERVAL 30 SECOND)"
+	case "oracle":
+		return "SYSTIMESTAMP", "SYSTIMESTAMP - INTERVAL '30' SECOND"
+	default:
+		return "CURRENT_TIMESTAMP", "datetime(CURRENT_TIMESTAMP, '-30 seconds')"
+	}
+}
+
+// loadHeartbeatInstances 读取全部心跳行并换算为本地时间视角的快照（在线判定在 SQL 侧按管理库时间完成）。
+func loadHeartbeatInstances() []SnapshotInstance {
+	db := dbaccess.GetOrNil()
+	if db == nil {
+		return nil
+	}
+	driver := db.DriverName()
+	nowExpr, thresholdExpr := dbNowAndThreshold(driver)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	var nowVal any
+	if err := db.GetContext(ctx, &nowVal, "SELECT "+nowExpr); err != nil {
+		return nil
+	}
+	dbNow, ok := parseAnyDBTime(nowVal)
+	if !ok {
+		dbNow = time.Now()
+	}
+
+	query := fmt.Sprintf(`SELECT instance_id, COALESCE(hostname, '') AS hostname, COALESCE(addr, '') AS addr,
+		COALESCE(pid, 0) AS pid, COALESCE(mode, '') AS mode, started_at, last_seen_at,
+		COALESCE(metrics, '') AS metrics,
+		CASE WHEN last_seen_at >= %s THEN 1 ELSE 0 END AS online
+		FROM %s`, thresholdExpr, instanceHeartbeatTable)
+	var rows []heartbeatRow
+	if err := db.SelectContext(ctx, &rows, query); err != nil {
+		return nil
+	}
+
+	localNow := time.Now()
+	instances := make([]SnapshotInstance, 0, len(rows))
+	for _, row := range rows {
+		online := row.Online > 0
+		lastSeen := row.LastSeenAt.Time
+		if !row.LastSeenAt.Valid {
+			lastSeen = dbNow
+		}
+		started := row.StartedAt.Time
+		if !row.StartedAt.Valid {
+			started = lastSeen
+		}
+		age := dbNow.Sub(lastSeen)
+		if age < 0 {
+			age = 0
+		}
+		baseUptime := lastSeen.Sub(started)
+		if baseUptime < 0 {
+			baseUptime = 0
+		}
+		uptime := baseUptime
+		lastSeenLocal := localNow.Add(-age)
+		if online {
+			uptime = baseUptime + age
+			lastSeenLocal = localNow
+		}
+		startedLocal := localNow.Add(-uptime)
+
+		var metrics sysmetrics.Snapshot
+		if row.Metrics != "" {
+			_ = json.Unmarshal([]byte(row.Metrics), &metrics)
+		}
+
+		instances = append(instances, SnapshotInstance{
+			InstanceID:    row.InstanceID,
+			Hostname:      row.Hostname,
+			Addr:          row.Addr,
+			PID:           row.PID,
+			Mode:          row.Mode,
+			IsCurrent:     false,
+			Online:        online,
+			StartedAt:     startedLocal.Format(time.RFC3339),
+			LastSeenAt:    lastSeenLocal.Format(time.RFC3339),
+			UptimeSeconds: int64(uptime.Seconds()),
+			Metrics:       metrics,
+		})
+	}
+	return instances
+}
+
+// buildCurrentInstanceSnapshot 基于本进程内存构造当前实例快照（管理库不可用时仍可返回）。
+func buildCurrentInstanceSnapshot() SnapshotInstance {
+	now := time.Now()
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "instance"
+	}
+	uptime := int64(time.Since(processStartTime).Seconds())
+	if uptime < 0 {
+		uptime = 0
+	}
+	return SnapshotInstance{
+		InstanceID:    InstanceID(),
+		Hostname:      host,
+		Addr:          getInstanceAddr(),
+		PID:           os.Getpid(),
+		Mode:          CurrentInstanceMode(),
+		IsCurrent:     true,
+		Online:        true,
+		StartedAt:     processStartTime.Format(time.RFC3339),
+		LastSeenAt:    now.Format(time.RFC3339),
+		UptimeSeconds: uptime,
+		Metrics:       sysmetrics.Current(),
+	}
+}

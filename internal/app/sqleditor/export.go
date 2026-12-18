@@ -184,7 +184,7 @@ func queryAndWrite(w http.ResponseWriter, r *http.Request, table, schema string,
 		return
 	}
 	// 整表导出会落盘全量数据，必须留痕（谁在何时导出了哪张表）
-	exportOp := audit.OpFromContext(r, "export", "exportXlsxTable", "SELECT", "medium")
+	exportOp := audit.OpFromContext(r, "export", "exportXlsxTable", "EXPORT", "medium")
 	exportOp.ConnID = connId
 	exportOp.SchemaName = schema
 	exportOp.Detail = "table=" + table
@@ -235,7 +235,7 @@ func ExportXlsxBySql(w http.ResponseWriter, r *http.Request) {
 
 	// 响应头由 queryAndWriteBySql 在数据就绪后写入，避免失败时污染 xlsx 流
 	// 按 SQL 导出会落盘任意查询结果集：按真实终态记录（SQL 文本落库前统一脱敏）
-	exportOp := audit.OpFromContext(r, "export", "exportXlsxBySql", "SELECT", "medium")
+	exportOp := audit.OpFromContext(r, "export", "exportXlsxBySql", "EXPORT", "medium")
 	exportOp.ConnID = connId
 	exportOp.SchemaName = schema
 	exportOp.Detail = sqlStr

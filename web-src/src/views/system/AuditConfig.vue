@@ -32,12 +32,12 @@
 
       <el-form-item label="写操作 (INSERT/UPDATE/DELETE)">
         <el-switch v-model="config.recordWrite" :disabled="!config.enabled" active-text="记录" inactive-text="不记录" />
-        <span class="desc">包括 INSERT、UPDATE、DELETE、IMPORT 等写操作</span>
+        <span class="desc">包括 INSERT、UPDATE、DELETE、IMPORT、数据同步（SYNC）、AI 文件写入等写操作</span>
       </el-form-item>
 
       <el-form-item label="高风险操作 (DROP/ALTER)">
         <el-switch v-model="config.recordDangerous" :disabled="!config.enabled" active-text="记录" inactive-text="不记录" />
-        <span class="desc">包括 DROP、TRUNCATE、ALTER、CREATE 等结构变更操作</span>
+        <span class="desc">包括 DROP、TRUNCATE、ALTER、CREATE、表结构变更（DDL）、备份恢复、权限与库账号变更、AI 命令执行与代码生成等高风险操作</span>
       </el-form-item>
 
       <el-divider content-position="left">风险等级控制</el-divider>
@@ -85,6 +85,7 @@ const defaultConfig = {
 const config = reactive({ ...defaultConfig })
 const loading = ref(false)
 const saving = ref(false)
+const isRemote = sessionStorage.getItem('isRemote') === 'true'
 
 async function loadConfig() {
   loading.value = true
@@ -102,7 +103,9 @@ async function saveConfig() {
   saving.value = true
   try {
     await saveAuditConfig(config)
-    ElMessage.success('审计配置已保存')
+    ElMessage.success(isRemote ? '审计配置已保存，所有实例将在数秒内生效' : '审计配置已保存')
+    // 保存成功后重新拉取最新值（多实例并发编辑 last-write-wins）
+    await loadConfig()
   } catch (e) {
     console.error('[AuditConfig] 保存配置失败:', e)
     ElMessage.error('保存配置失败')

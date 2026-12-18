@@ -24,7 +24,7 @@
     >
       <span class="conn-dot" :style="{ background: colorOf(conn.id) }"></span>
       <span class="conn-name">{{ conn.name || conn.id }}</span>
-      <span class="conn-dbtype">{{ conn.dbType }}</span>
+      <span class="conn-dbtype">{{ dbTypeLabel(conn.dbType) }}</span>
       <el-icon v-if="isPinned(conn.id)" class="conn-star" :size="12"><StarFilled /></el-icon>
     </div>
     <div v-if="hoverList.length === 0" class="conn-hint">暂无可用连接</div>
@@ -68,7 +68,7 @@
           >
             <span class="conn-dot" :style="{ background: colorOf(conn.id) }"></span>
             <span class="conn-name">{{ conn.name || conn.id }}</span>
-            <span class="conn-meta">{{ conn.dbType }}<template v-if="conn.dirName"> · {{ conn.dirName }}</template></span>
+            <span class="conn-meta">{{ dbTypeLabel(conn.dbType) }}<template v-if="conn.dirName"> · {{ conn.dirName }}</template></span>
             <button
               class="switcher-star is-pinned"
               :aria-label="`取消置顶 ${conn.name || conn.id}`"
@@ -95,7 +95,7 @@
             >
               <span class="conn-dot" :style="{ background: colorOf(conn.id) }"></span>
               <span class="conn-name">{{ conn.name || conn.id }}</span>
-              <span class="conn-meta">{{ conn.dbType }}</span>
+              <span class="conn-meta">{{ dbTypeLabel(conn.dbType) }}</span>
               <button
                 class="switcher-star"
                 :class="{ 'is-pinned': isPinned(conn.id) }"
@@ -112,21 +112,16 @@
           {{ keyword.trim() ? '没有匹配的连接' : '暂无可用的连接' }}
         </div>
       </div>
-      <div class="switcher-footer">
-        <button type="button" class="switcher-manage" @click="$emit('manage')">
-          <el-icon :size="14"><Setting /></el-icon>
-          <span>管理连接（跳转系统设置）</span>
-        </button>
-      </div>
     </div>
   </template>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
-import { Search, Setting, Star, StarFilled } from '@element-plus/icons-vue'
+import { Search, Star, StarFilled } from '@element-plus/icons-vue'
 import { useTheme } from '@/utils/useTheme'
 import { connectionColor } from '../utils/connectionColor'
+import { dbTypeLabel } from '@/utils/dbType'
 import type { ClassicalConnection } from '../composables/useClassicalWorkspace'
 
 const props = withDefaults(defineProps<{
@@ -148,7 +143,6 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   select: [connId: string]
   togglePin: [connId: string]
-  manage: []
   close: []
   'panel-enter': []
   'panel-leave': []
@@ -174,7 +168,7 @@ const fullStyle = computed(() => ({
 }))
 
 function connTooltip(conn: ClassicalConnection) {
-  return [conn.name || conn.id, conn.dbType, conn.host].filter(Boolean).join(' · ')
+  return [conn.name || conn.id, dbTypeLabel(conn.dbType), conn.host].filter(Boolean).join(' · ')
 }
 
 const orderedConnections = computed<ClassicalConnection[]>(() => {
@@ -453,32 +447,5 @@ onBeforeUnmount(() => {
   text-align: center;
   font-size: 12px;
   color: var(--text-tertiary);
-}
-
-.switcher-footer {
-  border-top: 1px solid var(--border-secondary);
-  padding: 6px;
-}
-
-.switcher-manage {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  height: 30px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-  text-align: left;
-}
-
-.switcher-manage:hover,
-.switcher-manage:focus-visible {
-  background: var(--bg-hover);
-  color: var(--accent-color);
 }
 </style>

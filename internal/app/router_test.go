@@ -11,10 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"websql/internal/app/system"
 	"websql/internal/config"
+	"websql/internal/pkg/dbaccess"
 	"websql/internal/pkg/httpx"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jmoiron/sqlx"
 )
 
 func withConfig(t *testing.T, cfg *config.Config) {
@@ -101,6 +104,44 @@ func TestNotFoundAndMethodNotAllowedPropagateToSPA(t *testing.T) {
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/only-get", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
 		t.Errorf("正常路由响应异常，实际 code=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+// TestAdminOverviewRequiresAdminInRemoteMode 远程模式下非管理员访问 /api/admin/overview 返回 403。
+func TestAdminOverviewRequiresAdminInRemoteMode(t *testing.T) {
+	cfg, err := config.ParseFromBytes([]byte(`{"isRemote":true}`))
+	if err != nil {
+		t.Fatalf("解析测试配置失败：%v", err)
+	}
+	withConfig(t, cfg)
+
+	// 管理员校验会查询角色表，需先注入最小管理库避免 Get() panic
+	db, err := sqlx.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("打开测试库失败：%v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE t_role (id TEXT PRIMARY KEY, name TEXT, allow_modify INTEGER, ai_allow_modify INTEGER, is_builtin INTEGER, is_admin INTEGER)`); err != nil {
+		t.Fatalf("建表失败：%v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE t_user_role (id TEXT PRIMARY KEY, user_id TEXT, role_id TEXT)`); err != nil {
+		t.Fatalf("建表失败：%v", err)
+	}
+	dbaccess.Init(db)
+	t.Cleanup(func() {
+		dbaccess.Init(nil)
+		_ = db.Close()
+	})
+
+	r := chi.NewRouter()
+	r.Group(func(r chi.Router) {
+		r.Use(requireAdmin)
+		r.Get("/api/admin/overview", system.GetAdminOverviewHandler)
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/overview", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("非管理员访问应返回 403，实际 code=%d body=%q", rec.Code, rec.Body.String())
 	}
 }
 

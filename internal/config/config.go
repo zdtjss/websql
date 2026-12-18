@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	logutils "websql/internal/logger"
@@ -42,6 +44,20 @@ func Get() *Config {
 func IsLocalMode() bool {
 	cfg := Get()
 	return cfg != nil && (!cfg.IsRemote || cfg.IsDesktop)
+}
+
+// ValidateRedisAddr 校验 Redis 地址是否为合法的 host:port（端口需为 1-65535）。
+func ValidateRedisAddr(addr string) error {
+	addr = strings.TrimSpace(addr)
+	_, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("Redis 地址 %q 格式错误，应为 host:port，例如 127.0.0.1:6379", addr)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("Redis 地址 %q 端口无效，应为 1-65535", addr)
+	}
+	return nil
 }
 
 func ReadConfig() *Config {

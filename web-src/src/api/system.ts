@@ -129,9 +129,6 @@ export interface EffectivePermission {
 export interface SystemConfig {
   outterUser?: string
   selectedModelId?: string
-  redisAddr?: string
-  redisPassword?: string
-  redisDB?: number
   defaultHomepage?: string
   allowedIP?: string[] | string
   aiModelList?: AIModel[]
@@ -153,8 +150,12 @@ export interface SaveAIModelParams {
   model: string
   apiKey?: string
   temperature?: number
+  frequencyPenalty?: number
+  presencePenalty?: number
   maxContextTokens?: number
   enableThinking?: boolean
+  /** 模型能力配置：undefined=自动推断；数组=显式配置（空数组=仅文本） */
+  capabilities?: string[]
 }
 
 /** 审计日志查询参数 */

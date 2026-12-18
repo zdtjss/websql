@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -45,9 +46,6 @@ type SystemConfigAll struct {
 	SelectedModelId string        `json:"selectedModelId"`
 	OutterUser      string        `json:"outterUser"`
 	AllowedIP       []string      `json:"allowedIP"`
-	RedisAddr       string        `json:"redisAddr"`
-	RedisPassword   string        `json:"redisPassword"`
-	RedisDB         int           `json:"redisDB"`
 	DefaultHomepage string        `json:"defaultHomepage"`
 	// AI 权限策略：指针用于区分「未提交」与显式关闭/设置。
 	RoleCapabilityVersion *int  `json:"roleCapabilityVersion,omitempty"`
@@ -150,40 +148,13 @@ func notifySystemConfigChanged(key string) {
 	}
 }
 
+// SaveSystemConfig 保存单条系统配置（统一走事务 + 配置修订号递增 + 本实例立即刷新）。
 func SaveSystemConfig(cfg *SystemConfigSave) {
-	existCfg := GetSystemConfigByKey(cfg.ConfigKey)
-	db := dbaccess.Get()
-
-	if existCfg == nil {
-		cfg.Id = idgen.RandomStr()
-		_, err := db.Exec("insert into t_system_config (id, config_key, config_value, config_type, remark) values (?, ?, ?, ?, ?)",
-			cfg.Id, cfg.ConfigKey, cfg.ConfigValue, cfg.ConfigType, cfg.Remark)
-		if err != nil {
-			if dberr.IsUniqueConstraint(err) {
-				existCfg = GetSystemConfigByKey(cfg.ConfigKey)
-				if existCfg != nil {
-					_, err := db.Exec("update t_system_config set config_value = ?, config_type = ?, remark = ?, update_time = ? where id = ?",
-						cfg.ConfigValue, cfg.ConfigType, cfg.Remark, time.Now(), existCfg.Id)
-					if err != nil {
-						log.Printf("[SaveSystemConfig] 更新配置失败: %v", err)
-						return
-					}
-					notifySystemConfigChanged(cfg.ConfigKey)
-					return
-				}
-			}
-			log.Printf("[SaveSystemConfig] 插入配置失败: %v", err)
-			return
-		}
-		notifySystemConfigChanged(cfg.ConfigKey)
-	} else {
-		_, err := db.Exec("update t_system_config set config_value = ?, config_type = ?, remark = ?, update_time = ? where id = ?",
-			cfg.ConfigValue, cfg.ConfigType, cfg.Remark, time.Now(), existCfg.Id)
-		if err != nil {
-			log.Printf("[SaveSystemConfig] 更新配置失败: %v", err)
-			return
-		}
-		notifySystemConfigChanged(cfg.ConfigKey)
+	if cfg == nil {
+		return
+	}
+	if err := SaveSystemConfigs([]*SystemConfigSave{cfg}); err != nil {
+		log.Printf("[SaveSystemConfig] 保存配置失败: key=%s err=%v", cfg.ConfigKey, err)
 	}
 }
 
@@ -286,9 +257,11 @@ func SaveAIConfigToDB(cfg AIConfig) {
 		})
 	}
 
-	for _, c := range configs {
-		SaveSystemConfig(&c)
+	batch := make([]*SystemConfigSave, 0, len(configs))
+	for i := range configs {
+		batch = append(batch, &configs[i])
 	}
+	_ = SaveSystemConfigs(batch)
 }
 
 func GetOutterUserFromDB() string {
@@ -490,6 +463,10 @@ func GetModelConfigByID(modelID string) *AIConfig {
 }
 
 func GetSystemConfig(w http.ResponseWriter, r *http.Request) {
+	// 完整系统配置（可能包含敏感配置项）仅管理员可读
+	if !admin.CheckAdminPower(w, r) {
+		return
+	}
 	configType := httpx.Query(r, "type")
 	configs := ListSystemConfig(configType)
 	response.WriteOK(w, configs)
@@ -505,18 +482,16 @@ func GetPublicConfigHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetAllSystemConfigHandler(w http.ResponseWriter, r *http.Request) {
+	// 返回含 AI apiKey 的完整配置，必须仅管理员可读（最高优先级收口）
+	if !admin.CheckAdminPower(w, r) {
+		return
+	}
 	logger.PrintErr(errors.New("开始获取所有系统配置"))
 
 	cfg := &SystemConfigAll{
 		OutterUser:      GetSystemConfigValue("system.outterUser"),
 		SelectedModelId: GetSystemConfigValue("ai.selectedModelId"),
-		RedisAddr:       GetSystemConfigValue("system.redisAddr"),
-		RedisPassword:   GetSystemConfigValue("system.redisPassword"),
 		DefaultHomepage: GetSystemConfigValue("system.defaultHomepage"),
-	}
-	redisDBStr := GetSystemConfigValue("system.redisDB")
-	if redisDBStr != "" {
-		fmt.Sscanf(redisDBStr, "%d", &cfg.RedisDB)
 	}
 
 	modelListJSON := GetSystemConfigValue("ai.modelList")
@@ -610,11 +585,9 @@ func MigrateLegacyAIConfig() {
 		IsDefault:      true,
 	}}
 	migratedJSON, _ := json.Marshal(migrated)
-	SaveSystemConfig(&SystemConfigSave{
-		ConfigKey: "ai.modelList", ConfigValue: string(migratedJSON), ConfigType: "ai", Remark: "AI 模型配置列表",
-	})
-	SaveSystemConfig(&SystemConfigSave{
-		ConfigKey: "ai.selectedModelId", ConfigValue: migrated[0].Id, ConfigType: "ai", Remark: "当前选中的模型ID",
+	_ = SaveSystemConfigs([]*SystemConfigSave{
+		{ConfigKey: "ai.modelList", ConfigValue: string(migratedJSON), ConfigType: "ai", Remark: "AI 模型配置列表"},
+		{ConfigKey: "ai.selectedModelId", ConfigValue: migrated[0].Id, ConfigType: "ai", Remark: "当前选中的模型ID"},
 	})
 	if db := dbaccess.Get(); db != nil {
 		db.Exec("DELETE FROM t_system_config WHERE config_key IN ('ai.provider', 'ai.baseUrl', 'ai.model', 'ai.apiKey', 'ai.temperature', 'ai.enableThinking')")
@@ -622,64 +595,77 @@ func MigrateLegacyAIConfig() {
 	logger.PrintErr(errors.New("已将旧 AI 配置迁移到模型列表"))
 }
 
+// systemConfigAllUpdate 部分更新请求：指针字段区分「未提交」与「显式置空」，
+// 供各设置卡片只保存自己的字段，避免整页覆盖其他配置（多实例并发编辑 last-write-wins）。
+type systemConfigAllUpdate struct {
+	AIModelList           *[]AIModelItem `json:"aiModelList"`
+	SelectedModelId       *string        `json:"selectedModelId"`
+	OutterUser            *string        `json:"outterUser"`
+	AllowedIP             *[]string      `json:"allowedIP"`
+	DefaultHomepage       *string        `json:"defaultHomepage"`
+	RoleCapabilityVersion *int           `json:"roleCapabilityVersion"`
+	AIPolicyEnforce       *bool          `json:"aiPolicyEnforce"`
+}
+
 func SaveAllSystemConfigHandler(w http.ResponseWriter, r *http.Request) {
 	if !admin.CheckAdminPower(w, r) {
 		return
 	}
-	cfg := &SystemConfigAll{}
+	cfg := &systemConfigAllUpdate{}
 	if err := jsonutil.UnmarshalJson(r.Body, cfg); err != nil {
 		response.WriteErr(w, http.StatusOK, 400, "请求参数解析失败")
 		return
 	}
 
-	modelListJSON, _ := json.Marshal(cfg.AIModelList)
-	SaveSystemConfig(&SystemConfigSave{
-		ConfigKey: "ai.modelList", ConfigValue: string(modelListJSON), ConfigType: "ai", Remark: "AI 模型配置列表",
-	})
-
-	SaveSystemConfig(&SystemConfigSave{
-		ConfigKey: "ai.selectedModelId", ConfigValue: cfg.SelectedModelId, ConfigType: "ai", Remark: "当前选中的模型ID",
-	})
-
-	SaveSystemConfig(&SystemConfigSave{
-		ConfigKey: "system.outterUser", ConfigValue: cfg.OutterUser, ConfigType: "system", Remark: "外部用户认证接口 URL",
-	})
-
-	ipJSON, _ := json.Marshal(normalizeAllowedIPs(cfg.AllowedIP))
-	SaveSystemConfig(&SystemConfigSave{
-		ConfigKey: "system.allowedIP", ConfigValue: string(ipJSON), ConfigType: "system", Remark: "允许的 IP 地址列表",
-	})
-
-	SaveSystemConfig(&SystemConfigSave{
-		ConfigKey: "system.redisAddr", ConfigValue: cfg.RedisAddr, ConfigType: "system", Remark: "Redis 地址",
-	})
-	SaveSystemConfig(&SystemConfigSave{
-		ConfigKey: "system.redisPassword", ConfigValue: cfg.RedisPassword, ConfigType: "system", Remark: "Redis 密码",
-	})
-	SaveSystemConfig(&SystemConfigSave{
-		ConfigKey: "system.redisDB", ConfigValue: fmt.Sprintf("%d", cfg.RedisDB), ConfigType: "system", Remark: "Redis 数据库编号",
-	})
-
-	SaveSystemConfig(&SystemConfigSave{
-		ConfigKey: "system.defaultHomepage", ConfigValue: cfg.DefaultHomepage, ConfigType: "system", Remark: "默认首页",
-	})
-
-	// AI 权限策略：仅显式提交时写入，避免旧前端回传空对象把开关重置。
+	batch := make([]*SystemConfigSave, 0, 7)
+	if cfg.AIModelList != nil {
+		modelListJSON, _ := json.Marshal(*cfg.AIModelList)
+		batch = append(batch, &SystemConfigSave{
+			ConfigKey: "ai.modelList", ConfigValue: string(modelListJSON), ConfigType: "ai", Remark: "AI 模型配置列表",
+		})
+	}
+	if cfg.SelectedModelId != nil {
+		batch = append(batch, &SystemConfigSave{
+			ConfigKey: "ai.selectedModelId", ConfigValue: *cfg.SelectedModelId, ConfigType: "ai", Remark: "当前选中的模型ID",
+		})
+	}
+	if cfg.OutterUser != nil {
+		batch = append(batch, &SystemConfigSave{
+			ConfigKey: "system.outterUser", ConfigValue: *cfg.OutterUser, ConfigType: "system", Remark: "外部用户认证接口 URL",
+		})
+	}
+	if cfg.AllowedIP != nil {
+		ipJSON, _ := json.Marshal(normalizeAllowedIPs(*cfg.AllowedIP))
+		batch = append(batch, &SystemConfigSave{
+			ConfigKey: "system.allowedIP", ConfigValue: string(ipJSON), ConfigType: "system", Remark: "允许的 IP 地址列表",
+		})
+	}
+	if cfg.DefaultHomepage != nil {
+		batch = append(batch, &SystemConfigSave{
+			ConfigKey: "system.defaultHomepage", ConfigValue: *cfg.DefaultHomepage, ConfigType: "system", Remark: "默认首页",
+		})
+	}
 	if cfg.RoleCapabilityVersion != nil {
 		v := *cfg.RoleCapabilityVersion
 		if v < 1 {
 			v = 1
 		}
-		SaveSystemConfig(&SystemConfigSave{
+		batch = append(batch, &SystemConfigSave{
 			ConfigKey: admin.RoleCapabilityVersionKey, ConfigValue: fmt.Sprintf("%d", v), ConfigType: "ai", Remark: "角色能力版本",
 		})
 	}
 	if cfg.AIPolicyEnforce != nil {
-		SaveSystemConfig(&SystemConfigSave{
+		batch = append(batch, &SystemConfigSave{
 			ConfigKey: admin.AIPolicyEnforceKey, ConfigValue: fmt.Sprintf("%t", *cfg.AIPolicyEnforce), ConfigType: "ai", Remark: "AI 写双门槛是否已生效",
 		})
 	}
 
+	if len(batch) > 0 {
+		if err := SaveSystemConfigs(batch); err != nil {
+			response.WriteErr(w, http.StatusOK, 500, "保存配置失败")
+			return
+		}
+	}
 	response.WriteOK(w, "")
 }
 
@@ -728,6 +714,9 @@ func SaveAIConfigHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetOutterUserHandler(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
+		return
+	}
 	url := GetOutterUserFromDB()
 	response.WriteOK(w, map[string]string{"outterUser": url})
 }
@@ -748,6 +737,9 @@ func SaveOutterUserHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetAllowedIPHandler(w http.ResponseWriter, r *http.Request) {
+	if !admin.CheckAdminPower(w, r) {
+		return
+	}
 	ips := GetAllowedIPFromDB()
 	response.WriteOK(w, map[string][]string{"allowedIP": ips})
 }
@@ -768,13 +760,32 @@ func SaveAllowedIPHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestOutterUserHandler(w http.ResponseWriter, r *http.Request) {
-	url := GetOutterUserFromDB()
-	if url == "" {
+	if !admin.CheckAdminPower(w, r) {
+		return
+	}
+	targetURL := GetOutterUserFromDB()
+	// 优先测试请求体提供的地址（便于测试未保存的表单草稿）；未提供时回退到已保存配置
+	if r.Body != nil {
+		if body, err := io.ReadAll(io.LimitReader(r.Body, 64*1024)); err == nil && len(body) > 0 {
+			var req struct {
+				URL string `json:"url"`
+			}
+			if json.Unmarshal(body, &req) == nil && strings.TrimSpace(req.URL) != "" {
+				targetURL = strings.TrimSpace(req.URL)
+			}
+		}
+	}
+	if targetURL == "" {
 		response.WriteErr(w, http.StatusOK, 400, "未配置外部用户认证接口")
 		return
 	}
+	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+		response.WriteErr(w, http.StatusOK, 400, "认证接口地址需以 http:// 或 https:// 开头")
+		return
+	}
 
-	resp, err := http.Get(url)
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(targetURL)
 	if err != nil {
 		logger.PrintErr(err)
 		response.WriteErr(w, http.StatusOK, 500, "接口调用失败，请检查网络和配置")
@@ -876,19 +887,25 @@ func DeleteAIModelHandler(w http.ResponseWriter, r *http.Request) {
 			newList = append(newList, m)
 		}
 	}
-	saveModelListToDB(newList)
+	modelListJSON, _ := json.Marshal(newList)
+	batch := []*SystemConfigSave{{
+		ConfigKey: "ai.modelList", ConfigValue: string(modelListJSON), ConfigType: "ai", Remark: "AI 模型配置列表",
+	}}
 
 	// 如果删除的是当前选中的模型，自动选中第一个
 	selectedId := GetSystemConfigValue("ai.selectedModelId")
-	if selectedId == req.Id && len(newList) > 0 {
-		SaveSystemConfig(&SystemConfigSave{
-			ConfigKey: "ai.selectedModelId", ConfigValue: newList[0].Id, ConfigType: "ai", Remark: "当前选中的模型ID",
+	if selectedId == req.Id {
+		nextSelected := ""
+		if len(newList) > 0 {
+			nextSelected = newList[0].Id
+		}
+		batch = append(batch, &SystemConfigSave{
+			ConfigKey: "ai.selectedModelId", ConfigValue: nextSelected, ConfigType: "ai", Remark: "当前选中的模型ID",
 		})
-		LoadSystemConfigToMemory()
-	} else if selectedId == req.Id {
-		SaveSystemConfig(&SystemConfigSave{
-			ConfigKey: "ai.selectedModelId", ConfigValue: "", ConfigType: "ai", Remark: "当前选中的模型ID",
-		})
+	}
+	if err := SaveSystemConfigs(batch); err != nil {
+		response.WriteErr(w, http.StatusOK, 500, "删除模型失败")
+		return
 	}
 
 	response.WriteOK(w, "")
@@ -913,7 +930,6 @@ func SelectAIModelHandler(w http.ResponseWriter, r *http.Request) {
 	SaveSystemConfig(&SystemConfigSave{
 		ConfigKey: "ai.selectedModelId", ConfigValue: req.Id, ConfigType: "ai", Remark: "当前选中的模型ID",
 	})
-	LoadSystemConfigToMemory()
 	response.WriteOK(w, "")
 }
 

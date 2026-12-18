@@ -2,13 +2,13 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"strings"
 	"sync"
 	"time"
 
 	"websql/internal/config"
-	"websql/internal/pkg/safego"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -20,44 +20,34 @@ var (
 	ctx        = context.Background()
 )
 
-// InitRedis 初始化 Redis；失败时保持本地缓存可用，并在后台周期性重试。
+// InitRedis 初始化远程模式的 Redis 连接。
 //
-// 关键约束：Redis 不可达不能让启动流程长时间阻塞——进程必须优先完成监听，
-// 会话/权限缓存按本地模式工作，恢复后自动切回 Redis。
-func InitRedis(cfg *config.Config) {
+// 语义：
+//   - 未配置 Redis 地址：仅打印提示并返回 nil，后续缓存读写走本地内存；
+//   - 地址格式非法或 Ping 失败：返回错误，由调用方决定是否中止启动。
+func InitRedis(cfg *config.Config) error {
 	if cfg == nil || strings.TrimSpace(cfg.Redis.Addr) == "" {
-		return
+		log.Println("[Redis] 未配置 Redis 地址，将使用本地缓存（多实例部署时登录会话与权限缓存不共享）")
+		return nil
 	}
-	if tryInitRedis(cfg) {
-		return
+	if err := config.ValidateRedisAddr(cfg.Redis.Addr); err != nil {
+		return fmt.Errorf("Redis 配置非法: %w", err)
 	}
-	safego.GoWithName("redis-retry", func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		for range ticker.C {
-			if tryInitRedis(cfg) {
-				return
-			}
-		}
-	})
-}
-
-func tryInitRedis(cfg *config.Config) bool {
+	addr := strings.TrimSpace(cfg.Redis.Addr)
 	client := redis.NewClient(&redis.Options{
-		Addr:         cfg.Redis.Addr,
+		Addr:         addr,
 		Password:     cfg.Redis.Password,
 		DB:           cfg.Redis.DB,
 		DialTimeout:  2 * time.Second,
 		ReadTimeout:  2 * time.Second,
 		WriteTimeout: 2 * time.Second,
-		MaxRetries:   0,
+		MaxRetries:   -1, // 关闭客户端重试，连接失败立即返回错误
 	})
-	pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if err := client.Ping(pingCtx).Err(); err != nil {
-		log.Printf("Redis 连接失败,err:%s，Redis 功能将不可用（本地缓存继续工作，30s 后重试）\n", err.Error())
 		_ = client.Close()
-		return false
+		return fmt.Errorf("Redis 连接失败(addr=%s): %w", addr, err)
 	}
 	redisMu.Lock()
 	old := RDB
@@ -67,8 +57,8 @@ func tryInitRedis(cfg *config.Config) bool {
 	if old != nil {
 		_ = old.Close()
 	}
-	log.Println("Redis 连接成功")
-	return true
+	log.Printf("[Redis] 连接成功 addr=%s db=%d", addr, cfg.Redis.DB)
+	return nil
 }
 
 // currentRedis 返回可用的 Redis 客户端；不可用时返回 nil，调用方走本地缓存。

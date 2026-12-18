@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -32,6 +31,7 @@ import (
 	"websql/internal/pkg/crypto"
 	"websql/internal/pkg/safego"
 	"websql/internal/store"
+	"websql/internal/sysmetrics"
 	"websql/internal/version"
 
 	"github.com/go-chi/chi/v5"
@@ -129,6 +129,13 @@ func main() {
 		}
 	}
 
+	// 远程模式 Redis：未配置仅提示并降级本地缓存；地址非法或连接失败直接拒绝启动。
+	if config.Get().IsRemote {
+		if err := store.InitRedis(config.Get()); err != nil {
+			log.Fatalf("[Main] Redis 初始化失败，服务拒绝启动: %v", err)
+		}
+	}
+
 	audit.GetAuditService()
 	audit.StartAuditLogCleaner()
 
@@ -139,6 +146,11 @@ func main() {
 
 	// 初始化应用基础设施（注入管理库 DB、启动显式生命周期任务）
 	app.Init(mngtDB)
+
+	// 指标采集器与多实例心跳：管理库与配置就绪后启动，退出时由 app.Close 清理本实例记录
+	system.SetInstanceAddr(":" + *port)
+	sysmetrics.Start()
+	system.StartInstanceHeartbeat()
 
 	// 启动时完成旧版扁平 AI 配置迁移（GET 接口保持只读）
 	system.MigrateLegacyAIConfig()
@@ -162,14 +174,6 @@ func main() {
 
 	// 启动服务
 	safego.GoWithName("http-server", func() { startServer(server, isHttps, port) })
-
-	// Redis 初始化放到监听启动之后：不可达地址不能阻塞端口监听，
-	// 失败时自动降级本地缓存并后台重试。
-	if config.Get().IsRemote && strings.TrimSpace(config.Get().Redis.Addr) != "" {
-		safego.GoWithName("redis-init", func() {
-			store.InitRedis(config.Get())
-		})
-	}
 
 	// 检测是否启动成功（使用 safego 防止 goroutine panic 导致进程退出）
 	safego.GoWithName("startup-check", listenStartStatus)

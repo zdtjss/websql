@@ -19,6 +19,9 @@ jobs:
       - name: 生成依赖校验文件
         run: go mod download
 
+      - name: 生成嵌入文件
+        run: cp AGENTS.md internal/ai/agent/_embedded_agents.md
+
       # Web 版为纯 Go 构建（CGO_ENABLED=0）；桌面端依赖 CGO 与 Wails，
       # 不在 CI 内构建，避免因缺少 WebKitGTK 导致流水线不可用。
       - name: 编译（不含桌面端入口）

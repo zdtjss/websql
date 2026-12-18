@@ -85,7 +85,7 @@ func ExportText(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	written, exportErr := streamExport(w, r, connId, authorization, schema, sqlStr, format, filename)
 
-	exportOp := audit.OpFromContext(r, "export", "exportText", "SELECT", "medium")
+	exportOp := audit.OpFromContext(r, "export", "exportText", "EXPORT", "medium")
 	exportOp.ConnID = connId
 	exportOp.SchemaName = schema
 	exportOp.Detail = fmt.Sprintf("format=%s, rows=%d, cost=%dms", format, written, time.Since(start).Milliseconds())

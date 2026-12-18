@@ -11,23 +11,11 @@ English | [简体中文](README.md)
 [![Docker](https://img.shields.io/badge/GHCR-ghcr.io%2Fzdtjss%2Fwebsql-2496ED?logo=docker)](https://github.com/zdtjss/websql/pkgs/container/websql)
 [![Gitee](https://img.shields.io/badge/Gitee-nway%2Fwebsql-C71D23?logo=gitee)](https://gitee.com/nway/websql)
 
-**Deploy once, let the whole team use it from the browser.** Shared database connections, zero client installation, four-level RBAC, and a full audit trail. Ask questions in natural language to get charts and downloadable Excel / PPT / Word / HTML reports. AI write operations are reviewed by a permission agent and protected by tamper-proof approval — **safe enough to let AI write to production databases**.
+Deploy once and the whole team uses it from a browser: connections, users, and permissions live in the server-side management database, members install nothing, with four-level RBAC (connection → schema → table → column) and a full audit trail. Natural language questions produce charts and downloadable Excel / PPT / Word / HTML reports; AI write operations run only after permission-agent review and tamper-proof approval.
 
-**Quick links:** [Quick Start](#quick-start) · [One-command Docker](#option-2-docker-one-command) · [Download releases](https://github.com/zdtjss/websql/releases/latest) · [Core features](docs/features.md) · [Gitee mirror](https://gitee.com/nway/websql)
+Quick links: [Quick Start](#quick-start) · [One-command Docker](#option-2-docker-one-command) · [Download releases](https://github.com/zdtjss/websql/releases/latest) · [Core features](docs/features.md) · [Gitee mirror](https://gitee.com/nway/websql)
 
-## Why the Web edition is the team default
-
-- **Shared connections, zero installation**: database connections, users, and permissions live in the server-side management database. Deploy once and the whole team uses it from a browser — no client installation or duplicate connection setup.
-- **Permissions and audit**: fine-grained RBAC at connection → schema → table → column level. Logins, AI conversations, SQL executions, and write approvals are all recorded for per-user traceability.
-- **Convenient, stronger authentication**: password, third-party token, and WebAuthn fingerprint / face quick login. Serve the platform over HTTPS with a browser-trusted certificate (a trusted self-signed certificate or a CA-issued certificate) to enable WebAuthn.
-- **Private and offline**: deploy on your own server or intranet, run local Ollama models or any OpenAI-compatible API, with zero telemetry — your data never leaves your infrastructure.
-- **Single pure-Go binary**: no JVM or Node runtime required; available as Docker images and multi-platform release packages. The desktop edition (Wails v3) targets individual, fully offline scenarios and shares the same Go backend and Vue frontend.
-
-**Three core differentiators:**
-
-- **Reports in one sentence**: natural language question → automatic data retrieval → nine native chart types → direct download as Excel / PPT / Word / HTML, rendered natively in Go without Python.
-- **Bold enough to let AI write**: a permission agent reviews every operation, risky SQL triggers an interrupt-and-approve flow (the SQL is held by the server and cannot be altered by the frontend), four-level RBAC, and full audit logging.
-- **Complete classic DBA toolkit**: MySQL / MariaDB / Oracle / SQLite, SSH bastion tunnels, ER diagrams, data dictionaries, schema diff, data sync, backup and restore, read-only connections, and temporary write unlock.
+***
 
 **Real screenshots of AI conversations** (natural language Q&A → chart visualization → write approval → report export → image understanding)
 
@@ -61,10 +49,16 @@ Image understanding: upload a screenshot and a multimodal model identifies UI el
 
 ## How we differ
 
+**Three core differentiators:**
+
+- **Reports in one sentence**: natural language question → automatic data retrieval → nine native chart types → direct download as Excel / PPT / Word / HTML, rendered natively in Go without Python.
+- **Bold enough to let AI write**: a permission agent reviews every operation, risky SQL triggers an interrupt-and-approve flow (the SQL is held by the server and cannot be altered by the frontend), four-level RBAC, and full audit logging.
+- **Complete classic DBA toolkit**: MySQL / MariaDB / Oracle / SQLite, SSH bastion tunnels, ER diagrams, data dictionaries, schema diff, data sync, backup and restore, read-only connections, and temporary write unlock.
+
 | Tool | Typical positioning | Where WebSQL differs |
 | --- | --- | --- |
 | Navicat / DBeaver / DataGrip | Mature desktop database clients; AI capabilities depend on edition or plugins | Deploy the Web edition once and the whole team shares it in a browser; AI writes come with permission review, tamper-proof approval, and four-level RBAC; desktop and web editions share one codebase; MIT license |
-| Chat2DB and similar AI SQL tools | AI SQL generation as the entry point, with some capabilities in commercial editions | Fully MIT open source; focused on a **safe AI write loop** (permission agent, server-held SQL, column-level permissions, audit); Ollama offline support and a single pure-Go self-hosted binary |
+| Chat2DB and similar AI SQL tools | AI SQL generation as the entry point, with some capabilities in commercial editions | Fully MIT open source; focused on a **safe AI write loop** (permission agent, server-held SQL, column-level permissions, audit); OpenAI-compatible model support and a single pure-Go self-hosted binary |
 | NL2SQL frameworks (Vanna, etc.) | SDKs for developers to build Q&A / data retrieval | A complete out-of-the-box platform: connection management, DDL, import/export, RBAC, audit, cross-database joins, and report export in one system |
 
 > This table is a selection-oriented positioning comparison. Capabilities of comparable projects are subject to their official public information and current releases. For a detailed feature-by-feature comparison, see [comparison](docs/comparison.md).
@@ -137,7 +131,7 @@ For full parameters, Python packaging modes, and desktop build commands, see **[
 
 ## Deployment forms: Web (team default) and Desktop
 
-> Choose the **Web edition** for team collaboration, multi-user permission control, and operation audit. The desktop edition suits individual, fully offline use; both share the same backend and frontend code.
+> Choose the **Web edition** for team collaboration, multi-user permission control, and operation audit: deploy once, zero client install, and the team shares centrally managed connections and four-level RBAC permissions from a browser, with per-user audit traceability and WebAuthn fingerprint / face quick login (requires HTTPS with a browser-trusted certificate). The desktop edition suits individual, fully offline use; both share the same backend and frontend code.
 
 | Dimension | Web edition (team default) | Desktop edition (personal / offline) |
 | --------- | ------------------------------ | --------------------------------------- |
@@ -220,7 +214,7 @@ For the complete capability list, the 15-layer middleware table, tool list, and 
 | Area | Choice |
 | ------- | --------------------------------------------------- |
 | **Agent framework** | ByteDance Eino ADK (ChatModelAgent + interrupt/resume + CheckPoint + middleware chain) |
-| **LLM support** | OpenAI-compatible APIs + local Ollama, with vision / video capability declarations and error-type retry backoff |
+| **LLM support** | OpenAI-compatible APIs (cloud or local self-hosted), with vision / video capability declarations and error-type retry backoff |
 | **Backend** | Go 1.27; management database SQLite / MySQL / MariaDB; managed databases MySQL / MariaDB / Oracle / SQLite |
 | **Desktop framework** | Wails v3 (Go + WebView2, single instance, system theme, taskbar notifications) |
 | **Frontend** | Vue 3.5 + TypeScript 6 + Element Plus + Vite 8 |

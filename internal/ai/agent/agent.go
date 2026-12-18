@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +18,6 @@ import (
 	system "websql/internal/app/system"
 	idgen "websql/internal/pkg/idgen"
 
-	"github.com/cloudwego/eino-ext/components/model/ollama"
 	"github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/model"
@@ -708,32 +706,6 @@ func sessionHasAttachments(sess *Session) bool {
 	return false
 }
 
-// authTransport 实现了 http.RoundTripper 接口
-type authTransport struct {
-	token     string
-	transport http.RoundTripper
-}
-
-func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	clonedReq := req.Clone(req.Context())
-	if clonedReq.Header == nil {
-		clonedReq.Header = make(http.Header)
-	}
-	clonedReq.Header.Set("Authorization", "Bearer "+t.token)
-	return t.transport.RoundTrip(clonedReq)
-}
-
-// NewAuthClient 返回带 Bearer 鉴权与整体超时的 HTTP 客户端。
-// 注意：eino-ext ollama 在设置 HTTPClient 后会忽略 ChatModelConfig.Timeout，
-// 因此超时必须设置在客户端上；token 为空时不发送 Authorization 头（避免发送 "Bearer "）。
-func NewAuthClient(token string, timeout time.Duration) *http.Client {
-	var transport http.RoundTripper = http.DefaultTransport
-	if strings.TrimSpace(token) != "" {
-		transport = &authTransport{token: token, transport: http.DefaultTransport}
-	}
-	return &http.Client{Transport: transport, Timeout: timeout}
-}
-
 // ──────────────────────────────────────────────
 // 模型与工具构建
 // ──────────────────────────────────────────────
@@ -745,25 +717,6 @@ func BuildChatModel(ctx context.Context, cfg *system.AIConfig) (model.ToolCallin
 	var err error
 
 	switch cfg.Provider {
-	case "ollama":
-		ollamaCfg := &ollama.ChatModelConfig{
-			BaseURL: cfg.BaseURL, Model: cfg.Model, Timeout: 30 * time.Minute,
-		}
-		if cfg.EnableThinking {
-			ollamaCfg.Thinking = &ollama.ThinkValue{Value: true}
-		}
-		if cfg.Temperature > 0 || cfg.FrequencyPenalty > 0 || cfg.PresencePenalty > 0 {
-			opts := &ollama.Options{Temperature: cfg.Temperature}
-			if cfg.FrequencyPenalty > 0 {
-				opts.FrequencyPenalty = cfg.FrequencyPenalty
-			}
-			if cfg.PresencePenalty > 0 {
-				opts.PresencePenalty = cfg.PresencePenalty
-			}
-			ollamaCfg.Options = opts
-		}
-		ollamaCfg.HTTPClient = NewAuthClient(cfg.ApiKey, 30*time.Minute)
-		cm, err = ollama.NewChatModel(ctx, ollamaCfg)
 	case "openai":
 		openaiCfg := &openai.ChatModelConfig{
 			BaseURL: cfg.BaseURL, Model: cfg.Model, APIKey: cfg.ApiKey,
@@ -780,6 +733,17 @@ func BuildChatModel(ctx context.Context, cfg *system.AIConfig) (model.ToolCallin
 		if cfg.PresencePenalty > 0 {
 			pp := cfg.PresencePenalty
 			openaiCfg.PresencePenalty = &pp
+		}
+		if cfg.EnableThinking {
+			extra, effort := thinkingRequestOptions(cfg.Model, cfg.BaseURL, true)
+			if len(extra) > 0 {
+				openaiCfg.ExtraFields = extra
+			}
+			if effort != "" {
+				openaiCfg.ReasoningEffort = openai.ReasoningEffortLevel(effort)
+			}
+			log.Printf("[ChatModel] 思考模式已开启 - model=%s, extraFields=%v, reasoningEffort=%s\n",
+				cfg.Model, extra, effort)
 		}
 		cm, err = openai.NewChatModel(ctx, openaiCfg)
 	default:

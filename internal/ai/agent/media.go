@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"websql/internal/ai/agent/guard"
-	system "websql/internal/app/system"
 
 	"github.com/cloudwego/eino/schema"
 )
@@ -22,8 +21,6 @@ import (
 //   - 能力门禁：仅注入当前模型声明支持的媒体类别（vision → 图片，video → 视频），
 //     fail-closed：模型能力不足以理解媒体时不注入，模型侧仍可经 read_file_data
 //     拿到文件元信息；
-//   - provider 差异：ollama 适配器只接受 text/image 两类 part（video_url 会直接报错），
-//     故 ollama 下不注入视频；
 //   - 注入窗口：仅注入最近 mediaInjectWindow 条「含可注入媒体的用户消息」，
 //     控制请求体大小与 token 消耗（更早的媒体退化为文件名/fileId 文本上下文）；
 //   - fileId 去重：同一文件在多轮消息中重复引用时只注入一次，且取最新一次出现；
@@ -48,26 +45,13 @@ type mediaInjector struct {
 	injected   map[string]bool
 }
 
-// providerSupportsVideoPart 判断该 provider 的适配器是否支持 video_url part。
-// ollama 适配器仅接受 text/image 两类 part（其余类型直接返回错误），故不支持视频。
-func providerSupportsVideoPart(provider string) bool {
-	return strings.ToLower(strings.TrimSpace(provider)) != "ollama"
-}
-
-// newMediaInjector 按当前选中模型的能力与 provider 创建注入器。
+// newMediaInjector 按当前选中模型的能力创建注入器。
 func newMediaInjector(modelID, userID string) *mediaInjector {
 	caps := guard.ResolveModelCapabilities(modelID)
-	allowVideo := caps[guard.CapVideo]
-	if allowVideo {
-		if cfg := system.GetSelectedModelConfig(modelID); cfg != nil && !providerSupportsVideoPart(cfg.Provider) {
-			log.Printf("[Media] provider=%s 不支持视频 part，本轮不注入视频 - model=%s\n", cfg.Provider, cfg.Model)
-			allowVideo = false
-		}
-	}
 	return &mediaInjector{
 		userID:     userID,
 		allowImage: caps[guard.CapVision],
-		allowVideo: allowVideo,
+		allowVideo: caps[guard.CapVideo],
 		budget:     maxMediaInjectBytes,
 		injected:   make(map[string]bool),
 	}
@@ -210,6 +194,6 @@ func (mi *mediaInjector) buildUserMessage(content string, refs []AttachmentRef) 
 		parts[0].Text = content + noteText
 	}
 	// Content 置空：OpenAI 兼容 SDK 禁止 Content 与 MultiContent 同时非空，
-	// 正文已作为首个 text part（ollama 适配器同样从 text part 拼接正文）。
+	// 正文已作为首个 text part。
 	return &schema.Message{Role: schema.User, UserInputMultiContent: parts}
 }

@@ -1479,9 +1479,9 @@ func mergeToolCalls(chunks []schema.ToolCall) []schema.ToolCall {
 	}
 	// 分组规则：
 	//   - 有 Index：按 Index 分组（OpenAI 兼容流式协议）
-	//   - 无 Index 但有 ID：按 ID 分组（Ollama 等不设置 Index 的实现，并行工具调用各自带 ID）
+	//   - 无 Index 但有 ID：按 ID 分组（并行工具调用各自带 ID）
 	//   - 两者皆无：视为上一个工具调用的续传片段
-	// 旧实现把 Index 为 nil 的片段全部并入 index 0，导致 Ollama 并行工具调用的
+	// 旧实现把 Index 为 nil 的片段全部并入 index 0，导致并行工具调用的
 	// 名称与参数被拼接成一个非法调用。
 	builders := make(map[string]*tcBuilder)
 	indices := make([]string, 0, len(chunks))

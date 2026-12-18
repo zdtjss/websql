@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS t_audit_log (
 );
 
 insert ignore into t_system_config (id, config_key, config_value, config_type, remark) values
-('825683877400000001', 'ai.modelList', '[{"id":"model_default_001","provider":"ollama","baseUrl":"https://ollama.com","model":"deepseek-v3.2","apiKey":"","temperature":0.7,"frequencyPenalty":0.5,"presencePenalty":0.3,"maxTokens":0,"enableThinking":false,"isDefault":true}]', 'ai', 'AI 模型配置列表'),
+('825683877400000001', 'ai.modelList', '[{"id":"model_default_001","provider":"openai","baseUrl":"https://api.openai.com/v1","model":"deepseek-v3.2","apiKey":"","temperature":0.7,"frequencyPenalty":0.5,"presencePenalty":0.3,"maxTokens":0,"enableThinking":false,"isDefault":true}]', 'ai', 'AI 模型配置列表'),
 ('825683877400000002', 'ai.selectedModelId', 'model_default_001', 'ai', '当前选中的模型ID'),
 ('825683877400000003', 'system.outterUser', 'http://localhost:8081/nway-system/login/getLoginUser', 'system', '外部用户认证接口 URL'),
 ('825683877400000006', 'system.allowedIP', '["::1","127.0.0.1"]', 'system', '允许的 IP 地址列表（JSON 格式）'),
@@ -242,7 +242,9 @@ INSERT IGNORE INTO t_schema_migration (version, description, checksum) VALUES
 ('0002_ai_allow_modify', 'applied via full init', ''),
 ('0003_permission_revision', 'applied via full init', ''),
 ('0004_data_mask_rule', 'applied via full init', ''),
-('0005_user_storage_mediumtext', 'applied via full init', '');
+('0005_user_storage_mediumtext', 'applied via full init', ''),
+('0012_instance_heartbeat', 'applied via full init', ''),
+('0013_config_revision', 'applied via full init', '');
 
 -- 全局权限修订号（单行表）：角色/权限变更与 Revision 同事务提交
 CREATE TABLE IF NOT EXISTS t_permission_revision (
@@ -266,3 +268,25 @@ CREATE TABLE IF NOT EXISTS t_data_mask_rule (
     UNIQUE KEY uk_data_mask_rule (conn_id, schema_name, table_name, column_name),
     KEY idx_data_mask_rule_conn (conn_id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+
+-- 多实例心跳表：每个实例定期上报自身快照，概览接口据此聚合全部实例运行状态（不含版本字段）
+CREATE TABLE IF NOT EXISTS t_instance_heartbeat (
+    instance_id  VARCHAR(128) PRIMARY KEY,
+    hostname     VARCHAR(255),
+    addr         VARCHAR(255),
+    pid          INT,
+    mode         VARCHAR(32),
+    started_at   DATETIME,
+    last_seen_at DATETIME,
+    metrics      TEXT,
+    KEY idx_instance_hb_last_seen (last_seen_at)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+
+-- 全局配置修订号（单行表）：配置写入与修订号递增同事务提交，多实例轮询刷新进程内缓存
+CREATE TABLE IF NOT EXISTS t_config_revision (
+    id         INT PRIMARY KEY,
+    revision   BIGINT NOT NULL DEFAULT 0,
+    updated_at DATETIME
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+
+INSERT IGNORE INTO t_config_revision (id, revision, updated_at) VALUES (1, 0, NOW());

@@ -97,8 +97,8 @@ func HandleTestConfig(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	if cfg.Provider != "openai" && cfg.Provider != "ollama" {
-		response.WriteErr(w, http.StatusOK, 500, "不支持的 AI 提供商")
+	if cfg.Provider != "openai" {
+		response.WriteErr(w, http.StatusOK, 500, "不支持的 AI 提供商，仅支持 OpenAI 兼容协议")
 		return
 	}
 	if u, perr := url.Parse(cfg.BaseURL); perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

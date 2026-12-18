@@ -86,6 +86,7 @@ export interface UserConn {
   name?: string
   dbType?: string
   dbSchema?: string | null
+  dbVersion?: string | null
   dirName?: string | null
 }
 

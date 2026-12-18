@@ -3,6 +3,7 @@ package audit
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"websql/internal/pkg/appctx"
 	"websql/internal/pkg/dbaccess"
@@ -107,22 +108,37 @@ func HandleGetAuditStats(w http.ResponseWriter, r *http.Request) {
 	}
 	stats := make(map[string]any)
 
-	statQueries := map[string]string{
-		"totalLast24h": "SELECT COUNT(*) FROM t_audit_log WHERE exec_time >= datetime('now', '-1 day')",
-		"totalLast7d":  "SELECT COUNT(*) FROM t_audit_log WHERE exec_time >= datetime('now', '-7 day')",
-		"failedCount":  "SELECT COUNT(*) FROM t_audit_log WHERE status = 'failed'",
-		"uniqueUsers":  "SELECT COUNT(DISTINCT user_id) FROM t_audit_log",
-	}
-
 	db := dbaccess.GetOrNil()
 	if db == nil {
 		response.WriteOK(w, stats)
 		return
 	}
-	for key, query := range statQueries {
+
+	// 时间下界由 Go 计算并参数化传入，避免 SQLite 专用 datetime('now') 在 MySQL 下报错。
+	// SQLite 驱动把 time.Time 存为 RFC3339 文本，下界使用同结构前缀保证字典序正确。
+	now := time.Now()
+	cutoffFormat := "2006-01-02 15:04:05"
+	switch db.DriverName() {
+	case "sqlite", "sqlite3":
+		cutoffFormat = "2006-01-02T15:04:05"
+	}
+	last24h := now.Add(-24 * time.Hour).Format(cutoffFormat)
+	last7d := now.Add(-7 * 24 * time.Hour).Format(cutoffFormat)
+
+	statQueries := []struct {
+		key   string
+		query string
+		args  []any
+	}{
+		{"totalLast24h", "SELECT COUNT(*) FROM t_audit_log WHERE exec_time >= ?", []any{last24h}},
+		{"totalLast7d", "SELECT COUNT(*) FROM t_audit_log WHERE exec_time >= ?", []any{last7d}},
+		{"failedCount", "SELECT COUNT(*) FROM t_audit_log WHERE status = 'failed'", nil},
+		{"uniqueUsers", "SELECT COUNT(DISTINCT user_id) FROM t_audit_log", nil},
+	}
+	for _, q := range statQueries {
 		var count int
-		if err := db.Get(&count, query); err == nil {
-			stats[key] = count
+		if err := db.Get(&count, q.query, q.args...); err == nil {
+			stats[q.key] = count
 		}
 	}
 

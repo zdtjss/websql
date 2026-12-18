@@ -10,6 +10,7 @@ export interface ClassicalConnection {
   host: string
   dirName: string
   dbSchema?: string | null
+  dbVersion?: string | null
   [key: string]: any
 }
 
@@ -17,6 +18,7 @@ export interface ClassicalScope {
   connId: string
   connName: string
   dbType: string
+  dbVersion?: string
   schema: string
 }
 
@@ -128,6 +130,7 @@ export function useClassicalWorkspace() {
       connId,
       connName: conn?.name || '',
       dbType,
+      dbVersion: String(conn?.dbVersion || ''),
       schema: currentSchema.value || '',
     }
   })
@@ -342,6 +345,7 @@ export function useClassicalWorkspace() {
           host: String(c.host || ''),
           dirName: String(c.dirName || ''),
           dbSchema: c.dbSchema ?? null,
+          dbVersion: c.dbVersion ?? '',
         }))
         .filter((c: ClassicalConnection) => !!c.id)
       connections.value = normalized

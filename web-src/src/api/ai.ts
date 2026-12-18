@@ -74,6 +74,7 @@ export interface AIConfigTestParams {
   baseUrl: string
   model: string
   apiKey?: string
+  enableThinking?: boolean
 }
 
 /** chatStream schema 引用 */

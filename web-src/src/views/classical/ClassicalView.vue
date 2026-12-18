@@ -13,6 +13,7 @@
       :recent-objects="recentForCurrentConn"
       :active-table-key="activeBrowserKey"
       :can-manage-db="canManageDb"
+      :can-open-settings="canOpenSettings"
       :refreshing="refreshing"
       :current-user="currentUser"
       :is-remote="isRemote"
@@ -35,6 +36,7 @@
       @login="toLogin"
       @logout="logout"
       @change-password="changePwdDialogVisible = true"
+      @bio="bioDialogVisible = true"
     />
 
     <div
@@ -109,7 +111,6 @@
       :top="switcher.top"
       @select="onSwitcherSelect"
       @toggle-pin="onTogglePin"
-      @manage="onSwitcherManage"
       @close="switcher.visible = false"
     />
 
@@ -219,6 +220,9 @@
     <!-- 库与用户管理：连接内数据库用户、库/schema 管理（仅 MySQL/MariaDB/Oracle） -->
     <DbUserSchemaManager v-model="dbMgntDialogVisible" :conn-id="dbMgntConnId" :db-type="dbMgntDbType"
       :conn-name="dbMgntConnName" @schemas-changed="onSchemasChanged" />
+
+    <!-- 个人生物识别 -->
+    <BioAuthDialog v-model="bioDialogVisible" />
   </div>
 </template>
 
@@ -239,11 +243,14 @@ import {
 } from '@/api/auth'
 import { getPublicConfig } from '@/api/system'
 import { useDbSchemaStore } from '@/stores/dbSchema'
+import { useAuthStore } from '@/stores/auth'
 import { useStorage, clearPendingSync } from '@/composables/useStorage'
 import { useTheme } from '@/utils/useTheme.ts'
 import { buildSelectSQL } from '@/utils/sqlHelper'
 import { resetDefaultHomepageCache } from '@/router'
+import { readStoredUser, resolveLandingPath } from '@/router/landing'
 
+import BioAuthDialog from '@/components/auth/BioAuthDialog.vue'
 import TableEditor from '@/components/data/TableEditor.vue'
 import ViewDialog from '@/components/data/ViewDialog.vue'
 import DataBrowser from '@/views/data/DataBrowser.vue'
@@ -271,7 +278,9 @@ import { useClassicalTabs } from './composables/useClassicalTabs'
 const router = useRouter()
 const dbSchemaProxy = useDbSchemaStore()
 const storage = useStorage()
+const authStore = useAuthStore()
 const { currentTheme, toggleTheme, initTheme } = useTheme()
+const bioDialogVisible = ref(false)
 
 // ── 工作区 / 对象 / 页签 ──
 const workspace = useClassicalWorkspace()
@@ -312,12 +321,8 @@ const isRemote = ref(sessionStorage.getItem('isRemote') === 'true')
 const loginSucc = ref(!!sessionStorage.getItem('authentication'))
 
 function parseCurrentUser() {
-  try {
-    const stored = sessionStorage.getItem('currentUser')
-    return stored ? JSON.parse(stored) : { id: '', name: '', isAdmin: false }
-  } catch {
-    return { id: '', name: '', isAdmin: false }
-  }
+  const user = readStoredUser()
+  return { id: '', name: '', isAdmin: false, ...user }
 }
 const currentUser = ref(parseCurrentUser())
 
@@ -388,10 +393,10 @@ const dbMgntConnName = ref('')
 // ── 面板宽度 / 折叠 / 专注模式 ──
 function clampPanelWidth(width) {
   const num = Number(width)
-  if (!Number.isFinite(num)) return 220
+  if (!Number.isFinite(num)) return 300
   return Math.min(400, Math.max(180, num))
 }
-const panelWidth = ref(clampPanelWidth(storage.getItem('classicalSidebarWidth') || 220))
+const panelWidth = ref(clampPanelWidth(storage.getItem('classicalSidebarWidth') || 300))
 const panelCollapsed = ref(
   ['1', 'true'].includes(String(storage.getItem('classicalSidebarCollapsed') || ''))
 )
@@ -466,7 +471,7 @@ function onResizerMouseUp() {
 }
 
 function resetPanelWidth() {
-  panelWidth.value = 220
+  panelWidth.value = 300
   persistPanelWidth()
 }
 
@@ -501,11 +506,6 @@ function onSwitcherSelect(connId) {
   onRailSelectConn(connId)
 }
 
-function onSwitcherManage() {
-  switcher.visible = false
-  openSystemManagement()
-}
-
 // ── 作用域相关计算 ──
 const canCreateQuery = computed(() => !!scope.value.connId && !!scope.value.schema)
 
@@ -513,6 +513,8 @@ const canManageDb = computed(() => {
   if (!(currentUser.value?.isAdmin || !isRemote.value)) return false
   return ['mysql', 'mariadb', 'oracle'].includes(String(scope.value.dbType || '').toLowerCase())
 })
+
+const canOpenSettings = computed(() => !!(currentUser.value?.isAdmin || !isRemote.value))
 
 const activeBrowserKey = computed(() => {
   const tab = editableTabs.value.find((t) => t.tabId === editableTabsValue.value)
@@ -926,6 +928,12 @@ function handleToolboxTool(tool) {
     case 'openDbUserManager':
       if (canManageDb.value) openDbUserManager(s)
       break
+    case 'openAdminOverview':
+      if (canOpenSettings.value) router.push('/admin')
+      break
+    case 'openSystemSettings':
+      if (canOpenSettings.value) openSystemManagement()
+      break
   }
 }
 
@@ -989,7 +997,7 @@ function onFinderRunCommand(command) {
       nextTick(() => openFinder('global'))
       break
     case 'open-settings':
-      if (currentUser.value?.isAdmin || !isRemote.value) openSystemManagement()
+      if (canOpenSettings.value) openSystemManagement()
       else ElMessage.warning('仅管理员可打开系统设置')
       break
   }
@@ -1019,25 +1027,31 @@ function openAiChat() {
   router.push('/ai')
 }
 
+function applyLanding(homepage) {
+  const isRemoteNow = sessionStorage.getItem('isRemote') === 'true'
+  const target = resolveLandingPath({
+    isAdmin: !!currentUser.value?.isAdmin,
+    isRemote: isRemoteNow,
+    defaultHomepage: homepage === 'classical' ? 'classical' : 'ai',
+  })
+  if (router.currentRoute.value.path !== target) {
+    router.push(target)
+  }
+}
+
 function navigateAfterLogin() {
   resetDefaultHomepageCache()
   getPublicConfig().then((resp) => {
-    if (resp.data && resp.data.data && resp.data.data.defaultHomepage) {
-      const homepage = resp.data.data.defaultHomepage
-      storage.setItem('defaultHomepage', homepage)
-      const currentPath = router.currentRoute.value.path
-      if (homepage === 'classical' && currentPath !== '/classical') {
-        router.push('/classical')
-      } else if (homepage === 'ai' && currentPath !== '/ai' && currentPath !== '/') {
-        router.push('/ai')
-      }
-    }
-  }).catch(() => {})
+    const homepage = resp.data?.data?.defaultHomepage || storage.getItem('defaultHomepage') || 'ai'
+    storage.setItem('defaultHomepage', homepage)
+    applyLanding(homepage)
+  }).catch(() => {
+    applyLanding(storage.getItem('defaultHomepage') || 'ai')
+  })
 }
 
 function openSystemManagement() {
-  sessionStorage.setItem('systemManagement_user', JSON.stringify(currentUser.value))
-  router.push('/system-management')
+  router.push('/admin/settings/general')
 }
 
 function focusLoginName() {
@@ -1090,8 +1104,9 @@ function loginByToken(token) {
   loginByTokenApi(token).then((resp) => {
     if (resp.data.code == 200) {
       currentUser.value = resp.data.data
-      sessionStorage.setItem('currentUser', JSON.stringify(resp.data.data))
-      sessionStorage.setItem('authentication', resp.data.data['authentication'])
+      authStore.setToken(resp.data.data['authentication'])
+      authStore.setUser(resp.data.data)
+      authStore.setRemote(sessionStorage.getItem('isRemote') === 'true')
       loginForm.value = {}
       logining.value = false
       loginSucc.value = true
@@ -1124,8 +1139,9 @@ function login() {
           return
         }
         currentUser.value = resp.data.data
-        sessionStorage.setItem('currentUser', JSON.stringify(resp.data.data))
-        sessionStorage.setItem('authentication', token)
+        authStore.setToken(token)
+        authStore.setUser(resp.data.data)
+        authStore.setRemote(sessionStorage.getItem('isRemote') === 'true')
         loginForm.value = {}
         logining.value = false
         loginSucc.value = true
@@ -1149,8 +1165,10 @@ async function loginBio() {
     loginByBioApi(authenticationParsed.credentialId).then((resp) => {
       if (resp.data.code == 200) {
         currentUser.value = resp.data.data
-        sessionStorage.setItem('currentUser', JSON.stringify(resp.data.data))
-        sessionStorage.setItem('authentication', resp.headers.get('authentication'))
+        const token = resp.headers.get('authentication')
+        if (token) authStore.setToken(token)
+        authStore.setUser(resp.data.data)
+        authStore.setRemote(sessionStorage.getItem('isRemote') === 'true')
         loginForm.value = {}
         logining.value = false
         loginSucc.value = true
@@ -1178,8 +1196,7 @@ function logout() {
     currentUser.value = { id: '', name: '', isAdmin: false }
     loginSucc.value = false
     ElMessage(resp.data.data)
-    sessionStorage.removeItem('currentUser')
-    sessionStorage.removeItem('authentication')
+    authStore.clearAuth()
     clearPendingSync()
     // 退出登录只重置本地状态，不再重新拉取连接/对象（凭证已失效，请求必然 401）
     workspace.reset()
@@ -1191,6 +1208,7 @@ function getSysModel() {
   getSysMode().then((resp) => {
     isRemote.value = resp.data.data.isRemote
     sessionStorage.setItem('isRemote', String(!!isRemote.value))
+    authStore.setRemote(!!isRemote.value)
     if (!loginSucc.value && isRemote.value) {
       toLogin()
     }
@@ -1203,7 +1221,7 @@ function handleSessionExpired(e) {
   if (msg) ElMessage.warning(msg)
   loginSucc.value = false
   currentUser.value = { id: '', name: '', isAdmin: false }
-  sessionStorage.removeItem('currentUser')
+  authStore.clearAuth()
   if (isRemote.value) {
     toLogin()
   }
@@ -1234,6 +1252,8 @@ function handleGlobalKeydown(e) {
 
 onMounted(async () => {
   initTheme()
+  authStore.refreshUser()
+  authStore.setRemote(sessionStorage.getItem('isRemote') === 'true')
   const authorization = new URLSearchParams(window.location.search).get('authorization')
   showLoginBtn.value = !authorization
   if (sessionStorage.getItem('isRemote') === null) {

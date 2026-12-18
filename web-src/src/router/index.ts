@@ -1,22 +1,92 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useStorage } from '@/composables/useStorage'
+import { readStoredUser, resolveLandingPath } from './landing'
 
 const routes: RouteRecordRaw[] = [
   {
+    // 首页不再直接渲染 ChatView：守卫统一解析远程管理员 → /admin，其余按 defaultHomepage 落地
     path: '/',
     name: 'AIChat',
     component: () => import('@/views/ai/ChatView.vue')
   },
   {
-    path: '/ai',
-    name: 'ChatExplicit',
-    component: () => import('@/views/ai/ChatView.vue')
+    path: '/admin',
+    name: 'AdminOverview',
+    component: () => import('@/views/admin/AdminOverview.vue'),
+    meta: { title: '管理驾驶舱', requiresAdmin: true }
   },
   {
+    path: '/admin/settings',
+    component: () => import('@/views/system/SettingsLayout.vue'),
+    meta: { title: '系统设置', requiresAdmin: true },
+    redirect: '/admin/settings/general',
+    children: [
+      {
+        path: 'general',
+        name: 'GeneralSettings',
+        component: () => import('@/views/system/settings/GeneralSettings.vue'),
+        meta: { title: '通用设置' }
+      },
+      {
+        path: 'ai',
+        name: 'AIModelSettings',
+        component: () => import('@/views/system/settings/AIModelSettings.vue'),
+        meta: { title: 'AI 模型' }
+      },
+      {
+        path: 'external',
+        name: 'ExternalAuthSettings',
+        component: () => import('@/views/system/settings/ExternalAuthSettings.vue'),
+        meta: { title: '外部认证', remoteOnly: true }
+      },
+      {
+        path: 'roles',
+        name: 'RolePermission',
+        component: () => import('@/views/system/RolePermission.vue'),
+        meta: { title: '角色权限', remoteOnly: true }
+      },
+      {
+        path: 'users',
+        name: 'UserManagement',
+        component: () => import('@/views/system/UserManagement.vue'),
+        meta: { title: '用户管理', remoteOnly: true }
+      },
+      {
+        path: 'prompts',
+        name: 'PromptManagement',
+        component: () => import('@/views/system/PromptManagement.vue'),
+        meta: { title: '提示词管理' }
+      },
+      {
+        path: 'connections',
+        name: 'ConnManagement',
+        component: () => import('@/views/system/ConnManagement.vue'),
+        meta: { title: '连接与目录' }
+      },
+      {
+        path: 'audit-log',
+        name: 'SQLAuditLog',
+        component: () => import('@/views/system/SQLAuditLog.vue'),
+        meta: { title: 'SQL 审计日志' }
+      },
+      {
+        path: 'audit-config',
+        name: 'AuditConfig',
+        component: () => import('@/views/system/AuditConfig.vue'),
+        meta: { title: '审计配置' }
+      }
+    ]
+  },
+  {
+    // 兼容旧链接/书签：旧系统管理页重定向到设置默认子页
     path: '/system-management',
-    name: 'SystemManagement',
-    component: () => import('@/views/system/SystemManagement.vue'),
-    meta: { title: '系统管理', requiresAdmin: true }
+    redirect: '/admin/settings/general'
+  },
+  {
+    path: '/ai',
+    name: 'ChatExplicit',
+    component: () => import('@/views/ai/ChatView.vue'),
+    meta: { title: 'AI 对话' }
   },
   {
     path: '/classical',
@@ -92,26 +162,44 @@ async function checkClassicViewPermission(): Promise<boolean> {
   return false
 }
 
-router.beforeEach(async (to, _from) => {
+/** 统一解析当前会话的落地路径（远程管理员 → /admin；其余按 defaultHomepage，且校验经典视图权限） */
+async function resolveCurrentLanding(): Promise<string> {
+  const user = readStoredUser()
+  const isRemote = sessionStorage.getItem('isRemote') === 'true'
+  let homepage = await getDefaultHomepage()
+  if (homepage !== 'classical' && homepage !== 'ai') homepage = 'ai'
+  const isRemoteAdmin = !!user.isAdmin && isRemote
+  if (!isRemoteAdmin && homepage === 'classical') {
+    const allowed = await checkClassicViewPermission()
+    if (!allowed) homepage = 'ai'
+  }
+  return resolveLandingPath({ isAdmin: !!user.isAdmin, isRemote, defaultHomepage: homepage })
+}
+
+router.beforeEach(async (to) => {
+  if (to.path === '/') {
+    return await resolveCurrentLanding()
+  }
   if (to.meta.requiresAdmin) {
-    const user = JSON.parse(sessionStorage.getItem('currentUser') || '{}')
-    if (!user.isAdmin) return '/'
+    const user = readStoredUser()
+    if (!user.isAdmin) {
+      return await resolveCurrentLanding()
+    }
   }
   if (to.meta.requiresClassicView) {
     const allowed = await checkClassicViewPermission()
-    if (allowed) return true
-    return '/'
-  }
-
-  if (to.path === '/') {
-    const homepage = await getDefaultHomepage()
-    if (homepage === 'classical') {
-      const allowed = await checkClassicViewPermission()
-      if (allowed) return '/classical'
+    if (!allowed) {
+      const user = readStoredUser()
+      const isRemote = sessionStorage.getItem('isRemote') === 'true'
+      // 无经典视图权限时回落：远程管理员回驾驶舱，其余回 AI 对话（避免再次落到 /classical 造成循环）
+      return resolveLandingPath({ isAdmin: !!user.isAdmin, isRemote, defaultHomepage: 'ai' })
     }
   }
-
   return true
+})
+
+router.afterEach((to) => {
+  document.title = to.meta.title ? `${to.meta.title} - WebSQL` : 'WebSQL'
 })
 
 export default router

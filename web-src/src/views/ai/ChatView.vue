@@ -332,18 +332,31 @@
               <!-- 偏好与账户：靠近发送键，弱化为纯图标 -->
               <div class="toolbar-utility">
                 <span class="toolbar-divider" aria-hidden="true"></span>
+                <span v-if="isRemote && currentUser.isAdmin" class="role-badge role-badge--admin chat-admin-badge">管理员</span>
                 <el-button class="toolbar-btn" size="small" @click="toggleTheme" :title="currentTheme === 'light' ? '切换到夜色模式' : '切换到日间模式'">
                   <el-icon><component :is="currentTheme === 'light' ? Moon : Sunny" /></el-icon>
                 </el-button>
-                <el-button v-if="currentUser.isAdmin || !isRemote" class="toolbar-btn" size="small" @click="openSystemManagement" title="系统管理">
+                <el-button v-if="currentUser.isAdmin || !isRemote" class="toolbar-btn" size="small" @click="openSystemManagement" title="系统设置">
                   <el-icon><Setting /></el-icon>
                 </el-button>
                 <el-button v-if="!loginSucc && isRemote" class="toolbar-btn" size="small" @click="showLoginDialog" title="登录">
                   <el-icon><User /></el-icon>
                 </el-button>
-                <el-button v-else-if="loginSucc && isRemote" class="toolbar-btn" size="small" @click="logout" title="退出登录">
-                  <el-icon><SwitchButton /></el-icon>
-                </el-button>
+                <el-dropdown v-else-if="loginSucc && isRemote" trigger="click" placement="top-end" @command="handleUserMenuCommand">
+                  <el-button class="toolbar-btn" size="small" :title="currentUser.name || '用户菜单'">
+                    <el-icon><User /></el-icon>
+                  </el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item command="bio">
+                        <el-icon><Key /></el-icon>生物识别
+                      </el-dropdown-item>
+                      <el-dropdown-item command="logout" divided>
+                        <el-icon><SwitchButton /></el-icon>退出登录
+                      </el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
               </div>
             </div>
           </template>
@@ -362,6 +375,7 @@
       @send-to-AI="handleSendToAIFromDialog"
     />
     <LoginDialog ref="loginDialogRef" v-model="loginDialogVisible" @login-success="handleLoginSuccess" />
+    <BioAuthDialog v-model="bioDialogVisible" />
   </div>
 </template>
 
@@ -376,23 +390,24 @@ import ChatHistorySidebar from './components/ChatHistorySidebar.vue'
 import ChatWelcome from './components/ChatWelcome.vue'
 import PromptEditDialog from '@/components/ai/PromptEditDialog.vue'
 import LoginDialog from '@/components/auth/LoginDialog.vue'
+import BioAuthDialog from '@/components/auth/BioAuthDialog.vue'
 import { preloadVditor } from '@/utils/vditorLoader'
 import { usePromptEditDialog } from '@/components/ai/usePromptEditDialog'
 import { getPromptList, delPrompt, getAIModels, requestSkillDegrade, extractPrompt } from '@/api/ai'
 import { listTableNames, listTableNamesBySchemas } from '@/api/conn'
 import { resolveSoleSchemaSelection } from './utils/schemaSelection'
 import { logout as logoutApi, canUseClassicView as canUseClassicViewApi, getSysMode } from '@/api/auth'
-import { getPublicConfig } from '@/api/system'
 import { unwrapResponse } from '@/utils/dbMetadata'
 import { useTheme } from '@/utils/useTheme'
-import { useStorage, clearPendingSync } from '@/composables/useStorage'
+import { clearPendingSync } from '@/composables/useStorage'
+import { useAuthStore } from '@/stores/auth'
 import { useMarkdownRenderer } from './composables/useMarkdownRenderer'
 import { useChatHistory } from './composables/useChatHistory'
 import { useSqlConfirm } from './composables/useSqlConfirm'
 import { useChatStream, type SkillQueueNotice } from './composables/useChatStream'
 import { useFileUpload } from './composables/useFileUpload'
 import { ACCEPT_ATTR } from './utils/fileTypes'
-import { Bottom, BottomLeft, ChatLineRound, Coin, DataAnalysis, Delete, Document, Edit, Grid, Loading, MagicStick, Microphone, Moon, Plus, Promotion, Search, Setting, Share, Sunny, SwitchButton, Upload, User, VideoPause, View } from '@element-plus/icons-vue'
+import { Bottom, BottomLeft, ChatLineRound, Coin, DataAnalysis, Delete, Document, Edit, Grid, Key, Loading, MagicStick, Microphone, Moon, Plus, Promotion, Search, Setting, Share, Sunny, SwitchButton, Upload, User, VideoPause, View } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -400,8 +415,9 @@ import './styles/chat-global.css'
 
 // ── 主题与存储 ──
 const { currentTheme, toggleTheme } = useTheme()
-const storage = useStorage()
 const router = useRouter()
+const authStore = useAuthStore()
+const bioDialogVisible = ref(false)
 
 // ── ChatView 专属状态 ──
 const question = ref('')
@@ -540,8 +556,8 @@ function scrollToBottom(force?: boolean): void {
 function handleSessionExpired(): void {
   loginSucc.value = false
   canUseClassicView.value = false
-  sessionStorage.removeItem('authentication')
-  sessionStorage.removeItem('currentUser')
+  currentUser.value = { id: '', name: '', isAdmin: false }
+  authStore.clearAuth()
   // 保留 isRemote/isDesktop：会话过期不代表部署模式变化
   nextTick(() => { loginDialogVisible.value = true })
 }
@@ -1255,14 +1271,21 @@ function logout(): void {
     loginSucc.value = false
     canUseClassicView.value = false
     ElMessage(resp.data.data)
-    sessionStorage.removeItem('authentication')
-    sessionStorage.removeItem('currentUser')
+    authStore.clearAuth()
     clearPendingSync()
     // 保留 isRemote/isDesktop：部署模式不随登录态变化
     clearSession()
     // 清空历史会话浮层与搜索状态，避免共享终端残留上一账号内容
     chatHistory.clearSessionList()
   })
+}
+
+function handleUserMenuCommand(command: string): void {
+  if (command === 'bio') {
+    bioDialogVisible.value = true
+  } else if (command === 'logout') {
+    logout()
+  }
 }
 
 const loginDialogRef = useTemplateRef('loginDialogRef')
@@ -1285,7 +1308,10 @@ function handleLoginSuccess(userData: any): void {
   }
   currentUser.value = userData
   loginSucc.value = true
+  authStore.setUser(userData)
+  authStore.setRemote(isRemote.value)
   void loadConnList().then(() => {
+
     if (selectedSchemas.value.length > 0) void loadTableListForSchemas()
   })
   loadModelList()
@@ -1297,16 +1323,10 @@ function checkClassicViewPermission(): void {
   canUseClassicViewApi().then((resp) => {
     canUseClassicView.value = !!(resp.data.data && resp.data.data.allowed)
   }).catch(() => { canUseClassicView.value = false })
-  getPublicConfig().then((resp) => {
-    if (resp.data && resp.data.data && resp.data.data.defaultHomepage) {
-      storage.setItem('defaultHomepage', resp.data.data.defaultHomepage)
-    }
-  }).catch(() => { /* ignore */ })
 }
 
 function openSystemManagement(): void {
-  sessionStorage.setItem('systemManagement_user', JSON.stringify(currentUser.value))
-  router.push('/system-management')
+  router.push('/admin/settings/general')
 }
 
 function getSysModel(): void {
@@ -1314,6 +1334,7 @@ function getSysModel(): void {
     const data = resp.data as any
     isRemote.value = data?.isRemote ?? data?.data?.isRemote ?? false
     sessionStorage.setItem('isRemote', isRemote.value.toString())
+    authStore.setRemote(isRemote.value)
     if (!loginSucc.value && isRemote.value) loginDialogVisible.value = true
   })
 }
@@ -1583,6 +1604,10 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   margin-left: 4px;
+}
+
+.chat-admin-badge {
+  margin-right: 2px;
 }
 
 .toolbar-divider {

@@ -36,8 +36,10 @@ import {
   Collection,
   FolderOpened,
   Monitor,
+  Odometer,
   Operation,
   RefreshRight,
+  Setting,
   Share,
   TrendCharts,
   UserFilled,
@@ -48,13 +50,14 @@ interface ToolItem {
   key: string
   label: string
   icon: Component
-  scope: 'schema' | 'conn'
-  adminOnly?: boolean
+  scope: 'schema' | 'conn' | 'global'
+  gate?: 'manageDb' | 'settings'
 }
 
 const props = defineProps<{
   scope: ClassicalScope
   canManageDb: boolean
+  canOpenSettings: boolean
 }>()
 
 const emit = defineEmits<{
@@ -82,24 +85,38 @@ const groups: { title: string; items: ToolItem[] }[] = [
     items: [
       { key: 'openMonitorPanel', label: '实时监控', icon: TrendCharts, scope: 'conn' },
       { key: 'viewServerStatus', label: '服务器状态', icon: Monitor, scope: 'conn' },
-      { key: 'openDbUserManager', label: '库与用户管理', icon: UserFilled, scope: 'conn', adminOnly: true },
+      { key: 'openDbUserManager', label: '库与用户管理', icon: UserFilled, scope: 'conn', gate: 'manageDb' },
+    ],
+  },
+  {
+    title: '系统',
+    items: [
+      { key: 'openAdminOverview', label: '管理驾驶舱', icon: Odometer, scope: 'global', gate: 'settings' },
+      { key: 'openSystemSettings', label: '系统设置', icon: Setting, scope: 'global', gate: 'settings' },
     ],
   },
 ]
+
+function itemAllowed(item: ToolItem) {
+  if (item.gate === 'manageDb') return props.canManageDb
+  if (item.gate === 'settings') return props.canOpenSettings
+  return true
+}
 
 const visibleGroups = computed(() =>
   groups
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => !item.adminOnly || props.canManageDb),
+      items: group.items.filter(itemAllowed),
     }))
     .filter((group) => group.items.length > 0)
 )
 
 function itemDisabled(item: ToolItem) {
-  if (item.adminOnly && !props.canManageDb) return true
+  if (!itemAllowed(item)) return true
   if (item.scope === 'schema') return !props.scope.schema
-  return !props.scope.connId
+  if (item.scope === 'conn') return !props.scope.connId
+  return false
 }
 
 function onOpen(item: ToolItem) {

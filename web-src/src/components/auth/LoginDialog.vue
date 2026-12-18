@@ -26,10 +26,13 @@ import { client, server } from '@passwordless-id/webauthn'
 import { reactive, ref, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { resetDefaultHomepageCache } from '@/router'
+import { readStoredUser, resolveLandingPath } from '@/router/landing'
 import { useStorage, restoreFromBackend } from '@/composables/useStorage'
+import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
 const storage = useStorage()
+const authStore = useAuthStore()
 
 const dialogVisible = defineModel({ default: false })
 
@@ -62,22 +65,30 @@ function handleClose() {
   emit('login-cancel')
 }
 
+function applyLanding(homepage) {
+  const user = readStoredUser()
+  const isRemote = sessionStorage.getItem('isRemote') === 'true'
+  const target = resolveLandingPath({
+    isAdmin: !!user.isAdmin,
+    isRemote,
+    defaultHomepage: homepage === 'classical' ? 'classical' : 'ai',
+  })
+  if (router.currentRoute.value.path !== target) {
+    router.push(target)
+  }
+}
+
 function navigateAfterLogin() {
   resetDefaultHomepageCache()
   // 只读默认首页偏好：必须用公开配置接口。管理员专属的 /system/config/all/get
   // 对普通用户返回 403，登录后会误弹「无权访问」。
   getPublicConfig().then(resp => {
-    if (resp.data && resp.data.data && resp.data.data.defaultHomepage) {
-      const homepage = resp.data.data.defaultHomepage
-      storage.setItem('defaultHomepage', homepage)
-      const currentPath = router.currentRoute.value.path
-      if (homepage === 'classical' && currentPath !== '/classical') {
-        router.push('/classical')
-      } else if (homepage === 'ai' && currentPath !== '/ai' && currentPath !== '/') {
-        router.push('/ai')
-      }
-    }
-  }).catch(() => {})
+    const homepage = resp.data?.data?.defaultHomepage || storage.getItem('defaultHomepage') || 'ai'
+    storage.setItem('defaultHomepage', homepage)
+    applyLanding(homepage)
+  }).catch(() => {
+    applyLanding(storage.getItem('defaultHomepage') || 'ai')
+  })
 }
 
 function login() {
@@ -97,8 +108,9 @@ function login() {
           ElMessage.error(resp.data.msg || '登录失败')
           return
         }
-        sessionStorage.setItem('authentication', resp.headers.get('authentication'))
-        sessionStorage.setItem('currentUser', JSON.stringify(resp.data.data))
+        const token = resp.headers.get('authentication')
+        if (token) authStore.setToken(token)
+        authStore.setUser(resp.data.data)
         loginForm.value = {}
         dialogVisible.value = false
         emit('login-success', resp.data.data)
@@ -118,8 +130,8 @@ function loginByToken(token) {
   params.append('loginType', 'token')
   http.post('/login', params).then((resp) => {
     if (resp.data.code == 200) {
-      sessionStorage.setItem('authentication', resp.data.data['authentication'])
-      sessionStorage.setItem('currentUser', JSON.stringify(resp.data.data))
+      authStore.setToken(resp.data.data['authentication'])
+      authStore.setUser(resp.data.data)
       loginForm.value = {}
       logining.value = false
       dialogVisible.value = false
@@ -150,8 +162,9 @@ async function loginBio() {
   params.append('loginType', 'bio')
   http.post('/login', params).then((resp) => {
     if (resp.data.code == 200) {
-      sessionStorage.setItem('authentication', resp.headers.get('authentication'))
-      sessionStorage.setItem('currentUser', JSON.stringify(resp.data.data))
+      const token = resp.headers.get('authentication')
+      if (token) authStore.setToken(token)
+      authStore.setUser(resp.data.data)
       loginForm.value = {}
       logining.value = false
       dialogVisible.value = false

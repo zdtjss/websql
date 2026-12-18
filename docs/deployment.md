@@ -282,6 +282,8 @@ docker run -d --name redis -p 6379:6379 -v redis-data:/data redis:8
 }
 ```
 
+Redis 配置只从 `config.json`（或 `config.docker.json`）读取，不再读取管理库 `t_system_config`。远程模式下：未配置 `redis.addr` 时仅打印提示并降级为本地内存缓存；地址格式非法或连接失败时进程直接启动失败，需修正配置文件后重启。
+
 若本机既没有 MySQL/MariaDB 客户端、也没有正在运行的 `mysql`/`mariadb` 容器，脚本会在初始化管理库前提示安装客户端或自行启动 `mariadb:12` 容器后退出，不会代为安装。
 
 ***

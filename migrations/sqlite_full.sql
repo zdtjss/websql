@@ -158,7 +158,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_sql_type ON t_audit_log(sql_type);
 CREATE INDEX IF NOT EXISTS idx_audit_risk_level ON t_audit_log(risk_level);
 CREATE INDEX IF NOT EXISTS idx_audit_session_id ON t_audit_log(session_id);
 
-insert or ignore into t_system_config (id, config_key, config_value, config_type, remark) values ('825683877400000001', 'ai.modelList', '[{"id":"model_default_001","provider":"ollama","baseUrl":"https://ollama.com","model":"deepseek-v3.2","apiKey":"","temperature":0.7,"frequencyPenalty":0.5,"presencePenalty":0.3,"maxTokens":0,"enableThinking":false,"isDefault":true}]', 'ai', 'AI 模型配置列表');
+insert or ignore into t_system_config (id, config_key, config_value, config_type, remark) values ('825683877400000001', 'ai.modelList', '[{"id":"model_default_001","provider":"openai","baseUrl":"https://api.openai.com/v1","model":"deepseek-v3.2","apiKey":"","temperature":0.7,"frequencyPenalty":0.5,"presencePenalty":0.3,"maxTokens":0,"enableThinking":false,"isDefault":true}]', 'ai', 'AI 模型配置列表');
 insert or ignore into t_system_config (id, config_key, config_value, config_type, remark) values ('825683877400000002', 'ai.selectedModelId', 'model_default_001', 'ai', '当前选中的模型ID');
 insert or ignore into t_system_config (id, config_key, config_value, config_type, remark) values ('825683877400000003', 'system.outterUser', 'http://localhost:8081/nway-system/login/getLoginUser', 'system', '外部用户认证接口 URL');
 insert or ignore into t_system_config (id, config_key, config_value, config_type, remark) values ('825683877400000004', 'system.allowedIP', '["::1","127.0.0.1"]', 'system', '允许的 IP 地址列表（JSON 格式）');
@@ -264,3 +264,26 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_data_mask_rule
     ON t_data_mask_rule (conn_id, schema_name, table_name, column_name);
 
 CREATE INDEX IF NOT EXISTS idx_data_mask_rule_conn ON t_data_mask_rule (conn_id);
+
+-- 多实例心跳表：每个实例定期上报自身快照，概览接口据此聚合全部实例运行状态（不含版本字段）
+CREATE TABLE IF NOT EXISTS t_instance_heartbeat (
+    instance_id  TEXT PRIMARY KEY,
+    hostname     TEXT,
+    addr         TEXT,
+    pid          INTEGER,
+    mode         TEXT,
+    started_at   DATETIME,
+    last_seen_at DATETIME,
+    metrics      TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_instance_hb_last_seen ON t_instance_heartbeat(last_seen_at);
+
+-- 全局配置修订号（单行表）：配置写入与修订号递增同事务提交，多实例轮询刷新进程内缓存
+CREATE TABLE IF NOT EXISTS t_config_revision (
+    id         INTEGER PRIMARY KEY,
+    revision   BIGINT NOT NULL DEFAULT 0,
+    updated_at DATETIME
+);
+
+INSERT OR IGNORE INTO t_config_revision (id, revision, updated_at) VALUES (1, 0, CURRENT_TIMESTAMP);

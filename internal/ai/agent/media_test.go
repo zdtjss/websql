@@ -45,15 +45,6 @@ func saveImageFixtureNamed(t *testing.T, id, owner, name string, content []byte)
 	})
 }
 
-func TestProviderSupportsVideoPart(t *testing.T) {
-	if providerSupportsVideoPart("ollama") {
-		t.Error("ollama 适配器不支持 video_url part")
-	}
-	if !providerSupportsVideoPart("openai") || !providerSupportsVideoPart(" OpenAI ") {
-		t.Error("openai 兼容 provider 应支持 video part")
-	}
-}
-
 func TestNewMediaInjector_CapabilityGate(t *testing.T) {
 	orig := guard.ResolveModelCapabilities
 	defer func() { guard.ResolveModelCapabilities = orig }()

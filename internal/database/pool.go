@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -472,15 +471,6 @@ func LoadConfigFromDB() {
 	loadSystemConfigValue("ai.model", &config.Get().AI.Model)
 	loadSystemConfigValue("ai.apiKey", &config.Get().AI.ApiKey)
 
-	loadSystemConfigValue("system.redisAddr", &config.Get().Redis.Addr)
-	loadSystemConfigValue("system.redisPassword", &config.Get().Redis.Password)
-	var redisDBStr string
-	loadSystemConfigValue("system.redisDB", &redisDBStr)
-	if redisDBStr != "" {
-		if dbVal, err := strconv.Atoi(redisDBStr); err == nil {
-			config.Get().Redis.DB = dbVal
-		}
-	}
 }
 
 func loadSystemConfigValue(key string, target any) {
