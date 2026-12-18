@@ -3,6 +3,7 @@ package export
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,10 +35,15 @@ func TestPrepareSkillPayload_OverridesOutputAndRejectsEscape(t *testing.T) {
 }
 
 // TestExportSkill_ContentModeEndToEnd Skill 产物必须登记 Artifact、可读 outline、可 patch 重跑。
-// 依赖本机 Python 与 skills 依赖；缺失时跳过（CI 应预装）。
+// 依赖本机 Python 与 skills 依赖；缺失时跳过，保证无三方依赖的 CI 环境稳定。
 func TestExportSkill_ContentModeEndToEnd(t *testing.T) {
 	if !IsPythonAvailable() {
 		t.Skip("Python 不可用，跳过 Skill 集成测试")
+	}
+	// 与 skills/export-word/scripts/requirements.txt 对齐；脚本缺依赖时不会返回下载链接，
+	// 必须在执行前探测并跳过，否则会把“依赖未安装”误报为导出失败。
+	if err := exec.Command(GetPythonPath(), "-c", "import docx, docxtpl, matplotlib, numpy, PIL").Run(); err != nil {
+		t.Skipf("缺少 Skill 导出依赖（python-docx/docxtpl/matplotlib/numpy/Pillow），跳过 Skill 集成测试：%v", err)
 	}
 	repoSkills, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "skills"))
 	if err != nil {
