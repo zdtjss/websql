@@ -1,7 +1,8 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
-import { MySQL, PLSQL, StandardSQL } from '@codemirror/lang-sql'
 import { useStorage } from '@/composables/useStorage'
+
+export type SqlDialectName = 'mysql' | 'oracle' | 'standard'
 
 interface ColumnInfo {
     label: string
@@ -89,17 +90,17 @@ export const useDbSchemaStore = defineStore('dbSchema', () => {
         return entry ? (entry.connId || '') : ''
     }
 
-    function getDialect(schema: string) {
+    function getDialectName(schema: string): SqlDialectName {
         const entry = schemaProxy.value[schema]
-        if (!entry) return StandardSQL
+        if (!entry) return 'standard'
         const dbType = entry["dbType"]
         if (dbType === "mysql" || dbType === "mariadb") {
             // MariaDB 与 MySQL 方言兼容，统一使用 MySQL 语法高亮
-            return MySQL
+            return 'mysql'
         } else if (dbType === "oracle") {
-            return PLSQL
+            return 'oracle'
         }
-        return StandardSQL
+        return 'standard'
     }
 
     function getAll(schemaName: string) {
@@ -120,7 +121,7 @@ export const useDbSchemaStore = defineStore('dbSchema', () => {
         getTable,
         getDbType,
         getConnId,
-        getDialect,
+        getDialectName,
         getAll,
         cleanCache
     }

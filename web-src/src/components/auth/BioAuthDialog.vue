@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" title="生物识别" width="460px" :draggable="true" append-to-body @open="refreshState">
+  <el-dialog v-model="visible" title="生物识别" width="460px" :draggable="true" append-to-body>
     <div class="bio-body">
       <el-alert title="生物识别登录" type="info" :closable="false" show-icon>
         <template #default>
@@ -45,7 +45,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete, User } from '@element-plus/icons-vue'
 import { client, parsers, server } from '@passwordless-id/webauthn'
@@ -73,6 +73,15 @@ function refreshState() {
   supported.value = client.isAvailable()
   registered.value = !!localStorage.getItem(bioLocalStorageKey)
 }
+
+// 兼容按需挂载（v-if）时组件带着 visible=true 首次挂载，open 事件不会补发
+watch(
+  visible,
+  (opened) => {
+    if (opened) refreshState()
+  },
+  { immediate: true }
+)
 
 async function register() {
   if (!supported.value) {

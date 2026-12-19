@@ -247,7 +247,7 @@ python scripts/build_docker.py      # 交互式：构建前端/后端 + 可选�
 
 - 本机交叉编译 `CGO_ENABLED=0 GOOS=linux` 的后端到根目录 `WebSql`，前端 `web-src/dist` 同步为根目录 `static/`；
 - 可选创建 MySQL 管理库与专用账号并导入 `migrations/mysql_full.sql`，同时生成 `config.docker.json`（含密码，已加入 `.gitignore`）；
-- 实际送入镜像的配置为 `.docker-config.json`，SQLite 默认落 `/app/data/nway.sqlite3.db`；默认管理员 `admin` / `Nway@12345`，首次登录后请立即修改；
+- 实际送入镜像的配置为 `.docker-config.json`，SQLite 默认落 `/app/data/nway.sqlite3.db`；默认管理员 `admin` / `123456`，首次登录后请立即修改；
 - 容器挂载 `websql-data`、`websql-exports`、`websql-logs` 三个命名卷，启动后用 `/api/healthCheck` 做健康检查；
 - 推送 `v*` 标签时，[Release 工作流](../.github/workflows/release.yml) 会分别构建 `linux/amd64` 与 `linux/arm64` 产物并合并多架构镜像推送到 GHCR（`latest` 与版本标签）。
 
@@ -285,6 +285,112 @@ docker run -d --name redis -p 6379:6379 -v redis-data:/data redis:8
 Redis 配置只从 `config.json`（或 `config.docker.json`）读取，不再读取管理库 `t_system_config`。远程模式下：未配置 `redis.addr` 时仅打印提示并降级为本地内存缓存；地址格式非法或连接失败时进程直接启动失败，需修正配置文件后重启。
 
 若本机既没有 MySQL/MariaDB 客户端、也没有正在运行的 `mysql`/`mariadb` 容器，脚本会在初始化管理库前提示安装客户端或自行启动 `mariadb:12` 容器后退出，不会代为安装。
+
+### 自定义配置：外接 MySQL / Redis 与日志持久化
+
+镜像默认使用 SQLite 管理库（`/app/data`），开箱即用。需要外接 MySQL/MariaDB 管理库、Redis 缓存或自定义安全密钥时，挂载自己的 `config.json` 到 `/app/config.json`。示例（运行前替换 `aesKey`、数据库密码等占位内容）：
+
+```json
+{
+  "isRemote": true,
+  "security": {
+    "aesKey": "<openssl rand -base64 32 生成的密钥>"
+  },
+  "db": {
+    "type": "mariadb",
+    "dsn": "websql:change-me@tcp(mariadb:3306)/websql?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai",
+    "maxOpenConns": 10,
+    "maxIdleConns": 3
+  },
+  "redis": {
+    "addr": "redis:6379",
+    "password": "",
+    "db": 0
+  },
+  "https": {
+    "enable": false,
+    "organization": "WebSQL",
+    "commonName": "localhost"
+  },
+  "export": {
+    "dir": "./exports"
+  }
+}
+```
+
+- **外接数据库（`db`）**：`type` 填 `mysql` 或 `mariadb`；`dsn` 格式为 `用户:密码@tcp(主机:端口)/库名?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai`，同一 Docker 网络内主机填容器/服务名，连接宿主机服务填 `host.docker.internal:3306`（Linux 需加 `--add-host=host.docker.internal:host-gateway`）。全新 MySQL/MariaDB 管理库需先建库并导入全量脚本（镜像内 `/app/migrations/mysql_full.sql`，也可从仓库获取）：
+  ```bash
+  mysql -h <数据库主机> -u root -p -e "CREATE DATABASE IF NOT EXISTS websql DEFAULT CHARSET utf8mb4;"
+  mysql -h <数据库主机> -u root -p websql < migrations/mysql_full.sql
+  ```
+  MySQL/MariaDB 管理库**不会自动迁移**，后续版本升级需管理员手动执行增量脚本；SQLite 管理库自动迁移。
+- **Redis（`redis`）**：远程模式下可选；`addr` 留空时仅提示并降级为本地内存缓存（多实例部署时登录会话与权限缓存不共享），地址非法或连接失败会拒绝启动。
+- **日志**：容器内固定写入 `/app/logs`（工作目录 `./logs`），按天轮转文件名 `websql-YYYY-MM-DD.log`，自动保留 7 天；应用日志写入文件而非标准输出，因此 `docker logs` 看不到业务日志；需持久化或改存宿主机目录时挂载 `/app/logs`。
+- **数据与导出**：`/app/data` 保存管理库（SQLite）、上传文件等运行时数据，`/app/exports` 保存导出文件，建议按需挂载到宿主机目录。
+
+挂载自定义配置与宿主机目录的完整示例：
+
+```bash
+docker run -d --name websql -p 8080:80 \
+  -v /data/websql/config.json:/app/config.json:ro \
+  -v /data/websql/data:/app/data \
+  -v /data/websql/exports:/app/exports \
+  -v /data/websql/logs:/app/logs \
+  websql:latest
+```
+
+也可用 `docker-compose.yml` 一并启动 WebSQL、MariaDB 与 Redis（配置文件为上面的 `config.json`，首次初始化自动导入 `migrations/mysql_full.sql`）：
+
+```yaml
+services:
+  websql:
+    image: websql:latest   # 或 ghcr.io/zdtjss/websql:latest
+    container_name: websql
+    ports:
+      - "8080:80"
+    volumes:
+      - ./config.json:/app/config.json:ro
+      - ./data:/app/data
+      - ./exports:/app/exports
+      - ./logs:/app/logs
+    depends_on:
+      - mariadb
+      - redis
+    restart: unless-stopped
+
+  mariadb:
+    image: mariadb:12
+    container_name: websql-mariadb
+    environment:
+      MARIADB_ROOT_PASSWORD: change-me-root
+      MARIADB_DATABASE: websql
+      MARIADB_USER: websql
+      MARIADB_PASSWORD: change-me
+    volumes:
+      - ./mariadb-data:/var/lib/mysql
+      - ./migrations/mysql_full.sql:/docker-entrypoint-initdb.d/01-websql.sql:ro
+    restart: unless-stopped
+
+  redis:
+    image: redis:8
+    container_name: websql-redis
+    volumes:
+      - ./redis-data:/data
+    restart: unless-stopped
+```
+
+> 生产环境请务必替换 `config.json` 中的 `security.aesKey`（`openssl rand -base64 32` 生成）；远程模式下缺失或非法会直接拒绝启动，内置默认密钥仅用于开箱试用。
+
+### 国内镜像站拉取
+
+国内网络无法直连 `ghcr.io` 时，可通过 NJU 镜像站拉取并打成本地短标签 `websql:latest`（`v*` 发版同时提供版本标签，如 `ghcr.nju.edu.cn/zdtjss/websql:v1.0.0`）：
+
+```bash
+docker pull ghcr.nju.edu.cn/zdtjss/websql:latest
+docker tag ghcr.nju.edu.cn/zdtjss/websql:latest websql:latest
+# 可选：删除代理标签，仅保留本地短名（镜像层仍被 websql:latest 引用）
+docker rmi ghcr.nju.edu.cn/zdtjss/websql:latest
+```
 
 ***
 

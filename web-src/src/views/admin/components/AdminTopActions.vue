@@ -12,15 +12,35 @@
       </button>
     </el-tooltip>
 
-    <el-tooltip content="经典视图" placement="bottom" :show-after="300">
-      <button type="button" class="ata-btn" aria-label="经典视图" @click="go('/classical')">
-        <el-icon :size="15"><Grid /></el-icon>
+    <el-tooltip :content="pendingPath === '/classical' ? '正在进入经典视图…' : '经典视图'" placement="bottom" :show-after="300">
+      <button
+        type="button"
+        class="ata-btn"
+        :class="{ 'is-loading': pendingPath === '/classical' }"
+        :disabled="!!pendingPath"
+        :aria-busy="pendingPath === '/classical'"
+        aria-label="经典视图"
+        @click="go('/classical')"
+        @mouseenter="prefetch('/classical')"
+        @focus="prefetch('/classical')"
+      >
+        <el-icon :size="15"><component :is="pendingPath === '/classical' ? Loading : Grid" /></el-icon>
       </button>
     </el-tooltip>
 
-    <el-tooltip content="AI 对话" placement="bottom" :show-after="300">
-      <button type="button" class="ata-btn" aria-label="AI 对话" @click="go('/ai')">
-        <el-icon :size="15"><ChatDotRound /></el-icon>
+    <el-tooltip :content="pendingPath === '/ai' ? '正在进入 AI 对话…' : 'AI 对话'" placement="bottom" :show-after="300">
+      <button
+        type="button"
+        class="ata-btn"
+        :class="{ 'is-loading': pendingPath === '/ai' }"
+        :disabled="!!pendingPath"
+        :aria-busy="pendingPath === '/ai'"
+        aria-label="AI 对话"
+        @click="go('/ai')"
+        @mouseenter="prefetch('/ai')"
+        @focus="prefetch('/ai')"
+      >
+        <el-icon :size="15"><component :is="pendingPath === '/ai' ? Loading : ChatDotRound" /></el-icon>
       </button>
     </el-tooltip>
 
@@ -36,12 +56,37 @@
         <el-icon :size="15"><Refresh /></el-icon>
       </button>
     </el-tooltip>
+
+    <!-- 仅远程模式存在登录态，本地/桌面模式无需退出登录 -->
+    <template v-if="authStore.isRemote">
+      <span class="ata-divider" aria-hidden="true"></span>
+
+      <el-tooltip content="退出登录" placement="bottom" :show-after="300">
+        <button
+          type="button"
+          class="ata-btn ata-btn--danger"
+          :class="{ 'is-loading': loggingOut }"
+          :disabled="loggingOut"
+          :aria-busy="loggingOut"
+          aria-label="退出登录"
+          @click="handleLogout"
+        >
+          <el-icon :size="15"><component :is="loggingOut ? Loading : SwitchButton" /></el-icon>
+        </button>
+      </el-tooltip>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChatDotRound, Grid, HomeFilled, Refresh, Setting } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
+import { ChatDotRound, Grid, HomeFilled, Loading, Refresh, Setting, SwitchButton } from '@element-plus/icons-vue'
+import { logout as logoutApi } from '@/api/auth'
+import { clearPendingSync } from '@/composables/useStorage'
+import { useAuthStore } from '@/stores/auth'
+import { preloadRoute, prefetchClassicViewPermission } from '@/router'
 
 const props = withDefaults(
   defineProps<{
@@ -66,9 +111,74 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
+const authStore = useAuthStore()
 
-function go(path: string) {
-  if (router.currentRoute.value.path !== path) router.push(path)
+const pendingPath = ref('')
+const loggingOut = ref(false)
+let idleHandle: number | null = null
+let idleTimer: number | null = null
+
+/** 悬停/聚焦或空闲时提前下载目标页面分包，首次点击即可快速进入 */
+function prefetch(path: string) {
+  preloadRoute(path)
+  if (path === '/classical') prefetchClassicViewPermission()
+}
+
+function prefetchAll() {
+  prefetch('/classical')
+  prefetch('/ai')
+}
+
+onMounted(() => {
+  if (typeof window.requestIdleCallback === 'function') {
+    idleHandle = window.requestIdleCallback(
+      () => {
+        idleHandle = null
+        prefetchAll()
+      },
+      { timeout: 2000 }
+    )
+  } else {
+    idleTimer = window.setTimeout(() => {
+      idleTimer = null
+      prefetchAll()
+    }, 800)
+  }
+})
+
+onBeforeUnmount(() => {
+  if (idleHandle !== null && typeof window.cancelIdleCallback === 'function') {
+    window.cancelIdleCallback(idleHandle)
+  }
+  if (idleTimer !== null) window.clearTimeout(idleTimer)
+})
+
+async function go(path: string) {
+  if (pendingPath.value || router.currentRoute.value.path === path) return
+  pendingPath.value = path
+  try {
+    await router.push(path)
+  } catch {
+    // 导航被取消或被守卫重定向时忽略，由 finally 复位状态
+  } finally {
+    pendingPath.value = ''
+  }
+}
+
+async function handleLogout() {
+  if (loggingOut.value) return
+  loggingOut.value = true
+  try {
+    const resp = await logoutApi()
+    ElMessage(resp.data?.data || '已退出登录')
+  } catch {
+    // 登出接口失败时仍清理本地会话，避免停留在管理员页面
+  } finally {
+    authStore.clearAuth()
+    clearPendingSync()
+    loggingOut.value = false
+    void router.replace('/')
+  }
 }
 
 // 供模板使用，避免 props 未使用告警
@@ -113,7 +223,20 @@ void props
 }
 
 .ata-btn.is-loading .el-icon {
-  animation: ata-spin 1s linear infinite;
+  animation: ata-spin 0.9s linear infinite;
+}
+
+.ata-btn--danger:hover:not(:disabled) {
+  background: rgba(245, 108, 108, 0.12);
+  border-color: var(--danger-color, #f56c6c);
+  color: var(--danger-color, #f56c6c);
+}
+
+.ata-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border-primary);
+  flex-shrink: 0;
 }
 
 @keyframes ata-spin {
@@ -132,6 +255,10 @@ void props
 .admin-top-actions--bar .ata-btn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.22);
   border-color: rgba(255, 255, 255, 0.52);
+}
+
+.admin-top-actions--bar .ata-divider {
+  background: rgba(255, 255, 255, 0.28);
 }
 
 @media (max-width: 768px) {

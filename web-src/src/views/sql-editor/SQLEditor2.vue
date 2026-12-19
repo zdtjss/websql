@@ -154,7 +154,7 @@ import { EditorView, keymap, lineNumbers, highlightActiveLineGutter } from '@cod
 import { oneDarkHighlightStyle } from '@codemirror/theme-one-dark'
 import { EditorState, Compartment } from '@codemirror/state'
 import { standardKeymap, insertTab, history, redo, undo } from '@codemirror/commands'
-import { sql } from '@codemirror/lang-sql'
+import { MySQL, PLSQL, StandardSQL, sql } from '@codemirror/lang-sql'
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language'
 import { autocompletion } from '@codemirror/autocomplete'
 import { tags } from '@lezer/highlight'
@@ -230,6 +230,14 @@ function getEditorTheme() {
 const sqlCompartment = new Compartment()
 const themeCompartment = new Compartment()
 const highlightCompartment = new Compartment()
+
+// SQL 方言定义仅随编辑器按需加载，避免 dbSchema store 在经典视图首屏被连带引入
+function resolveSqlDialect(schema: string) {
+    const kind = dbSchemaProxy.getDialectName(schema)
+    if (kind === 'mysql') return MySQL
+    if (kind === 'oracle') return PLSQL
+    return StandardSQL
+}
 
 // ── Props / Emits ──
 const props = defineProps<{
@@ -402,7 +410,7 @@ function createEditor(editorContainer: any, doc: any) {
             { key: 'Tab', run: insertTab, preventDefault: true },
         ]),
         sqlCompartment.of(sql({
-            dialect: dbSchemaProxy.getDialect(props.schema),
+            dialect: resolveSqlDialect(props.schema),
             schema: JSON.parse(JSON.stringify(dbSchemaProxy.getAll(props.schema) || {})),
         })),
         history(),
@@ -425,7 +433,7 @@ function reconfigureSql() {
     const plainSchema = schemaData ? JSON.parse(JSON.stringify(schemaData)) : {}
     editorView.value.dispatch({
         effects: sqlCompartment.reconfigure(sql({
-            dialect: dbSchemaProxy.getDialect(props.schema),
+            dialect: resolveSqlDialect(props.schema),
             schema: plainSchema,
         }))
     })

@@ -94,6 +94,7 @@ import { getRoleBaseList, getPromptListByRole, delPrompt } from '@/api/ai'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Document, Edit, Loading, Plus, Search, User } from '@element-plus/icons-vue'
 import PromptEditDialog from '@/components/ai/PromptEditDialog.vue'
+import { preloadVditorWhenIdle } from '@/utils/vditorLoader'
 
 const roles = ref([])
 const currentRole = ref(null)
@@ -114,6 +115,8 @@ const filteredRoles = computed(() => {
 
 onMounted(() => {
   loadRoles()
+  // 打开页面空闲时预加载提示词编辑器模块，避免首次打开弹窗时干等
+  preloadVditorWhenIdle()
 })
 
 async function loadRoles() {

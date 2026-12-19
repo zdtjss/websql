@@ -134,7 +134,7 @@
     <el-dialog v-model="tableMgntDialogVisible" :title="tableMgntTitle"
       @close="tableMgntDialogVisible = false; tableMeta = {}" :draggable="true" destroy-on-close width="1060px"
       class="classical-dialog">
-      <TableEditor :tableMeta="tableMeta" @tableDrop="tableMgntDialogVisible = false; tableMeta = {}" />
+      <TableEditor v-if="tableMgntDialogVisible" :tableMeta="tableMeta" @tableDrop="tableMgntDialogVisible = false; tableMeta = {}" />
       <template #footer>
         <el-button @click="tableMgntDialogVisible = false; tableMeta = {}">关闭</el-button>
       </template>
@@ -143,7 +143,7 @@
     <!-- 视图查看对话框 -->
     <el-dialog v-model="viewDialogVisible" :title="tableMgntTitle" @close="viewDialogVisible = false; tableMeta = {}"
       :draggable="true" destroy-on-close width="1060px" class="classical-dialog">
-      <ViewDialog :tableMeta="tableMeta" />
+      <ViewDialog v-if="viewDialogVisible" :tableMeta="tableMeta" />
       <template #footer>
         <el-button @click="viewDialogVisible = false; tableMeta = {}">关闭</el-button>
       </template>
@@ -197,7 +197,9 @@
       </template>
     </el-dialog>
 
-    <ObjectDdlDialog
+    <component
+      :is="objectDdlDialogComp"
+      v-if="objectDdlDialogMounted"
       v-model="objectDdlVisible"
       :conn-id="objectDdlConnId"
       :schema="objectDdlSchema"
@@ -205,33 +207,65 @@
       :name="objectDdlName"
     />
 
-    <DatabaseMonitorPanel
+    <component
+      :is="monitorPanelComp"
+      v-if="monitorPanelMounted"
       v-model="monitorPanelVisible"
       :conn-id="monitorConnId"
       :schema="monitorSchema"
       :initial-tab="monitorInitialTab"
     />
 
-    <DataSyncDialog v-model="syncDialogVisible" :conn-id="syncConnId" :schema="syncSchema" />
-    <BackupRestoreDialog v-model="backupDialogVisible" :conn-id="backupConnId" :schema="backupSchema" />
-    <DataDictDialog v-model="dictDialogVisible" :conn-id="dictConnId" :schema="dictSchema" />
-    <SchemaCompareDialog v-model="compareDialogVisible" :conn-id="compareConnId" :schema="compareSchema" />
+    <component
+      :is="syncDialogComp"
+      v-if="syncDialogMounted"
+      v-model="syncDialogVisible"
+      :conn-id="syncConnId"
+      :schema="syncSchema"
+    />
+    <component
+      :is="backupDialogComp"
+      v-if="backupDialogMounted"
+      v-model="backupDialogVisible"
+      :conn-id="backupConnId"
+      :schema="backupSchema"
+    />
+    <component
+      :is="dictDialogComp"
+      v-if="dictDialogMounted"
+      v-model="dictDialogVisible"
+      :conn-id="dictConnId"
+      :schema="dictSchema"
+    />
+    <component
+      :is="compareDialogComp"
+      v-if="compareDialogMounted"
+      v-model="compareDialogVisible"
+      :conn-id="compareConnId"
+      :schema="compareSchema"
+    />
 
     <!-- 库与用户管理：连接内数据库用户、库/schema 管理（仅 MySQL/MariaDB/Oracle） -->
-    <DbUserSchemaManager v-model="dbMgntDialogVisible" :conn-id="dbMgntConnId" :db-type="dbMgntDbType"
-      :conn-name="dbMgntConnName" @schemas-changed="onSchemasChanged" />
+    <component
+      :is="dbMgntComp"
+      v-if="dbMgntDialogMounted"
+      v-model="dbMgntDialogVisible"
+      :conn-id="dbMgntConnId"
+      :db-type="dbMgntDbType"
+      :conn-name="dbMgntConnName"
+      @schemas-changed="onSchemasChanged"
+    />
 
     <!-- 个人生物识别 -->
-    <BioAuthDialog v-model="bioDialogVisible" />
+    <BioAuthDialog v-if="bioDialogVisible" v-model="bioDialogVisible" />
   </div>
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Loading } from '@element-plus/icons-vue'
-import { client, parsers, server } from '@passwordless-id/webauthn'
 import { getTableAccess } from '@/api/conn'
 import {
   loginByPassword,
@@ -250,21 +284,6 @@ import { buildSelectSQL } from '@/utils/sqlHelper'
 import { resetDefaultHomepageCache } from '@/router'
 import { readStoredUser, resolveLandingPath } from '@/router/landing'
 
-import BioAuthDialog from '@/components/auth/BioAuthDialog.vue'
-import TableEditor from '@/components/data/TableEditor.vue'
-import ViewDialog from '@/components/data/ViewDialog.vue'
-import DataBrowser from '@/views/data/DataBrowser.vue'
-import SQLEditor2 from '@/views/sql-editor/SQLEditor2.vue'
-import TableManager from '@/views/data/TableManager.vue'
-import ObjectDdlDialog from '@/components/db-tools/ObjectDdlDialog.vue'
-import DatabaseMonitorPanel from '@/components/db-tools/DatabaseMonitorPanel.vue'
-import ERDiagramDialog from '@/components/db-tools/ERDiagramDialog.vue'
-import DataSyncDialog from '@/components/db-tools/DataSyncDialog.vue'
-import BackupRestoreDialog from '@/components/db-tools/BackupRestoreDialog.vue'
-import DataDictDialog from '@/components/db-tools/DataDictDialog.vue'
-import SchemaCompareDialog from '@/components/db-tools/SchemaCompareDialog.vue'
-import DbUserSchemaManager from '@/components/db-tools/DbUserSchemaManager.vue'
-
 import ConnectionSwitcherPopover from './components/ConnectionSwitcherPopover.vue'
 import ClassicalObjectPanel from './components/ClassicalObjectPanel.vue'
 import ClassicalWorkBar from './components/ClassicalWorkBar.vue'
@@ -281,6 +300,102 @@ const storage = useStorage()
 const authStore = useAuthStore()
 const { currentTheme, toggleTheme, initTheme } = useTheme()
 const bioDialogVisible = ref(false)
+
+// 重依赖组件按需加载：避免首次进入经典视图就下载编辑器 / 表格 / ER 图等大分包
+const BioAuthDialog = defineAsyncComponent(() => import('@/components/auth/BioAuthDialog.vue'))
+const TableEditor = defineAsyncComponent(() => import('@/components/data/TableEditor.vue'))
+const ViewDialog = defineAsyncComponent(() => import('@/components/data/ViewDialog.vue'))
+const DataBrowser = defineAsyncComponent(() => import('@/views/data/DataBrowser.vue'))
+const SQLEditor2 = defineAsyncComponent(() => import('@/views/sql-editor/SQLEditor2.vue'))
+const TableManager = defineAsyncComponent(() => import('@/views/data/TableManager.vue'))
+const ERDiagramDialog = defineAsyncComponent(() => import('@/components/db-tools/ERDiagramDialog.vue'))
+
+/**
+ * 工具弹窗按需加载：
+ * 1. 先异步加载组件模块（首次打开才下载对应分包，如监控面板携带 ECharts）；
+ * 2. 首次以 visible=false 挂载，待挂载完成后再置为 true，确保 el-dialog 的 open/opened 事件正常触发。
+ */
+function createLazyDialog(loader) {
+  const component = shallowRef(null)
+  const mounted = ref(false)
+  const visible = ref(false)
+  let loadPromise = null
+  async function open() {
+    try {
+      if (!component.value) {
+        if (!loadPromise) {
+          loadPromise = loader().catch((err) => {
+            loadPromise = null
+            throw err
+          })
+        }
+        const mod = await loadPromise
+        component.value = mod?.default || mod
+      }
+      if (!component.value) return
+      if (!mounted.value) {
+        mounted.value = true
+        await nextTick()
+      }
+      visible.value = true
+    } catch (e) {
+      console.error('[ClassicalView] 打开弹窗失败:', e)
+      ElMessage.error('打开窗口失败，请重试')
+    }
+  }
+  return { component, mounted, visible, open }
+}
+
+const {
+  component: objectDdlDialogComp,
+  mounted: objectDdlDialogMounted,
+  visible: objectDdlVisible,
+  open: openObjectDdlDialog,
+} = createLazyDialog(() => import('@/components/db-tools/ObjectDdlDialog.vue'))
+const {
+  component: monitorPanelComp,
+  mounted: monitorPanelMounted,
+  visible: monitorPanelVisible,
+  open: openMonitorPanelDialog,
+} = createLazyDialog(() => import('@/components/db-tools/DatabaseMonitorPanel.vue'))
+const {
+  component: syncDialogComp,
+  mounted: syncDialogMounted,
+  visible: syncDialogVisible,
+  open: openSyncDialogPanel,
+} = createLazyDialog(() => import('@/components/db-tools/DataSyncDialog.vue'))
+const {
+  component: backupDialogComp,
+  mounted: backupDialogMounted,
+  visible: backupDialogVisible,
+  open: openBackupDialogPanel,
+} = createLazyDialog(() => import('@/components/db-tools/BackupRestoreDialog.vue'))
+const {
+  component: dictDialogComp,
+  mounted: dictDialogMounted,
+  visible: dictDialogVisible,
+  open: openDictDialogPanel,
+} = createLazyDialog(() => import('@/components/db-tools/DataDictDialog.vue'))
+const {
+  component: compareDialogComp,
+  mounted: compareDialogMounted,
+  visible: compareDialogVisible,
+  open: openCompareDialogPanel,
+} = createLazyDialog(() => import('@/components/db-tools/SchemaCompareDialog.vue'))
+const {
+  component: dbMgntComp,
+  mounted: dbMgntDialogMounted,
+  visible: dbMgntDialogVisible,
+  open: openDbMgntDialogPanel,
+} = createLazyDialog(() => import('@/components/db-tools/DbUserSchemaManager.vue'))
+
+let webauthnModulePromise = null
+function loadWebauthn() {
+  if (!webauthnModulePromise) {
+    webauthnModulePromise = import('@passwordless-id/webauthn')
+  }
+  return webauthnModulePromise
+}
 
 // ── 工作区 / 对象 / 页签 ──
 const workspace = useClassicalWorkspace()
@@ -364,28 +479,21 @@ const tableMgntDialogVisible = ref(false)
 const viewDialogVisible = ref(false)
 const tableMgntTitle = ref('')
 const tableMeta = ref({})
-const objectDdlVisible = ref(false)
 const objectDdlConnId = ref('')
 const objectDdlSchema = ref('')
 const objectDdlObjType = ref('')
 const objectDdlName = ref('')
-const monitorPanelVisible = ref(false)
 const monitorConnId = ref('')
 const monitorSchema = ref('')
 const monitorInitialTab = ref('overview')
-const syncDialogVisible = ref(false)
 const syncConnId = ref('')
 const syncSchema = ref('')
-const backupDialogVisible = ref(false)
 const backupConnId = ref('')
 const backupSchema = ref('')
-const dictDialogVisible = ref(false)
 const dictConnId = ref('')
 const dictSchema = ref('')
-const compareDialogVisible = ref(false)
 const compareConnId = ref('')
 const compareSchema = ref('')
-const dbMgntDialogVisible = ref(false)
 const dbMgntConnId = ref('')
 const dbMgntDbType = ref('')
 const dbMgntConnName = ref('')
@@ -769,7 +877,7 @@ function openObjectDdl(payload, objType, name) {
   objectDdlSchema.value = s.schema
   objectDdlObjType.value = objType
   objectDdlName.value = name
-  objectDdlVisible.value = true
+  void openObjectDdlDialog()
 }
 
 function objectPayloadFromItem(item) {
@@ -856,28 +964,28 @@ function openDictDialog(s) {
   if (!s?.schema) return
   dictConnId.value = s.connId
   dictSchema.value = s.schema
-  dictDialogVisible.value = true
+  void openDictDialogPanel()
 }
 
 function openSyncDialog(s) {
   if (!s?.schema) return
   syncConnId.value = s.connId
   syncSchema.value = s.schema
-  syncDialogVisible.value = true
+  void openSyncDialogPanel()
 }
 
 function openBackupDialog(s) {
   if (!s?.schema) return
   backupConnId.value = s.connId
   backupSchema.value = s.schema
-  backupDialogVisible.value = true
+  void openBackupDialogPanel()
 }
 
 function openCompareDialog(s) {
   if (!s?.schema) return
   compareConnId.value = s.connId
   compareSchema.value = s.schema
-  compareDialogVisible.value = true
+  void openCompareDialogPanel()
 }
 
 function openMonitorPanel(s, initialTab = 'performance') {
@@ -885,7 +993,7 @@ function openMonitorPanel(s, initialTab = 'performance') {
   monitorConnId.value = s.connId
   monitorSchema.value = s.schema || ''
   monitorInitialTab.value = initialTab
-  monitorPanelVisible.value = true
+  void openMonitorPanelDialog()
 }
 
 function openDbUserManager(s) {
@@ -893,7 +1001,7 @@ function openDbUserManager(s) {
   dbMgntConnId.value = s.connId
   dbMgntDbType.value = String(s.dbType || '').toLowerCase()
   dbMgntConnName.value = s.connName || ''
-  dbMgntDialogVisible.value = true
+  void openDbMgntDialogPanel()
 }
 
 function viewERDiagram(s) {
@@ -1085,19 +1193,26 @@ function submitChangePassword() {
   })
 }
 
-function toLogin() {
+async function toLogin() {
   const searchParams = new URLSearchParams(window.location.search)
   const authorization = searchParams.get('authorization')
   if (authorization) {
     loginByToken(authorization)
-  } else {
-    const credentialId = window.localStorage.getItem(bioLocalStorageKey)
-    if (credentialId && client.isAvailable()) {
-      loginBio()
-    } else {
-      loginDialogVisible.value = true
+    return
+  }
+  const credentialId = window.localStorage.getItem(bioLocalStorageKey)
+  if (credentialId) {
+    try {
+      const { client } = await loadWebauthn()
+      if (client.isAvailable()) {
+        loginBio()
+        return
+      }
+    } catch {
+      // 生物识别模块加载失败时降级为账号密码登录
     }
   }
+  loginDialogVisible.value = true
 }
 
 function loginByToken(token) {
@@ -1157,6 +1272,7 @@ function login() {
 async function loginBio() {
   const credential = window.localStorage.getItem(bioLocalStorageKey)
   try {
+    const { client, parsers, server } = await loadWebauthn()
     const authentication = await client.authenticate({
       allowCredentials: credential == null ? [] : [JSON.parse(credential)],
       challenge: server.randomChallenge(),

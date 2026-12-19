@@ -145,7 +145,7 @@ import { getPromptDetail, savePrompt } from '@/api/ai'
 import { findUserBase } from '@/api/system'
 import { ElMessage } from 'element-plus'
 import { Close, Promotion, Loading } from '@element-plus/icons-vue'
-import { loadVditorModule, ensureVditorCss, preloadVditor, preloadVditorWhenIdle, getVditorLutePath, getVditorI18n } from '@/utils/vditorLoader'
+import { loadVditorModule, ensureVditorCss, preloadVditor, getVditorLutePath, getVditorI18n } from '@/utils/vditorLoader'
 
 const dialogVisible = defineModel({ default: false })
 
@@ -182,9 +182,6 @@ const vditorContainerRef = useTemplateRef('vditorContainerRef')
 const vditorInstance = shallowRef(null)
 const vditorReady = ref(false)
 const vditorReadyPromise = shallowRef(null)
-
-// 打开页面空闲时就开始预加载编辑器模块，避免首次打开提示词弹窗时干等
-preloadVditorWhenIdle()
 
 const form = ref({
   id: '',

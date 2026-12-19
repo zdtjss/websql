@@ -396,7 +396,8 @@ import { usePromptEditDialog } from '@/components/ai/usePromptEditDialog'
 import { getPromptList, delPrompt, getAIModels, requestSkillDegrade, extractPrompt } from '@/api/ai'
 import { listTableNames, listTableNamesBySchemas } from '@/api/conn'
 import { resolveSoleSchemaSelection } from './utils/schemaSelection'
-import { logout as logoutApi, canUseClassicView as canUseClassicViewApi, getSysMode } from '@/api/auth'
+import { logout as logoutApi, getSysMode } from '@/api/auth'
+import { ensureClassicViewPermission } from '@/router'
 import { unwrapResponse } from '@/utils/dbMetadata'
 import { useTheme } from '@/utils/useTheme'
 import { clearPendingSync } from '@/composables/useStorage'
@@ -1320,8 +1321,8 @@ function handleLoginSuccess(userData: any): void {
 }
 
 function checkClassicViewPermission(): void {
-  canUseClassicViewApi().then((resp) => {
-    canUseClassicView.value = !!(resp.data.data && resp.data.data.allowed)
+  ensureClassicViewPermission().then((allowed) => {
+    canUseClassicView.value = allowed
   }).catch(() => { canUseClassicView.value = false })
 }
 
@@ -1379,7 +1380,14 @@ watch(selectedTables, (val) => {
 onMounted(() => {
   const { initTheme } = useTheme()
   initTheme()
-  void mdRenderer.initHeavyDeps()
+  // 首屏为空态欢迎页时先让出主线程，空闲后再加载 markdown/katex/highlight，
+  // 避免与首次进入页面的分包下载/渲染争抢资源；有消息渲染时会由 mdReady 自动重渲染。
+  const startHeavyDeps = () => { void mdRenderer.initHeavyDeps() }
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(startHeavyDeps, { timeout: 1500 })
+  } else {
+    window.setTimeout(startHeavyDeps, 300)
+  }
   mdRenderer.setupMermaidObserver()
   setSendToAIHandler(handlePromptSendToAI)
   getSysModel()

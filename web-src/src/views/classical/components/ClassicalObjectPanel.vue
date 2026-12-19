@@ -65,7 +65,13 @@
             </button>
           </el-tooltip>
         </template>
-        <el-dropdown v-else-if="isRemote && loginSucc" trigger="click" placement="bottom-end" @command="onUserCommand">
+        <el-dropdown
+          v-else-if="isRemote && loginSucc"
+          trigger="click"
+          placement="bottom-end"
+          popper-class="cv-user-menu-popper"
+          @command="onUserCommand"
+        >
           <button
             type="button"
             class="icon-btn user-menu-btn"
@@ -77,22 +83,44 @@
           <template #dropdown>
             <el-dropdown-menu>
               <div class="user-menu-head">
-                <span class="user-menu-name">{{ currentUser?.name || '用户' }}</span>
-                <span v-if="currentUser?.isAdmin" class="role-badge role-badge--admin">管理员</span>
+                <span class="user-menu-avatar" aria-hidden="true">{{ userInitial }}</span>
+                <span class="user-menu-meta">
+                  <span class="user-menu-name">{{ currentUser?.name || '用户' }}</span>
+                  <span class="user-menu-sub">
+                    <span v-if="showAdminBadge" class="role-badge role-badge--admin">管理员</span>
+                    <template v-else>远程模式 · 已登录</template>
+                  </span>
+                </span>
               </div>
-              <el-dropdown-item divided command="changePassword">修改密码</el-dropdown-item>
-              <el-dropdown-item command="bio">生物识别</el-dropdown-item>
-              <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+              <div class="user-menu-divider" role="separator"></div>
+              <el-dropdown-item command="changePassword">
+                <el-icon :size="14"><Lock /></el-icon>
+                <span>修改密码</span>
+              </el-dropdown-item>
+              <el-dropdown-item command="bio">
+                <el-icon :size="14"><Key /></el-icon>
+                <span>生物识别</span>
+              </el-dropdown-item>
+              <el-dropdown-item command="logout" class="user-menu-item--danger">
+                <el-icon :size="14"><SwitchButton /></el-icon>
+                <span>退出登录</span>
+              </el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-dropdown v-else-if="!isRemote" trigger="click" placement="bottom-end">
+        <el-dropdown v-else-if="!isRemote" trigger="click" placement="bottom-end" popper-class="cv-user-menu-popper">
           <button type="button" class="icon-btn" title="本地模式" aria-label="用户菜单">
             <el-icon :size="15"><User /></el-icon>
           </button>
           <template #dropdown>
             <el-dropdown-menu>
-              <div class="user-menu-head">本地模式</div>
+              <div class="user-menu-head">
+                <span class="user-menu-avatar" aria-hidden="true">本</span>
+                <span class="user-menu-meta">
+                  <span class="user-menu-name">本地模式</span>
+                  <span class="user-menu-sub">无需登录 · 即开即用</span>
+                </span>
+              </div>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -346,7 +374,9 @@ import {
   Close,
   DocumentAdd,
   Grid,
+  Key,
   Loading,
+  Lock,
   Moon,
   MoreFilled,
   Operation,
@@ -356,6 +386,7 @@ import {
   Search,
   SetUp,
   Sunny,
+  SwitchButton,
   Tickets,
   Timer,
   Tools,
@@ -437,6 +468,14 @@ const colorOf = (connId: string) => connectionColor(connId, currentTheme.value =
 
 const dbTypeText = computed(() => dbTypeLabel(props.scope.dbType))
 const chipTitle = computed(() => props.scope.dbVersion || props.scope.connName || '选择连接')
+const userInitial = computed(() => {
+  const name = String(props.currentUser?.name || '').trim()
+  return name ? name.slice(0, 1).toUpperCase() : '用'
+})
+// 用户名本身为「管理员」时不再重复展示同文案徽标
+const showAdminBadge = computed(
+  () => !!props.currentUser?.isAdmin && String(props.currentUser?.name || '').trim() !== '管理员'
+)
 
 const keyword = ref('')
 const keywordTrimmed = computed(() => keyword.value.trim())
@@ -700,20 +739,126 @@ defineExpose({ openToolbox })
   border-bottom: 1px solid var(--cv-border, var(--border-primary));
 }
 
-.user-menu-head {
+/* 用户菜单弹层（挂载到 body，需用 :global + popper-class 限定） */
+:global(.cv-user-menu-popper.el-popper) {
+  border: 1px solid var(--border-primary);
+  border-radius: 12px;
+  background: var(--bg-primary);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
+  overflow: hidden;
+}
+
+:global(.cv-user-menu-popper .el-popper__arrow::before) {
+  border-color: var(--border-primary);
+  background: var(--bg-primary);
+}
+
+:global(.cv-user-menu-popper .el-dropdown-menu) {
+  min-width: 196px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--bg-primary);
+}
+
+:global(.cv-user-menu-popper .user-menu-head) {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  font-size: 12px;
-  color: var(--text-tertiary);
-  border-bottom: 1px solid var(--border-secondary);
+  gap: 10px;
+  padding: 8px 8px 10px;
   white-space: nowrap;
 }
 
-.user-menu-name {
-  color: var(--text-secondary);
-  font-weight: 500;
+:global(.cv-user-menu-popper .user-menu-avatar) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent-color);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+:global(.cv-user-menu-popper .user-menu-meta) {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+:global(.cv-user-menu-popper .user-menu-name) {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+:global(.cv-user-menu-popper .user-menu-sub) {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+:global(.cv-user-menu-popper .user-menu-sub .role-badge) {
+  height: 17px;
+  padding: 0 6px;
+  font-size: 10px;
+}
+
+:global(.cv-user-menu-popper .user-menu-divider) {
+  height: 1px;
+  margin: 0 4px 5px;
+  background: var(--border-secondary);
+}
+
+:global(.cv-user-menu-popper .el-dropdown-menu__item) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  margin: 1px 0;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 34px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+:global(.cv-user-menu-popper .el-dropdown-menu__item .el-icon) {
+  color: var(--text-tertiary);
+  transition: color 0.15s ease;
+}
+
+:global(.cv-user-menu-popper .el-dropdown-menu__item:not(.is-disabled):hover) {
+  background: var(--bg-hover);
+  color: var(--accent-color);
+}
+
+:global(.cv-user-menu-popper .el-dropdown-menu__item:not(.is-disabled):hover .el-icon) {
+  color: var(--accent-color);
+}
+
+:global(.cv-user-menu-popper .el-dropdown-menu__item.user-menu-item--danger) {
+  color: var(--danger-color);
+}
+
+:global(.cv-user-menu-popper .el-dropdown-menu__item.user-menu-item--danger .el-icon) {
+  color: var(--danger-color);
+}
+
+:global(.cv-user-menu-popper .el-dropdown-menu__item.user-menu-item--danger:not(.is-disabled):hover) {
+  background: color-mix(in srgb, var(--danger-color) 10%, transparent);
+  color: var(--danger-color);
 }
 
 .conn-chip {

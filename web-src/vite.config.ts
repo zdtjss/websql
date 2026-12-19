@@ -35,59 +35,6 @@ export default defineConfig({
       transformMixedEsModules: true,
     },
     chunkSizeWarningLimit: 1500,
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (id.includes('node_modules/vue') || id.includes('node_modules/pinia') || id.includes('node_modules/vue-router')) {
-            return 'vue-core';
-          }
-          if (id.includes('node_modules/element-plus')) {
-            return 'element-plus';
-          }
-          if (id.includes('node_modules/mermaid')) {
-            return 'mermaid';
-          }
-          if (id.includes('node_modules/markdown-it') || id.includes('node_modules/markdown-it-texmath')) {
-            return 'markdown-it';
-          }
-          if (id.includes('node_modules/katex')) {
-            return 'katex';
-          }
-          if (id.includes('node_modules/axios')) {
-            return 'axios';
-          }
-          if (id.includes('node_modules/codemirror') || id.includes('node_modules/@codemirror')) {
-            return 'codemirror';
-          }
-          if (id.includes('node_modules/xlsx')) {
-            return 'excel';
-          }
-          if (id.includes('node_modules/highlight.js')) {
-            return 'highlight';
-          }
-          if (id.includes('node_modules/@antv/x6') || id.includes('node_modules/@antv/layout')) {
-            return 'antv';
-          }
-          if (id.includes('node_modules/vditor')) {
-            return 'vditor';
-          }
-          if (id.includes('node_modules/sql-formatter')) {
-            return 'sql-formatter';
-          }
-          if (id.includes('node_modules')) {
-            return 'vendor';
-          }
-          if (id.includes('/src/views/')) {
-            const match = id.match(/\/src\/views\/([^/]+)/);
-            if (match) return `views/${match[1]}`;
-          }
-          if (id.includes('/src/components/')) {
-            const match = id.match(/\/src\/components\/([^/]+)/);
-            if (match) return `components/${match[1]}`;
-          }
-        }
-      }
-    },
     sourcemap: false,
     minify: 'terser',
     terserOptions: {

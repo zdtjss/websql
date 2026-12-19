@@ -291,7 +291,7 @@ func (s *userService) ResetPassword(userId, newPwd, currentUserId, currentUserNa
 // InitUser 初始化默认管理员账户
 func (s *userService) InitUser() error {
 	userId := idgen.RandomStr()
-	hashedPwd, err := HashPassword("Nway@12345")
+	hashedPwd, err := HashPassword("123456")
 	if err != nil {
 		return err
 	}
