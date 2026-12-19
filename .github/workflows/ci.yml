@@ -49,20 +49,20 @@ jobs:
 
       - name: 竞态测试（关键包）
         run: |
-          go test -race ./internal/database/ ./internal/app/sql/ ./internal/pkg/... -count=1
+          go test -race ./internal/database/ ./internal/app/sqleditor/ ./internal/pkg/... -count=1
           go test -race ./internal/ai/agent/ ./internal/app/admin/ ./internal/app/permission/ ./internal/migration/ -count=1
 
       # 安全链路重复运行：捕获增量输出审计器的边界抖动与状态机竞态。
       - name: 安全链路重复测试
         run: |
-          go test ./internal/ai/agent/ -count=100 -run 'Test(OutputGuard|BuildPermissionScope|PermissionScope|PermissionContract|ApplyRoleCapabilities|CanAIModifyData|DoSave|SessionBelongsTo|HistoryTrust|FilterHistoryForRun|Sanitize|Candidate|DenyByCapability|LookupToolPolicy|ToolDispatch|Recheck)'
+          go test ./internal/ai/agent/ ./internal/ai/agent/guard/ -count=100 -run 'Test(OutputGuard|BuildPermissionScope|PermissionScope|PermissionContract|ApplyRoleCapabilities|CanAIModifyData|DoSave|SessionBelongsTo|HistoryTrust|FilterHistoryForRun|Sanitize|Candidate|DenyByCapability|LookupToolPolicy|ToolDispatch|Recheck)'
           go test ./internal/app/admin/ -count=100 -run 'Test(RoleAllowsAIModify|RolesAllow)'
-          go test ./internal/ai/agent/ -count=20 -run 'Test(ResourcesFromToolCall|ExportQueryRunner|PreprocessQuestion|MaskText|MaskQueryResult)'
+          go test ./internal/ai/agent/ ./internal/ai/agent/guard/ -count=20 -run 'Test(ResourcesFromToolCall|ExportQueryRunner|PreprocessQuestion|MaskText|MaskQueryResult)'
 
       - name: 模糊测试（短时长）
         run: |
-          go test ./internal/ai/agent/ -run=^$ -fuzz=FuzzPreprocessQuestion -fuzztime=10s
-          go test ./internal/ai/agent/ -run=^$ -fuzz=FuzzOutputGuard -fuzztime=10s
+          go test ./internal/ai/agent/guard/ -run=^$ -fuzz=FuzzPreprocessQuestion -fuzztime=10s
+          go test ./internal/ai/agent/guard/ -run=^$ -fuzz=FuzzOutputGuard -fuzztime=10s
 
   frontend:
     name: 前端类型检查与单测
