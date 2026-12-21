@@ -54,6 +54,11 @@ func setupOverviewDB(t *testing.T) *sqlx.DB {
 	dbaccess.Init(db)
 	t.Cleanup(func() {
 		dbaccess.Init(nil)
+		poolSnapshotCache.Store(nil)
+		mgmtPoolCache.Store(nil)
+		mgmtDBInfoMu.Lock()
+		mgmtDBInfoValue = nil
+		mgmtDBInfoMu.Unlock()
 		_ = db.Close()
 	})
 	return db
@@ -164,10 +169,10 @@ func TestAdminOverview_UsageAggregation(t *testing.T) {
 		t.Errorf("AI 配置汇总错误：%+v", data.AI)
 	}
 
-	// 响应不包含任何版本字段（goVersion 为 Go 运行时版本，非系统版本）
+	// 响应不包含应用版本字段（goVersion 为 Go 运行时版本、dbVersion 为管理库官方版本）
 	raw := string(body)
 	if strings.Contains(raw, `"version"`) {
-		t.Errorf("概览响应不应包含 version 字段：%s", raw)
+		t.Errorf("概览响应不应包含应用 version 字段：%s", raw)
 	}
 	var generic map[string]any
 	if err := json.Unmarshal(body, &generic); err != nil {
@@ -182,8 +187,8 @@ func assertNoVersionKey(t *testing.T, v any, path string) {
 	case map[string]any:
 		for k, child := range m {
 			lower := strings.ToLower(k)
-			if lower == "version" || (strings.HasSuffix(lower, "version") && k != "goVersion") {
-				t.Errorf("响应不应包含版本字段 %s%s", path, k)
+			if lower == "version" || (strings.HasSuffix(lower, "version") && lower != "goversion" && lower != "dbversion") {
+				t.Errorf("响应不应包含应用版本字段 %s%s", path, k)
 			}
 			assertNoVersionKey(t, child, path+k+".")
 		}
@@ -238,7 +243,18 @@ func TestAdminOverview_MultiInstanceHeartbeat(t *testing.T) {
 	db := setupOverviewDB(t)
 	withRemoteConfig(t)
 
-	metricsJSON, _ := json.Marshal(sysmetrics.Snapshot{
+	metricsJSON, _ := json.Marshal(heartbeatMetrics{
+		Snapshot: sysmetrics.Snapshot{
+			CPUPercent: 3.2, SystemCPUPercent: 21.5, MemAllocBytes: 1024, Goroutines: 42, GoroutinesPeak: 64,
+		},
+		Pools: &PoolSnapshot{
+			PoolCount: 2, MaxOpen: 100, Open: 7, InUse: 3, Idle: 4,
+			Top: []PoolStat{{ID: "c1", Name: "生产库", DbType: "mysql", MaxOpen: 50, Open: 6, InUse: 3, Idle: 3}},
+		},
+		GoVersion: "go1.27.5",
+	})
+	// 旧版本心跳：metrics 中无 pools 字段，读取侧应兼容（Pools 为空）
+	legacyMetricsJSON, _ := json.Marshal(sysmetrics.Snapshot{
 		CPUPercent: 3.2, SystemCPUPercent: 21.5, MemAllocBytes: 1024, Goroutines: 42,
 	})
 
@@ -249,7 +265,7 @@ func TestAdminOverview_MultiInstanceHeartbeat(t *testing.T) {
 	// 过期实例（120 秒前上报，离线但仍展示最近快照）
 	mustExec(t, db, `INSERT INTO t_instance_heartbeat (instance_id, hostname, addr, pid, mode, started_at, last_seen_at, metrics)
 		VALUES ('inst-a', 'websql-a', '10.0.0.11:8080', 111, 'remote',
-			datetime(CURRENT_TIMESTAMP, '-7200 seconds'), datetime(CURRENT_TIMESTAMP, '-120 seconds'), ?)`, string(metricsJSON))
+			datetime(CURRENT_TIMESTAMP, '-7200 seconds'), datetime(CURRENT_TIMESTAMP, '-120 seconds'), ?)`, string(legacyMetricsJSON))
 	// 超过 24 小时的过期行应被清理
 	mustExec(t, db, `INSERT INTO t_instance_heartbeat (instance_id, hostname, addr, pid, mode, started_at, last_seen_at, metrics)
 		VALUES ('inst-old', 'websql-old', '10.0.0.9:8080', 99, 'remote',
@@ -281,6 +297,9 @@ func TestAdminOverview_MultiInstanceHeartbeat(t *testing.T) {
 			if !inst.Online {
 				t.Errorf("当前实例必须始终在线")
 			}
+			if inst.GoVersion == "" {
+				t.Errorf("当前实例应携带 Go 版本：%+v", inst)
+			}
 		}
 	}
 	if currentCount != 1 {
@@ -293,8 +312,14 @@ func TestAdminOverview_MultiInstanceHeartbeat(t *testing.T) {
 	if onlineInst.UptimeSeconds < 3590 || onlineInst.UptimeSeconds > 3700 {
 		t.Errorf("在线实例运行时长应约 3600 秒，实际 %d", onlineInst.UptimeSeconds)
 	}
-	if onlineInst.Metrics.Goroutines != 42 {
-		t.Errorf("心跳指标应被解析，goroutines=%d", onlineInst.Metrics.Goroutines)
+	if onlineInst.Metrics.Goroutines != 42 || onlineInst.Metrics.GoroutinesPeak != 64 {
+		t.Errorf("心跳指标应被解析，goroutines=%d peak=%d", onlineInst.Metrics.Goroutines, onlineInst.Metrics.GoroutinesPeak)
+	}
+	if onlineInst.Pools == nil || onlineInst.Pools.PoolCount != 2 || len(onlineInst.Pools.Top) != 1 || onlineInst.Pools.Top[0].Name != "生产库" {
+		t.Errorf("心跳连接池快照应被解析：%+v", onlineInst.Pools)
+	}
+	if onlineInst.GoVersion != "go1.27.5" {
+		t.Errorf("心跳 Go 版本应被解析：%+v", onlineInst)
 	}
 	offlineInst, ok := byID["inst-a"]
 	if !ok || offlineInst.Online {
@@ -302,6 +327,18 @@ func TestAdminOverview_MultiInstanceHeartbeat(t *testing.T) {
 	}
 	if offlineInst.LastSeenAt == "" || offlineInst.Metrics.CPUPercent != 3.2 {
 		t.Errorf("离线实例应保留最近快照与最后心跳时间：%+v", offlineInst)
+	}
+	if offlineInst.Pools != nil {
+		t.Errorf("旧版本心跳不含 pools 字段时应保持为空：%+v", offlineInst.Pools)
+	}
+	if offlineInst.GoVersion != "" {
+		t.Errorf("旧版本心跳不含 Go 版本字段时应保持为空：%+v", offlineInst)
+	}
+	if overview.Runtime.DBType != "sqlite" || overview.Runtime.DBVersion == "" {
+		t.Errorf("概览运行时应携带管理库官方类型/版本：%+v", overview.Runtime)
+	}
+	if overview.Runtime.DBPool == nil || overview.Runtime.DBPool.MaxOpen != 4 {
+		t.Errorf("概览运行时应携带管理库连接池状态：%+v", overview.Runtime.DBPool)
 	}
 
 	// 在线优先、同状态内按 hostname 稳定排序
@@ -340,6 +377,12 @@ func TestWriteInstanceHeartbeat_UpsertAndRemove(t *testing.T) {
 	}
 	if row.StartedAt == "" || row.LastSeenAt == "" || row.UptimeSeconds < 0 {
 		t.Errorf("心跳时间字段缺失：%+v", row)
+	}
+	if row.Pools == nil || row.Pools.PoolCount != 0 {
+		t.Errorf("实例连接池快照不应包含管理库：%+v", row.Pools)
+	}
+	if row.GoVersion == "" {
+		t.Errorf("心跳应携带 Go 版本：%+v", row)
 	}
 
 	removeInstanceHeartbeat()
@@ -411,5 +454,24 @@ func mustExec(t *testing.T, db *sqlx.DB, query string, args ...any) {
 	t.Helper()
 	if _, err := db.Exec(query, args...); err != nil {
 		t.Fatalf("执行 SQL 失败：%v\nSQL: %s", err, query)
+	}
+}
+
+// TestGetManagementDBInfo_Cached 校验管理库固定信息只采集一次，后续复用缓存。
+func TestGetManagementDBInfo_Cached(t *testing.T) {
+	db := setupOverviewDB(t)
+
+	info := getManagementDBInfo(db)
+	if info.Type != "sqlite" || info.Version == "" {
+		t.Fatalf("管理库信息采集不完整：%+v", info)
+	}
+	if mgmtDBInfoValue == nil {
+		t.Fatalf("首次采集成功后应写入缓存")
+	}
+	// 关闭连接后仍可命中缓存，证明未重复查询管理库
+	_ = db.Close()
+	cached := getManagementDBInfo(db)
+	if cached != info {
+		t.Fatalf("再次读取应复用缓存：%+v != %+v", cached, info)
 	}
 }

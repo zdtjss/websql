@@ -1,5 +1,5 @@
 import axios, { type AxiosInstance } from 'axios'
-import { sanitizeError } from '@/utils/errorHandler'
+import { markSessionExpiredError, sanitizeError } from '@/utils/errorHandler'
 import { ElMessage } from 'element-plus'
 
 const env = import.meta.env
@@ -55,7 +55,7 @@ http.interceptors.response.use(
           message: isLoginExpired ? (msg || '登录已过期，请重新登录') : ''
         }
       })
-      return Promise.reject(new Error(''))
+      return Promise.reject(markSessionExpiredError(new Error('')))
     }
     // 业务层权限拒绝（HTTP 200 + code 403）：只提示，不清会话
     if (code === 403) {
@@ -96,7 +96,7 @@ http.interceptors.response.use(
             message: isLoginExpired ? msg : ''
           }
         })
-        return Promise.reject(error)
+        return Promise.reject(markSessionExpiredError(error))
       }
 
       if (status === 429) {

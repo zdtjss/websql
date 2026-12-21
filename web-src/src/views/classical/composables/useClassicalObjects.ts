@@ -3,6 +3,7 @@ import { ElMessage } from 'element-plus'
 import { showTree } from '@/api/conn'
 import { listDbObjects, type DbObjectType } from '@/api/sql'
 import { useDbSchemaStore } from '@/stores/dbSchema'
+import { isUnauthorizedError } from '@/utils/errorHandler'
 import type { ClassicalScope } from './useClassicalWorkspace'
 
 export type ClassicalObjectType = DbObjectType
@@ -265,7 +266,8 @@ export function useClassicalObjects(scope: Ref<ClassicalScope>) {
     } catch (e) {
       if (token !== loadToken) return { tables: [], views: [] }
       console.error('[ClassicalObjects] load schema objects failed:', e)
-      error.value = '加载失败'
+      // 登录过期由请求层统一提示，不再置业务错误态（避免叠加“加载对象失败”提示）
+      error.value = isUnauthorizedError(e) ? '' : '加载失败'
       tables.value = []
       views.value = []
       groupLoaded.table = true
@@ -292,10 +294,10 @@ export function useClassicalObjects(scope: Ref<ClassicalScope>) {
           others[objType] = items
           groupLoaded[objType] = true
           groupErrors[objType] = ''
-        } catch {
+        } catch (e) {
           if (loadedKey.value !== cacheKey(s.connId, s.schema)) return
           groupLoaded[objType] = true
-          groupErrors[objType] = '加载失败'
+          groupErrors[objType] = isUnauthorizedError(e) ? '' : '加载失败'
         }
       })
     ).then(() => undefined)
@@ -337,8 +339,10 @@ export function useClassicalObjects(scope: Ref<ClassicalScope>) {
     } catch (e) {
       if (loadedKey.value !== key) return
       console.error('[ClassicalObjects] load group failed:', objType, e)
-      groupErrors[objType] = '加载失败'
       groupLoaded[objType] = true
+      // 登录过期由请求层统一提示，不再叠加业务错误提示
+      if (isUnauthorizedError(e)) return
+      groupErrors[objType] = '加载失败'
       const label = OBJECT_GROUP_CONFIG.find((g) => g.objType === objType)?.label || objType
       ElMessage.warning(`加载「${label}」失败，点击重试`)
     } finally {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -16,9 +17,11 @@ import (
 	"websql/internal/pkg/dberr"
 	"websql/internal/pkg/safego"
 	"websql/internal/sysmetrics"
+
+	"github.com/jmoiron/sqlx"
 )
 
-// 多实例心跳：每个实例每 10 秒向共享管理库 UPSERT 自身快照（不含版本字段），
+// 多实例心跳：每个实例每 10 秒向共享管理库 UPSERT 自身快照（不含应用版本字段，仅含 Go 运行时版本），
 // 在线判定阈值 30 秒；心跳写入与在线判定统一使用管理库当前时间，避免节点时钟偏差。
 // 超过 24 小时的过期行在启动时及定时清理；管理库不可用时静默跳过，不影响业务。
 const (
@@ -38,6 +41,9 @@ var (
 
 	instanceIDOnce  sync.Once
 	instanceIDValue string
+
+	goVersionOnce  sync.Once
+	goVersionValue string
 
 	instanceAddrMu sync.RWMutex
 	instanceAddr   = os.Getenv("WEBSQL_INSTANCE_ADDR")
@@ -81,6 +87,15 @@ func getInstanceAddr() string {
 // ProcessStartTime 返回进程启动时间。
 func ProcessStartTime() time.Time {
 	return processStartTime
+}
+
+// instanceGoVersion 返回本实例 Go 运行时版本。
+// Go 版本为进程级静态信息，每个实例只在首次需要时采集一次，心跳与概览复用同一结果。
+func instanceGoVersion() string {
+	goVersionOnce.Do(func() {
+		goVersionValue = runtime.Version()
+	})
+	return goVersionValue
 }
 
 // CurrentInstanceMode 返回当前实例部署模式：remote / local / desktop。
@@ -134,13 +149,44 @@ func StopInstanceHeartbeat() {
 	removeInstanceHeartbeat()
 }
 
+// heartbeatMetrics 心跳 metrics 字段的 JSON 结构：实例运行指标 + 连接池快照 + 单实例运行环境。
+// 内嵌 sysmetrics.Snapshot 使原有字段保持扁平，旧版本实例读取时忽略新增字段；
+// goVersion 为 Go 运行时版本（每实例只采集一次）；管理库为多实例共用，
+// 其连通状态与连接池不按实例上报，由概览接口统一采集。
+type heartbeatMetrics struct {
+	sysmetrics.Snapshot
+	Pools     *PoolSnapshot `json:"pools,omitempty"`
+	GoVersion string        `json:"goVersion,omitempty"`
+}
+
+// pingManagementDB 探测管理库连通性与耗时，供概览当前实例与心跳上报共用。
+func pingManagementDB(db *sqlx.DB) (string, int64) {
+	if db == nil {
+		return "error", 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := db.PingContext(ctx); err != nil {
+		return "error", 0
+	}
+	return "ok", time.Since(start).Milliseconds()
+}
+
 func writeInstanceHeartbeat() {
+	// 无论管理库是否可用都刷新一次连接池快照缓存，供概览接口降级展示使用
+	pools := refreshPoolSnapshot()
+	refreshManagementPoolSnapshot()
 	db := dbaccess.GetOrNil()
 	if db == nil {
 		return
 	}
 	snapshot := sysmetrics.Current()
-	metricsJSON, err := json.Marshal(snapshot)
+	metricsJSON, err := json.Marshal(heartbeatMetrics{
+		Snapshot:  snapshot,
+		Pools:     pools,
+		GoVersion: instanceGoVersion(),
+	})
 	if err != nil {
 		return
 	}
@@ -293,7 +339,8 @@ type heartbeatRow struct {
 	Online     int      `db:"online"`
 }
 
-// SnapshotInstance 概览接口返回的实例信息（不含版本字段）。
+// SnapshotInstance 概览接口返回的实例信息（不含应用版本字段，仅含 Go 运行时版本）。
+// GoVersion 为单实例运行环境，旧版本心跳可能缺失。
 type SnapshotInstance struct {
 	InstanceID    string              `json:"instanceId"`
 	Hostname      string              `json:"hostname"`
@@ -306,6 +353,8 @@ type SnapshotInstance struct {
 	LastSeenAt    string              `json:"lastSeenAt"`
 	UptimeSeconds int64               `json:"uptimeSeconds"`
 	Metrics       sysmetrics.Snapshot `json:"metrics"`
+	Pools         *PoolSnapshot       `json:"pools,omitempty"`
+	GoVersion     string              `json:"goVersion,omitempty"`
 }
 
 func dbNowAndThreshold(driver string) (nowExpr, thresholdExpr string) {
@@ -378,9 +427,9 @@ func loadHeartbeatInstances() []SnapshotInstance {
 		}
 		startedLocal := localNow.Add(-uptime)
 
-		var metrics sysmetrics.Snapshot
+		var hm heartbeatMetrics
 		if row.Metrics != "" {
-			_ = json.Unmarshal([]byte(row.Metrics), &metrics)
+			_ = json.Unmarshal([]byte(row.Metrics), &hm)
 		}
 
 		instances = append(instances, SnapshotInstance{
@@ -394,7 +443,9 @@ func loadHeartbeatInstances() []SnapshotInstance {
 			StartedAt:     startedLocal.Format(time.RFC3339),
 			LastSeenAt:    lastSeenLocal.Format(time.RFC3339),
 			UptimeSeconds: int64(uptime.Seconds()),
-			Metrics:       metrics,
+			Metrics:       hm.Snapshot,
+			Pools:         hm.Pools,
+			GoVersion:     hm.GoVersion,
 		})
 	}
 	return instances
@@ -423,5 +474,7 @@ func buildCurrentInstanceSnapshot() SnapshotInstance {
 		LastSeenAt:    now.Format(time.RFC3339),
 		UptimeSeconds: uptime,
 		Metrics:       sysmetrics.Current(),
+		Pools:         currentPoolSnapshot(),
+		GoVersion:     instanceGoVersion(),
 	}
 }

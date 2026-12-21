@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { handleError, sanitizeError } from '../errorHandler'
+import {
+  handleError,
+  isUnauthorizedError,
+  markSessionExpiredError,
+  sanitizeError,
+} from '../errorHandler'
 
 // 构造一个最小的 axios 风格错误对象
 function axiosError(data: unknown, status = 200) {
@@ -38,6 +43,18 @@ describe('handleError', () => {
   it('后端未返回 msg 时按 HTTP 状态兜底', () => {
     const msg = handleError(axiosError('', 502), '', { silent: true })
     expect(msg).toContain('502')
+  })
+})
+
+describe('isUnauthorizedError', () => {
+  it('识别 HTTP 401 与请求层标记的登录过期错误', () => {
+    expect(isUnauthorizedError(axiosError({ code: 401 }, 401))).toBe(true)
+    expect(isUnauthorizedError(markSessionExpiredError(new Error('')))).toBe(true)
+  })
+
+  it('普通业务错误不视为未授权', () => {
+    expect(isUnauthorizedError(axiosError({ code: 500, msg: '执行失败' }, 200))).toBe(false)
+    expect(isUnauthorizedError(new Error('系统错误'))).toBe(false)
   })
 })
 

@@ -73,12 +73,6 @@
           <section class="overview-section">
             <div class="section-head">
               <h2 class="section-title">系统运行状态</h2>
-              <span class="section-meta">
-                实例 {{ overview.runtime.instancesOnline }}/{{ overview.runtime.instancesTotal }} 在线 · 管理库
-                <span class="status-dot" :class="overview.runtime.db === 'ok' ? 'is-ok' : 'is-bad'"></span>
-                <template v-if="overview.runtime.db === 'ok'">正常 {{ overview.runtime.dbLatencyMs }} ms</template>
-                <template v-else>异常</template>
-              </span>
             </div>
             <RuntimeStatusPanel
               :runtime="overview.runtime"
@@ -305,22 +299,6 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
-}
-
-.status-dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.status-dot.is-ok {
-  background: var(--success-color, #67c23a);
-}
-
-.status-dot.is-bad {
-  background: var(--danger-color, #f56c6c);
 }
 
 /* 骨架屏 */

@@ -281,6 +281,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useStorage, clearPendingSync } from '@/composables/useStorage'
 import { useTheme } from '@/utils/useTheme.ts'
 import { buildSelectSQL } from '@/utils/sqlHelper'
+import { isUnauthorizedError } from '@/utils/errorHandler'
 import { resetDefaultHomepageCache } from '@/router'
 import { readStoredUser, resolveLandingPath } from '@/router/landing'
 
@@ -722,7 +723,8 @@ async function createSqlTab(targetScope, options = {}) {
       await objectsApi.ensureSchemaLoaded(s.connId, s.schema, s.dbType)
     } catch (e) {
       console.error('[ClassicalView] 预加载schema数据失败:', e)
-      ElMessage.warning('加载表结构失败，自动补全信息可能不可用')
+      // 登录过期由请求层统一提示，避免叠加业务错误提示
+      if (!isUnauthorizedError(e)) ElMessage.warning('加载表结构失败，自动补全信息可能不可用')
     } finally {
       const target = tabs.findTab(tab.tabId)
       if (target) target.loading = false
@@ -936,7 +938,7 @@ async function refreshConnection(connId) {
     }
   } catch (e) {
     console.error('[ClassicalView] refresh connection failed:', e)
-    ElMessage.warning('刷新连接失败，请重试')
+    if (!isUnauthorizedError(e)) ElMessage.warning('刷新连接失败，请重试')
   }
 }
 
@@ -953,7 +955,7 @@ async function refreshCurrent() {
     }
   } catch (e) {
     console.error('[ClassicalView] refresh current failed:', e)
-    ElMessage.warning('刷新失败，请重试')
+    if (!isUnauthorizedError(e)) ElMessage.warning('刷新失败，请重试')
   } finally {
     refreshing.value = false
   }

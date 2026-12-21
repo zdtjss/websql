@@ -157,6 +157,46 @@ func TestCollector_UnsupportedPlatformReturnsNull(t *testing.T) {
 	}
 }
 
+// TestCollector_GoroutinePeak 校验 Goroutine 峰值只增不减，瞬时值回落时仍保留历史峰值。
+func TestCollector_GoroutinePeak(t *testing.T) {
+	c := NewWithOptions(func() RawCounters { return RawCounters{} }, time.Second)
+
+	t0 := time.Now()
+	c.collectAt(t0)
+	first := c.Snapshot()
+	if first.Goroutines <= 0 || first.GoroutinesPeak != first.Goroutines {
+		t.Fatalf("首次采样峰值应等于当前值：当前=%d 峰值=%d", first.Goroutines, first.GoroutinesPeak)
+	}
+
+	// 阻塞一批 goroutine 抬高采样时刻的瞬时数量
+	block := make(chan struct{})
+	var wg sync.WaitGroup
+	const extra = 64
+	wg.Add(extra)
+	for i := 0; i < extra; i++ {
+		go func() {
+			defer wg.Done()
+			<-block
+		}()
+	}
+	c.collectAt(t0.Add(time.Second))
+	high := c.Snapshot()
+	if high.GoroutinesPeak < high.Goroutines || high.GoroutinesPeak < first.Goroutines {
+		t.Fatalf("峰值不应低于当前值：当前=%d 峰值=%d", high.Goroutines, high.GoroutinesPeak)
+	}
+
+	close(block)
+	wg.Wait()
+	c.collectAt(t0.Add(2 * time.Second))
+	last := c.Snapshot()
+	if last.GoroutinesPeak < high.GoroutinesPeak {
+		t.Fatalf("峰值不应回落：之前=%d 之后=%d", high.GoroutinesPeak, last.GoroutinesPeak)
+	}
+	if last.Goroutines > last.GoroutinesPeak {
+		t.Fatalf("当前值不应大于峰值：当前=%d 峰值=%d", last.Goroutines, last.GoroutinesPeak)
+	}
+}
+
 // TestCollector_ConcurrentReadWrite 并发采集与读取安全（配合 -race 验证）。
 func TestCollector_ConcurrentReadWrite(t *testing.T) {
 	c := NewWithOptions(func() RawCounters {

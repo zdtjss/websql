@@ -41,6 +41,7 @@ type Snapshot struct {
 	MemAllocBytes    uint64   `json:"memAllocBytes"`
 	MemSysBytes      uint64   `json:"memSysBytes"`
 	Goroutines       int      `json:"goroutines"`
+	GoroutinesPeak   int      `json:"goroutinesPeak"`
 	GCCount          uint32   `json:"gcCount"`
 	IOReadBps        *float64 `json:"ioReadBps"`
 	IOWriteBps       *float64 `json:"ioWriteBps"`
@@ -218,6 +219,14 @@ func (c *Collector) collectAt(now time.Time) {
 		}
 	}
 
+	// Goroutine 仅看瞬时值无法识别泄漏：同时记录进程启动以来的峰值，
+	// 当前值贴近峰值且峰值持续抬升才是泄漏信号。
+	goroutines := runtime.NumGoroutine()
+	goroutinesPeak := c.snapshot.GoroutinesPeak
+	if goroutines > goroutinesPeak {
+		goroutinesPeak = goroutines
+	}
+
 	c.snapshot = Snapshot{
 		CPUPercent:       cpuPercent,
 		SystemCPUPercent: sysCPUPercent,
@@ -226,7 +235,8 @@ func (c *Collector) collectAt(now time.Time) {
 		Load15:           cur.Load15,
 		MemAllocBytes:    mem.Alloc,
 		MemSysBytes:      mem.Sys,
-		Goroutines:       runtime.NumGoroutine(),
+		Goroutines:       goroutines,
+		GoroutinesPeak:   goroutinesPeak,
 		GCCount:          mem.NumGC,
 		IOReadBps:        ioRead,
 		IOWriteBps:       ioWrite,

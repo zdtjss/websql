@@ -3,11 +3,12 @@ package system
 import (
 	"context"
 	"net/http"
-	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	connpkg "websql/internal/app/conn"
 	"websql/internal/config"
 	"websql/internal/pkg/dbaccess"
 	"websql/internal/pkg/response"
@@ -16,22 +17,25 @@ import (
 )
 
 // 管理概览聚合接口：仅返回聚合数据，不返回 SQL 文本、用户名、连接地址、apiKey 等敏感信息；
-// 不包含任何版本字段（除 Go 运行时版本 goVersion 外）。
+// 不包含应用版本字段（仅返回 Go 运行时版本 goVersion 与管理库官方版本 dbVersion）。
 // 使用情况统计来自共享管理库，多实例部署下天然汇总全部实例数据；
 // 运行状态摘要为本次响应请求实例的视角，instances[] 为全部实例心跳聚合。
 
 type overviewRuntime struct {
-	Status          string `json:"status"`
-	DB              string `json:"db"`
-	DBLatencyMs     int64  `json:"dbLatencyMs"`
-	Mode            string `json:"mode"`
-	IsDesktop       bool   `json:"isDesktop"`
-	GoVersion       string `json:"goVersion"`
-	InstanceID      string `json:"instanceId"`
-	StartedAt       string `json:"startedAt"`
-	UptimeSeconds   int64  `json:"uptimeSeconds"`
-	InstancesTotal  int    `json:"instancesTotal"`
-	InstancesOnline int    `json:"instancesOnline"`
+	Status          string    `json:"status"`
+	DB              string    `json:"db"`
+	DBLatencyMs     int64     `json:"dbLatencyMs"`
+	DBType          string    `json:"dbType"`
+	DBVersion       string    `json:"dbVersion"`
+	DBPool          *PoolStat `json:"dbPool,omitempty"`
+	Mode            string    `json:"mode"`
+	IsDesktop       bool      `json:"isDesktop"`
+	GoVersion       string    `json:"goVersion"`
+	InstanceID      string    `json:"instanceId"`
+	StartedAt       string    `json:"startedAt"`
+	UptimeSeconds   int64     `json:"uptimeSeconds"`
+	InstancesTotal  int       `json:"instancesTotal"`
+	InstancesOnline int       `json:"instancesOnline"`
 }
 
 type overviewTypeCount struct {
@@ -98,18 +102,8 @@ func buildAdminOverview() adminOverviewResponse {
 	isDesktop := cfg != nil && cfg.IsDesktop
 
 	db := dbaccess.GetOrNil()
-	dbStatus := "error"
-	var dbLatencyMs int64
-	if db != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		start := time.Now()
-		err := db.PingContext(ctx)
-		cancel()
-		if err == nil {
-			dbStatus = "ok"
-			dbLatencyMs = time.Since(start).Milliseconds()
-		}
-	}
+	dbStatus, dbLatencyMs := pingManagementDB(db)
+	dbInfo := getManagementDBInfo(db)
 
 	runtimeStatus := "ok"
 	if dbStatus != "ok" {
@@ -134,9 +128,12 @@ func buildAdminOverview() adminOverviewResponse {
 			Status:          runtimeStatus,
 			DB:              dbStatus,
 			DBLatencyMs:     dbLatencyMs,
+			DBType:          dbInfo.Type,
+			DBVersion:       dbInfo.Version,
+			DBPool:          currentManagementPoolStat(),
 			Mode:            mode,
 			IsDesktop:       isDesktop,
-			GoVersion:       runtime.Version(),
+			GoVersion:       instanceGoVersion(),
 			InstanceID:      current.InstanceID,
 			StartedAt:       processStartTime.Format(time.RFC3339),
 			UptimeSeconds:   current.UptimeSeconds,
@@ -301,6 +298,55 @@ func overviewTimeCutoff(driver string, t time.Time) string {
 		return t.Format("2006-01-02T15:04:05")
 	default:
 		return t.Format("2006-01-02 15:04:05")
+	}
+}
+
+// managementDBInfo 共享管理库的固定展示信息：官方类型与版本。
+type managementDBInfo struct {
+	Type    string
+	Version string
+}
+
+var (
+	mgmtDBInfoMu    sync.Mutex
+	mgmtDBInfoValue *managementDBInfo
+)
+
+// getManagementDBInfo 返回管理库官方类型/版本；信息固定，成功采集一次后进程内缓存复用。
+func getManagementDBInfo(db *sqlx.DB) managementDBInfo {
+	if db == nil {
+		return managementDBInfo{}
+	}
+	mgmtDBInfoMu.Lock()
+	defer mgmtDBInfoMu.Unlock()
+	if mgmtDBInfoValue != nil {
+		return *mgmtDBInfoValue
+	}
+	info := collectManagementDBInfo(db)
+	if info.Version != "" {
+		mgmtDBInfoValue = &info
+	}
+	return info
+}
+
+// collectManagementDBInfo 复用连接模块的 GetDbVersionAndSchema 识别官方类型与版本。
+// 采集失败时对应字段留空，不影响概览其余内容返回。
+func collectManagementDBInfo(db *sqlx.DB) managementDBInfo {
+	if db == nil {
+		return managementDBInfo{}
+	}
+	driver := strings.ToLower(strings.TrimSpace(db.DriverName()))
+	dbType := driver
+	if dbType == "sqlite3" {
+		dbType = "sqlite"
+	}
+	_, version, actualType := connpkg.GetDbVersionAndSchema(db, dbType)
+	if actualType != "" {
+		dbType = actualType
+	}
+	return managementDBInfo{
+		Type:    dbType,
+		Version: strings.TrimSpace(version),
 	}
 }
 

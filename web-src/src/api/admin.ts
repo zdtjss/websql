@@ -12,6 +12,8 @@ export interface InstanceMetrics {
   memAllocBytes: number
   memSysBytes: number
   goroutines: number
+  /** 进程启动以来 Goroutine 峰值（旧版本心跳可能缺失） */
+  goroutinesPeak?: number
   gcCount: number
   ioReadBps: number | null
   ioWriteBps: number | null
@@ -19,7 +21,37 @@ export interface InstanceMetrics {
   netTxUtilPercent: number | null
 }
 
-/** 实例心跳快照（不含任何版本字段） */
+/** 单个数据库连接池的运行快照（等待次数/耗时为最近一个采样周期的增量） */
+export interface PoolStat {
+  id: string
+  name: string
+  /** 数据库官方类型：mysql / mariadb / oracle / sqlite */
+  dbType: string
+  /** 数据库官方版本（如 8.0.36 / 10.11.6） */
+  dbVersion?: string
+  /** 连接所属目录（连接树目录名） */
+  dirName?: string
+  maxOpen: number
+  open: number
+  inUse: number
+  idle: number
+  waitCount: number
+  waitDurationMs: number
+}
+
+/** 实例数据库连接池聚合指标（Top 仅保留最值得关注的少量连接池） */
+export interface PoolSnapshot {
+  poolCount: number
+  maxOpen: number
+  open: number
+  inUse: number
+  idle: number
+  waitCount: number
+  waitDurationMs: number
+  top: PoolStat[]
+}
+
+/** 实例心跳快照（不含应用版本字段，仅含 Go 运行时版本） */
 export interface InstanceInfo {
   instanceId: string
   hostname: string
@@ -32,6 +64,10 @@ export interface InstanceInfo {
   lastSeenAt: string
   uptimeSeconds: number
   metrics: InstanceMetrics
+  /** 数据库连接池快照（旧版本心跳可能缺失） */
+  pools?: PoolSnapshot
+  /** Go 运行时版本（旧版本心跳可能缺失） */
+  goVersion?: string
 }
 
 /** 操作类型分布条目 */
@@ -64,11 +100,17 @@ export interface AdminOverviewUsage {
   trend7d: OverviewTrendPoint[]
 }
 
-/** 运行状态摘要（本次响应请求实例视角） */
+/** 运行状态摘要（本次响应请求实例视角，管理库为多实例共享资源） */
 export interface AdminOverviewRuntime {
   status: string
   db: string
   dbLatencyMs: number
+  /** 管理库官方类型：mysql / mariadb / oracle / sqlite */
+  dbType: string
+  /** 管理库官方版本 */
+  dbVersion: string
+  /** 管理库连接池状态（当前响应实例） */
+  dbPool?: PoolStat
   mode: string
   isDesktop: boolean
   goVersion: string

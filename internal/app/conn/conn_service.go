@@ -126,7 +126,7 @@ func loadConnCfg(repo ConnRepo, id string) ([]ConnCfg, error) {
 		return []ConnCfg{entry.cfg}, nil
 	}
 
-	cfgList, err := repo.FindConnById(id)
+	cfgList, err := repo.FindConnByIdWithParent(id)
 	if err != nil || len(cfgList) == 0 {
 		return cfgList, err
 	}
@@ -258,7 +258,7 @@ func (s *connService) SaveConn(cfg *ConnCfg) (*ConnCfg, error) {
 	}
 	var dbSchema, dbVersion, actualDbType string
 	err = database.WithTempConn(dbParam, func(db *sqlx.DB) error {
-		dbSchema, dbVersion, actualDbType = getDbVersionAndSchema(db, cfg.DbType)
+		dbSchema, dbVersion, actualDbType = GetDbVersionAndSchema(db, cfg.DbType)
 		return nil
 	})
 	if err != nil {
@@ -383,7 +383,7 @@ func (s *connService) TestDbConn(cfg *ConnCfg) (string, string, string, error) {
 		if pingErr := db.Ping(); pingErr != nil {
 			return pingErr
 		}
-		dbSchema, dbVersion, actualDbType = getDbVersionAndSchema(db, cfg.DbType)
+		dbSchema, dbVersion, actualDbType = GetDbVersionAndSchema(db, cfg.DbType)
 		return nil
 	})
 	if err != nil {
@@ -555,10 +555,7 @@ func (s *connService) GetConnNoCheck(connId string) *sqlx.DB {
 	}
 
 	cfg := cfgList[0]
-	name := strPtr(cfg.Name)
-	user := strPtr(cfg.User)
 	url := strPtr(cfg.Url)
-	pwd := strPtr(cfg.Pwd)
 
 	resolvedURL, tunnelErr := ResolveConnURL(connId, cfg.DbType, url)
 	if tunnelErr != nil {
@@ -566,10 +563,9 @@ func (s *connService) GetConnNoCheck(connId string) *sqlx.DB {
 		return nil
 	}
 
-	db, err := database.GetConn(&database.DBParam{
-		Id: cfg.Id, Name: name, DbType: cfg.DbType,
-		User: user, Pwd: pwd, Url: resolvedURL,
-	})
+	param := ConvertToDBParam(&cfg)
+	param.Url = resolvedURL
+	db, err := database.GetConn(param)
 	if err != nil {
 		logger.Errorf("数据库连接创建失败: %s: %v", connId, err)
 		return nil
@@ -603,16 +599,24 @@ func ConvertToDBParam(cfg *ConnCfg) *database.DBParam {
 	if cfg.Url != nil {
 		url = *cfg.Url
 	}
-	return &database.DBParam{Id: cfg.Id, Name: name, DbType: cfg.DbType, User: user, Pwd: pwd, Url: url, DbSchema: dbSchema, DbVersion: dbVersion}
+	dirName := ""
+	if cfg.ParentName != nil {
+		dirName = *cfg.ParentName
+	}
+	return &database.DBParam{
+		Id: cfg.Id, Name: name, DbType: cfg.DbType, User: user, Pwd: pwd, Url: url,
+		DbSchema: dbSchema, DbVersion: dbVersion, DirName: dirName,
+	}
 }
 
-// getDbVersionAndSchema 获取数据库版本和 schema 信息，并自动修正 dbType。
+// GetDbVersionAndSchema 获取数据库版本和 schema 信息，并自动修正 dbType。
 // 对于 MySQL/MariaDB，通过 SELECT VERSION() 返回值判断真实数据库类型：
 //   - 返回值包含 "MariaDB" 则为 MariaDB
 //   - 否则视为 MySQL
 //
-// 这样即使用户在前端误选了 MySQL/MariaDB，保存时也会自动修正为正确的类型。
-func getDbVersionAndSchema(db *sqlx.DB, dbType string) (string, string, string) {
+// 这样即使用户在前端误选了 MySQL/MariaDB，保存时也会自动修正为正确的类型；
+// 概览等需要数据库官方类型/版本的场景复用同一实现。
+func GetDbVersionAndSchema(db *sqlx.DB, dbType string) (string, string, string) {
 	var versionSQL string
 	var schemaSQL string
 

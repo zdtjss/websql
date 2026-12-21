@@ -42,8 +42,18 @@ var (
 	dbLastUsed  = make(map[string]time.Time)
 	dbCancels   = make(map[string]context.CancelFunc) // 每个 DB 连接的健康检查 cancel
 	dbTimeouts  = make(map[string]time.Duration)      // 每个 DB 连接的语句超时
+	dbMeta      = make(map[string]poolMeta)           // 每个连接池的展示元数据（连接名/类型）
 	maxPoolSize = 100                                 // 最大连接池数量
 )
+
+// poolMeta 连接池展示元数据：连接建立时写入，仅记录展示信息，不含地址/口令等敏感信息。
+type poolMeta struct {
+	Name      string
+	DbType    string
+	DbVersion string
+	DirName   string
+	Temp      bool
+}
 
 const (
 	// defaultConnectTimeout 连接超时：数据库不可达时必须尽快失败，而不是挂住请求。
@@ -224,6 +234,13 @@ func GetConn(param *DBParam) (*sqlx.DB, error) {
 
 	DBMap[key] = db
 	dbLastUsed[key] = time.Now()
+	dbMeta[key] = poolMeta{
+		Name:      param.Name,
+		DbType:    param.DbType,
+		DbVersion: param.DbVersion,
+		DirName:   param.DirName,
+		Temp:      strings.HasPrefix(key, "tmp:"),
+	}
 	queryTimeout := time.Duration(param.QueryTimeoutSec) * time.Second
 	if queryTimeout > 0 {
 		dbTimeouts[key] = queryTimeout
@@ -319,6 +336,7 @@ func closeConnLocked(key string) {
 	delete(dbTimeouts, key)
 	delete(DBMap, key)
 	delete(dbLastUsed, key)
+	delete(dbMeta, key)
 }
 
 // ConnQueryTimeout 返回指定连接的语句超时。
@@ -454,6 +472,7 @@ type DBParam struct {
 	DbType    string `json:"dbType"`
 	DbSchema  string `json:"dbSchema"`
 	DbVersion string `json:"dbVersion"`
+	DirName   string `json:"dirName"`
 	// 连接超时（秒），<=0 使用默认 10s；语句超时（秒），<=0 使用默认 300s
 	ConnectTimeoutSec int `json:"connectTimeoutSec"`
 	QueryTimeoutSec   int `json:"queryTimeoutSec"`
@@ -544,4 +563,54 @@ func MngtdbBeginx() (*sqlx.Tx, error) {
 		return err
 	}, 3, 50*time.Millisecond)
 	return tx, err
+}
+
+// PoolStat 单个数据库连接池的运行时状态（取自 database/sql 的 DBStats，不含地址/口令等敏感信息）。
+// DbVersion / DirName 为连接建立时缓存的展示元数据。
+type PoolStat struct {
+	ID           string
+	Name         string
+	DbType       string
+	DbVersion    string
+	DirName      string
+	MaxOpen      int
+	Open         int
+	InUse        int
+	Idle         int
+	WaitCount    int64
+	WaitDuration time.Duration
+}
+
+// PoolStats 返回当前实例所有已建用户连接池的运行状态快照。
+// 一次性临时连接池（测试连接、保存前校验）生命周期极短，不纳入监控，避免干扰水位与趋势判断。
+func PoolStats() []PoolStat {
+	dbMapMu.RLock()
+	defer dbMapMu.RUnlock()
+
+	stats := make([]PoolStat, 0, len(DBMap))
+	for key, db := range DBMap {
+		meta := dbMeta[key]
+		if meta.Temp {
+			continue
+		}
+		s := db.Stats()
+		name := meta.Name
+		if name == "" {
+			name = key
+		}
+		stats = append(stats, PoolStat{
+			ID:           key,
+			Name:         name,
+			DbType:       meta.DbType,
+			DbVersion:    meta.DbVersion,
+			DirName:      meta.DirName,
+			MaxOpen:      s.MaxOpenConnections,
+			Open:         s.OpenConnections,
+			InUse:        s.InUse,
+			Idle:         s.Idle,
+			WaitCount:    s.WaitCount,
+			WaitDuration: s.WaitDuration,
+		})
+	}
+	return stats
 }

@@ -2,6 +2,7 @@ import { computed, reactive, ref } from 'vue'
 import { showTree } from '@/api/conn'
 import { loadConnections as loadConnectionsApi } from '@/utils/dbMetadata'
 import { useStorage } from '@/composables/useStorage'
+import { isUnauthorizedError } from '@/utils/errorHandler'
 
 export interface ClassicalConnection {
   id: string
@@ -224,7 +225,8 @@ export function useClassicalWorkspace() {
         return list
       })
       .catch((err) => {
-        schemasErrorByConn[connId] = '加载 Schema 失败'
+        // 登录过期由请求层统一提示，避免叠加业务错误提示
+        if (!isUnauthorizedError(err)) schemasErrorByConn[connId] = '加载 Schema 失败'
         throw err
       })
       .finally(() => {
@@ -355,7 +357,7 @@ export function useClassicalWorkspace() {
         persistMru()
       }
     } catch (e) {
-      connectionsError.value = '加载连接失败'
+      if (!isUnauthorizedError(e)) connectionsError.value = '加载连接失败'
       console.error('[ClassicalWorkspace] loadConnections failed:', e)
       return connections.value
     } finally {

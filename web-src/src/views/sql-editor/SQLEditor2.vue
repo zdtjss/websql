@@ -175,6 +175,7 @@ import { showTree } from '@/api/conn'
 import { execSQL, type SQLResult } from '@/api/sql'
 import { useStorage } from '@/composables/useStorage'
 import { buildWhereCondition, fmtVal, getDatePickerKind, getSqlDialect, isBinaryOrLobColumnType, quoteId } from '@/utils/sqlHelper'
+import { isUnauthorizedError } from '@/utils/errorHandler'
 import { useTheme } from '@/utils/useTheme'
 import { useSqlExecution } from './composables/useSqlExecution'
 import { useSqlFormat } from './composables/useSqlFormat'
@@ -463,7 +464,7 @@ function refreshSchema() {
         })
         .catch((err) => {
             console.error('[SQLEditor] refreshSchema failed:', err)
-            ElMessage({ message: '刷新失败', type: 'error' })
+            if (!isUnauthorizedError(err)) ElMessage({ message: '刷新失败', type: 'error' })
         })
         .finally(() => {
             refreshingSchema.value = false
@@ -839,7 +840,7 @@ watch(canModify, (can) => {
 })
 </script>
 
-<style>
+<style lang="css" scoped>
 .sql-editor-panel {
     height: 100%;
     min-height: 0;

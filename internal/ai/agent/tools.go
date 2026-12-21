@@ -174,12 +174,6 @@ func safeGetConn(connId, userId string) (conn *sqlx.DB, dbType string, err error
 	if cfgErr != nil || cfg == nil {
 		return nil, "", fmt.Errorf("连接配置不可用：%s", connId)
 	}
-	deref := func(p *string) string {
-		if p != nil {
-			return *p
-		}
-		return ""
-	}
 	pwd := ""
 	if cfg.Pwd != nil && cfg.DbType != "sqlite" {
 		decoded, decErr := crypto.AESDecode(*cfg.Pwd)
@@ -189,10 +183,8 @@ func safeGetConn(connId, userId string) (conn *sqlx.DB, dbType string, err error
 			pwd = decoded
 		}
 	}
-	conn, err = openManagedConn(&database.DBParam{
-		Id: cfg.Id, Name: deref(cfg.Name), DbType: cfg.DbType,
-		User: deref(cfg.User), Pwd: pwd, Url: deref(cfg.Url),
-	})
+	cfg.Pwd = &pwd
+	conn, err = openManagedConn(connpkg.ConvertToDBParam(cfg))
 	if err != nil {
 		log.Printf("[Tool] 获取连接失败 - connId=%s, err=%v\n", connId, err)
 		return nil, cfg.DbType, fmt.Errorf("数据库连接不可用：%w", err)
@@ -245,6 +237,12 @@ func loadConnCfgCached(connID string) (*connpkg.ConnCfg, error) {
 	var cfg connpkg.ConnCfg
 	if err := dbaccess.Get().Get(&cfg, "select * from t_conn where id = ?", connID); err != nil {
 		return nil, err
+	}
+	// 所属目录为可选展示信息，t_tree 不可用时忽略，不影响连接创建。
+	var dirName string
+	if err := dbaccess.Get().Get(&dirName,
+		"select t.label from t_conn c join t_tree t on c.parent_id = t.id where c.id = ?", connID); err == nil && dirName != "" {
+		cfg.ParentName = &dirName
 	}
 	connCfgCache.Store(connID, &connCfgCacheEntry{cfg: cfg, loadedAt: time.Now()})
 	cp := cfg

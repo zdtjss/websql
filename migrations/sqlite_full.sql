@@ -265,7 +265,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_data_mask_rule
 
 CREATE INDEX IF NOT EXISTS idx_data_mask_rule_conn ON t_data_mask_rule (conn_id);
 
--- 多实例心跳表：每个实例定期上报自身快照，概览接口据此聚合全部实例运行状态（不含版本字段）
+-- 多实例心跳表：每个实例定期上报自身快照，概览接口据此聚合全部实例运行状态（不含应用版本字段）
 CREATE TABLE IF NOT EXISTS t_instance_heartbeat (
     instance_id  TEXT PRIMARY KEY,
     hostname     TEXT,

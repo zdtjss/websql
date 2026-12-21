@@ -30,8 +30,10 @@ export interface AxiosErrorResponse {
 /** 类 axios 错误对象结构（仅取需要访问的字段） */
 interface AxiosLikeError {
   response?: AxiosErrorResponse
-  code?: string
+  code?: string | number
   message?: string
+  /** 请求层已统一走过登录过期流程的标记 */
+  __sessionExpired?: boolean
 }
 
 /** handleError 的可选配置 */
@@ -173,13 +175,26 @@ function extractAxiosErrorMsg(err: unknown): string {
 }
 
 /**
- * 判断是否为未授权（401）错误：统一由请求层 session-expired 流程提示，
- * 调用方 handleError 不再重复弹窗（避免退出登录/会话过期时堆积多条错误提示）。
+ * 标记该错误已由请求层统一走登录过期流程，
+ * 调用方据此跳过业务级错误提示（避免会话过期时堆积多条提示）。
  */
-function isUnauthorizedError(err: unknown): boolean {
+export function markSessionExpiredError<T>(err: T): T {
+  if (isPlainObject(err)) {
+    ;(err as Record<string, unknown>).__sessionExpired = true
+  }
+  return err
+}
+
+/**
+ * 判断是否为未授权（401）错误：统一由请求层 session-expired 流程提示，
+ * 调用方不再重复弹窗（避免退出登录/会话过期时堆积多条错误提示）。
+ */
+export function isUnauthorizedError(err: unknown): boolean {
   if (!isPlainObject(err)) return false
   const e = err as AxiosLikeError
-  return e.response?.status === 401
+  if (e.__sessionExpired) return true
+  if (e.response?.status === 401) return true
+  return e.code === 401 || e.code === '401'
 }
 
 /**

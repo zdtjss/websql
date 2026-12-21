@@ -269,7 +269,7 @@ CREATE TABLE IF NOT EXISTS t_data_mask_rule (
     KEY idx_data_mask_rule_conn (conn_id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
 
--- 多实例心跳表：每个实例定期上报自身快照，概览接口据此聚合全部实例运行状态（不含版本字段）
+-- 多实例心跳表：每个实例定期上报自身快照，概览接口据此聚合全部实例运行状态（不含应用版本字段）
 CREATE TABLE IF NOT EXISTS t_instance_heartbeat (
     instance_id  VARCHAR(128) PRIMARY KEY,
     hostname     VARCHAR(255),

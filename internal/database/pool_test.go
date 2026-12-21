@@ -92,6 +92,49 @@ func TestWithTempConn_ReleasesPool(t *testing.T) {
 	}
 }
 
+// TestPoolStats_ExcludesTempPools 监控快照只包含正式连接池（带连接名称），排除一次性临时连接池。
+func TestPoolStats_ExcludesTempPools(t *testing.T) {
+	userDB, err := sqlx.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("打开用户连接池失败: %v", err)
+	}
+	userDB.SetMaxOpenConns(7)
+	tempDB, err := sqlx.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("打开临时连接池失败: %v", err)
+	}
+	tempDB.SetMaxOpenConns(3)
+
+	dbMapMu.Lock()
+	DBMap["conn-1"] = userDB
+	dbMeta["conn-1"] = poolMeta{Name: "生产库", DbType: "mysql", DbVersion: "8.0.36", DirName: "生产目录"}
+	DBMap["tmp:test"] = tempDB
+	dbMeta["tmp:test"] = poolMeta{Name: "临时连接", DbType: "mysql", Temp: true}
+	dbMapMu.Unlock()
+	t.Cleanup(func() {
+		dbMapMu.Lock()
+		delete(DBMap, "conn-1")
+		delete(dbMeta, "conn-1")
+		delete(DBMap, "tmp:test")
+		delete(dbMeta, "tmp:test")
+		dbMapMu.Unlock()
+		_ = userDB.Close()
+		_ = tempDB.Close()
+	})
+
+	stats := PoolStats()
+	if len(stats) != 1 {
+		t.Fatalf("应仅返回正式连接池，实际 %d 个: %+v", len(stats), stats)
+	}
+	s := stats[0]
+	if s.ID != "conn-1" || s.Name != "生产库" || s.DbType != "mysql" || s.MaxOpen != 7 {
+		t.Fatalf("连接池快照字段错误: %+v", s)
+	}
+	if s.DbVersion != "8.0.36" || s.DirName != "生产目录" {
+		t.Fatalf("连接池应携带连接建立时缓存的版本与所属目录: %+v", s)
+	}
+}
+
 // TestWithTempConn_ConvertsPanicToError 连接失败必须返回 error 而不是 panic 到 HTTP 层。
 func TestWithTempConn_ConvertsPanicToError(t *testing.T) {
 	param := &DBParam{DbType: "mysql", Url: "tcp(127.0.0.1:1)/not_exists"}
