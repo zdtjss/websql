@@ -64,6 +64,8 @@ var (
 	// ErrConnParentNotFound 所属目录未落库（如前端未保存的临时目录）或被删除。
 	// 必须拒绝保存：否则 t_conn.parent_id 悬空，经典视图按目录匹配时该连接不可见。
 	ErrConnParentNotFound = errors.New("所属目录不存在，请先保存目录后再保存连接")
+	// ErrConnMaxOpenInvalid 连接级最大连接数必须为非负整数（0 表示跟随全局配置）。
+	ErrConnMaxOpenInvalid = errors.New("最大连接数不能为负数")
 )
 
 // connOpenError 保留 errors.Is(err, ErrConnOpenFailed) 语义，
@@ -141,6 +143,8 @@ func loadConnCfg(repo ConnRepo, id string) ([]ConnCfg, error) {
 		}
 	}
 	cfg.Pwd = &pwd
+	// 连接级连接池上限存于 t_system_config，随配置一起缓存，修改保存时会失效缓存
+	cfg.MaxOpenConns = GetConnMaxOpenConns(id)
 	connCfgCache.Lock()
 	connCfgCache.m[id] = &connCfgCacheEntry{cfg: cfg, expiresAt: now.Add(connCfgCacheTTL)}
 	connCfgCache.Unlock()
@@ -200,6 +204,9 @@ func (s *connService) SaveConn(cfg *ConnCfg) (*ConnCfg, error) {
 		return nil, ErrConnNameEmpty
 	}
 	cfg.Name = &name
+	if cfg.MaxOpenConns < 0 {
+		return nil, ErrConnMaxOpenInvalid
+	}
 	// 所属目录必须已落库：连接管理页新增目录时前端先用临时节点（temp_node_*），
 	// 目录未保存就把连接存进去会让 parent_id 悬空，经典视图将看不到该连接。
 	if parentID := strings.TrimSpace(cfg.ParentId.String()); parentID != "" {
@@ -223,11 +230,15 @@ func (s *connService) SaveConn(cfg *ConnCfg) (*ConnCfg, error) {
 
 	// 目标变更检测需要在更新前读取旧配置（仅用于判断是否需要重建连接池）
 	dsnChanged := true
+	oldMaxOpen := 0
 	if cfg.Id != "" {
+		oldMaxOpen = GetConnMaxOpenConns(cfg.Id)
 		if oldList, oldErr := s.repo.FindConnById(cfg.Id); oldErr == nil && len(oldList) > 0 {
 			dsnChanged = connTargetChanged(&oldList[0], cfg)
 		}
 	}
+	// 连接级最大连接数变更（含改回 0 跟随全局）时重建连接池，确保新上限立即生效
+	maxOpenChanged := cfg.MaxOpenConns != oldMaxOpen
 	// 回填已存口令必须放在 dsnChanged 判断之后：否则「只改名」会被误判为目标变更而重建连接池
 	s.fillSecretsFromStore(cfg)
 
@@ -290,16 +301,19 @@ func (s *connService) SaveConn(cfg *ConnCfg) (*ConnCfg, error) {
 		}
 	}
 
-	// 配置已变更：元数据缓存与连接配置短缓存必须失效；仅当连接目标变化时才延迟替换连接池，
+	// 配置已变更：元数据缓存与连接配置短缓存必须失效；仅当连接目标或连接池上限变化时才延迟替换连接池，
 	// 避免「只改个名称」就把在途查询打断。
 	invalidateConnCfgCache(savedId)
 	invalidateConnMetaCache(savedId)
-	if dsnChanged {
+	if dsnChanged || maxOpenChanged {
 		database.CloseConnLater(savedId, 3*time.Second)
 	}
-	// 只读标记与 SSH 配置单独持久化（不落在 t_conn，无需迁移）
+	// 只读标记、SSH 配置与连接级连接池上限单独持久化（不落在 t_conn，无需迁移）
 	if err := SetReadOnly(savedId, cfg.ReadOnly); err != nil {
 		log.Printf("[SaveConn] 保存只读标记失败 - id=%s, err=%v\n", savedId, err)
+	}
+	if err := SetConnMaxOpenConns(savedId, cfg.MaxOpenConns); err != nil {
+		log.Printf("[SaveConn] 保存连接池最大连接数失败 - id=%s, err=%v\n", savedId, err)
 	}
 	if err := SaveSSHConfig(savedId, cfg.SSH); err != nil {
 		log.Printf("[SaveConn] 保存 SSH 配置失败 - id=%s, err=%v\n", savedId, err)
@@ -315,6 +329,8 @@ func (s *connService) SaveConn(cfg *ConnCfg) (*ConnCfg, error) {
 	admin.InvalidateAllAuthCache()
 	if len(saved) > 0 {
 		saved[0].Pwd = nil
+		// 回填本次保存的连接池上限，前端据此更新节点缓存，再次编辑时不会显示为默认值
+		saved[0].MaxOpenConns = cfg.MaxOpenConns
 		return &saved[0], nil
 	}
 	return nil, nil
@@ -398,8 +414,9 @@ func (s *connService) TestDbConn(cfg *ConnCfg) (string, string, string, error) {
 func (s *connService) DeleteConn(id string) {
 	invalidateConnCfgCache(id)
 	_ = s.repo.DeleteConn(id)
-	// 同步清理只读标记与 SSH 配置（含隧道），避免 id 复用时继承旧设置
+	// 同步清理只读标记、连接池配置与 SSH 配置（含隧道），避免 id 复用时继承旧设置
 	DeleteReadOnlyFlag(id)
+	DeleteConnPoolConfig(id)
 	DeleteSSHConfig(id)
 	// 连接删除后管理员的全量权限视图需要立即刷新
 	admin.InvalidateAllAuthCache()
@@ -429,8 +446,10 @@ func (s *connService) ListConn2(name, parentId string, page, pageSize int) ([]Co
 	if err != nil {
 		return nil, 0, err
 	}
+	maxOpenMap := loadConnMaxOpenConnsMap()
 	for i := range list {
 		list[i].ReadOnly = IsReadOnly(list[i].Id)
+		list[i].MaxOpenConns = maxOpenMap[list[i].Id]
 		if sshCfg := LoadSSHConfig(list[i].Id); sshCfg != nil {
 			safe := *sshCfg
 			safe.Password = ""
@@ -606,6 +625,7 @@ func ConvertToDBParam(cfg *ConnCfg) *database.DBParam {
 	return &database.DBParam{
 		Id: cfg.Id, Name: name, DbType: cfg.DbType, User: user, Pwd: pwd, Url: url,
 		DbSchema: dbSchema, DbVersion: dbVersion, DirName: dirName,
+		MaxOpenConns: cfg.MaxOpenConns,
 	}
 }
 

@@ -17,6 +17,19 @@
         </el-radio-group>
       </section>
 
+      <section class="card-section">
+        <div class="section-head">
+          <h3>驾驶舱运行指标保留</h3>
+          <span class="section-hint">
+            运行状态与连接池趋势的采样数据最多保留 7 天，可按需设置为 1-7 天；过期数据每小时自动清理
+          </span>
+        </div>
+        <div class="retention-row">
+          <el-input-number v-model="form.metricRetentionDays" :min="1" :max="7" :step="1" step-strictly />
+          <span class="retention-unit">天</span>
+        </div>
+      </section>
+
       <section v-if="!isRemote" class="card-section">
         <div class="section-head">
           <h3>IP 访问控制（仅本地模式生效）</h3>
@@ -58,6 +71,7 @@ const initialSnapshot = ref('')
 
 const form = reactive({
   defaultHomepage: 'ai',
+  metricRetentionDays: 7,
   allowedIP: '127.0.0.1\n::1',
 })
 
@@ -87,6 +101,7 @@ const ipError = computed(() => {
 const snapshot = computed(() =>
   JSON.stringify({
     homepage: form.defaultHomepage,
+    metricRetentionDays: form.metricRetentionDays,
     allowedIP: isRemote.value ? '' : parsedIPs.value.join('\n'),
   }),
 )
@@ -98,6 +113,9 @@ async function load() {
     const resp = await getSystemConfig()
     const data = resp.data?.data || {}
     form.defaultHomepage = data.defaultHomepage === 'classical' ? 'classical' : 'ai'
+    const retentionDays = Number(data.metricRetentionDays)
+    form.metricRetentionDays =
+      Number.isFinite(retentionDays) && retentionDays >= 1 && retentionDays <= 7 ? Math.round(retentionDays) : 7
     if (Array.isArray(data.allowedIP)) {
       form.allowedIP = data.allowedIP.map(normalizeIpLine).join('\n')
     }
@@ -116,7 +134,10 @@ async function save() {
   }
   saving.value = true
   try {
-    const payload: Record<string, unknown> = { defaultHomepage: form.defaultHomepage }
+    const payload: Record<string, unknown> = {
+      defaultHomepage: form.defaultHomepage,
+      metricRetentionDays: form.metricRetentionDays,
+    }
     if (!isRemote.value) payload.allowedIP = parsedIPs.value
     unwrap(await saveSystemConfig(payload))
     storage.setItem('defaultHomepage', form.defaultHomepage)
@@ -198,6 +219,17 @@ onMounted(() => {
 
 .homepage-group {
   margin-top: 4px;
+}
+
+.retention-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.retention-unit {
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 
 .ip-textarea :deep(.el-textarea__inner) {

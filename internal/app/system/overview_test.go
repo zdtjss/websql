@@ -27,7 +27,8 @@ func setupOverviewDB(t *testing.T) *sqlx.DB {
 		`CREATE TABLE t_user (id TEXT PRIMARY KEY, login_name TEXT, name TEXT)`,
 		`CREATE TABLE t_role (id TEXT PRIMARY KEY, name TEXT, is_admin INTEGER DEFAULT 0)`,
 		`CREATE TABLE t_user_role (id TEXT PRIMARY KEY, user_id TEXT, role_id TEXT)`,
-		`CREATE TABLE t_conn (id TEXT PRIMARY KEY)`,
+		`CREATE TABLE t_conn (id TEXT PRIMARY KEY, name TEXT, db_type TEXT, db_version TEXT, parent_id TEXT)`,
+		`CREATE TABLE t_tree (id TEXT PRIMARY KEY, label TEXT, parent TEXT, sort_no INTEGER DEFAULT 0)`,
 		`CREATE TABLE t_ai_session (id TEXT PRIMARY KEY)`,
 		`CREATE TABLE t_prompt (id TEXT PRIMARY KEY)`,
 		`CREATE TABLE t_audit_log (
@@ -45,6 +46,23 @@ func setupOverviewDB(t *testing.T) *sqlx.DB {
 		`CREATE TABLE t_config_revision (
 			id INTEGER PRIMARY KEY, revision BIGINT NOT NULL DEFAULT 0, updated_at DATETIME
 		)`,
+		`CREATE TABLE t_instance_metric_history (
+			id VARCHAR(64) PRIMARY KEY, instance_id VARCHAR(128) NOT NULL, sampled_at BIGINT NOT NULL,
+			cpu_percent DOUBLE, system_cpu_percent DOUBLE, load1 DOUBLE, load5 DOUBLE, load15 DOUBLE,
+			mem_alloc_bytes BIGINT, mem_sys_bytes BIGINT, goroutines INTEGER,
+			io_read_bps DOUBLE, io_write_bps DOUBLE, net_rx_util_percent DOUBLE, net_tx_util_percent DOUBLE,
+			pool_max_open INTEGER, pool_open INTEGER, pool_in_use INTEGER, pool_idle INTEGER,
+			pool_wait_count BIGINT, pool_wait_duration_ms BIGINT,
+			mgmt_pool_max_open INTEGER, mgmt_pool_open INTEGER, mgmt_pool_in_use INTEGER, mgmt_pool_idle INTEGER,
+			mgmt_pool_wait_count BIGINT, mgmt_pool_wait_duration_ms BIGINT
+		)`,
+		`CREATE INDEX idx_imh_instance_time ON t_instance_metric_history(instance_id, sampled_at)`,
+		`CREATE TABLE t_instance_pool_history (
+			id VARCHAR(64) PRIMARY KEY, instance_id VARCHAR(128) NOT NULL, pool_id VARCHAR(255) NOT NULL,
+			sampled_at BIGINT NOT NULL, max_open INTEGER, open_count INTEGER, in_use INTEGER, idle INTEGER,
+			wait_count BIGINT, wait_duration_ms BIGINT
+		)`,
+		`CREATE INDEX idx_iph_instance_time ON t_instance_pool_history(instance_id, sampled_at)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
@@ -73,7 +91,7 @@ func withRemoteConfig(t *testing.T) *config.Config {
 	return cfg
 }
 
-// TestAdminOverview_UsageAggregation 校验计数、24h/7d 边界、操作类型分布、趋势分组与 AI 配置。
+// TestAdminOverview_UsageAggregation 校验计数、24h/7d 边界、趋势分组与 AI 配置。
 func TestAdminOverview_UsageAggregation(t *testing.T) {
 	db := setupOverviewDB(t)
 	withRemoteConfig(t)
@@ -99,7 +117,7 @@ func TestAdminOverview_UsageAggregation(t *testing.T) {
 		{"a4", "u3", "success", "sqleditor", "INSERT", now.Add(-10 * 24 * time.Hour)},
 		{"a5", "u3", "failed", "ai_agent", "UPDATE", now.Add(-1 * time.Hour)},
 		{"a6", "u3", "success", "ai_agent", "DDL", now.Add(-2 * 24 * time.Hour)},
-		// 管理员专属来源应被操作类型分布显式排除（即使记录归属非管理员）
+		// 历史记录（20 天前）计入累计总数，但不进入近 7 日统计
 		{"a7", "u3", "success", "permission", "PERMISSION_CHANGE", now.Add(-20 * 24 * time.Hour)},
 		{"a8", "u3", "success", "dbadmin", "DB_PRIVILEGE", now.Add(-20 * 24 * time.Hour)},
 	}
@@ -137,14 +155,6 @@ func TestAdminOverview_UsageAggregation(t *testing.T) {
 	if u.AuditTotal != 5 || u.AuditLast24h != 1 || u.AuditLast7d != 2 || u.AuditFailed != 1 || u.ActiveUsers24h != 1 {
 		t.Errorf("审计统计错误：total=%d 24h=%d 7d=%d failed=%d active24h=%d",
 			u.AuditTotal, u.AuditLast24h, u.AuditLast7d, u.AuditFailed, u.ActiveUsers24h)
-	}
-	if len(u.ByType) != 3 {
-		t.Fatalf("操作类型分布应有 3 项，实际 %d: %+v", len(u.ByType), u.ByType)
-	}
-	if u.ByType[0].Name != "DDL" || u.ByType[0].Count != 1 ||
-		u.ByType[1].Name != "INSERT" || u.ByType[1].Count != 1 ||
-		u.ByType[2].Name != "UPDATE" || u.ByType[2].Count != 1 {
-		t.Errorf("操作类型分布错误：%+v", u.ByType)
 	}
 	if len(u.Trend7d) == 0 {
 		t.Fatalf("近 7 日趋势不应为空")
@@ -248,8 +258,8 @@ func TestAdminOverview_MultiInstanceHeartbeat(t *testing.T) {
 			CPUPercent: 3.2, SystemCPUPercent: 21.5, MemAllocBytes: 1024, Goroutines: 42, GoroutinesPeak: 64,
 		},
 		Pools: &PoolSnapshot{
-			PoolCount: 2, MaxOpen: 100, Open: 7, InUse: 3, Idle: 4,
-			Top: []PoolStat{{ID: "c1", Name: "生产库", DbType: "mysql", MaxOpen: 50, Open: 6, InUse: 3, Idle: 3}},
+			PoolCount: 2,
+			Top:       []PoolStat{{ID: "c1", Name: "生产库", DbType: "mysql", MaxOpen: 50, Open: 6, InUse: 3, Idle: 3}},
 		},
 		GoVersion: "go1.27.5",
 	})
@@ -417,7 +427,7 @@ func TestAdminOverview_DegradedWithoutDB(t *testing.T) {
 	if overview.Usage.Users != 0 || overview.Usage.AuditTotal != 0 {
 		t.Errorf("管理库不可用时计数应为 0：%+v", overview.Usage)
 	}
-	if overview.Usage.ByType == nil || overview.Usage.Trend7d == nil {
+	if overview.Usage.Trend7d == nil {
 		t.Errorf("空统计应返回空数组而非 null")
 	}
 	if len(overview.Instances) != 1 || !overview.Instances[0].IsCurrent || !overview.Instances[0].Online {
@@ -454,6 +464,252 @@ func mustExec(t *testing.T, db *sqlx.DB, query string, args ...any) {
 	t.Helper()
 	if _, err := db.Exec(query, args...); err != nil {
 		t.Fatalf("执行 SQL 失败：%v\nSQL: %s", err, query)
+	}
+}
+
+// TestAdminOverviewHistory_Aggregation 校验趋势按时间桶聚合、按连接池聚合与高占比排序截断、当前实例管理库池视角与范围过滤。
+func TestAdminOverviewHistory_Aggregation(t *testing.T) {
+	db := setupOverviewDB(t)
+	withRemoteConfig(t)
+
+	now := time.Now()
+	base := (now.UnixMilli() / 30000) * 30000
+	currentID := InstanceID()
+	insertMetric := func(id, instanceID string, at int64, cpu, memAlloc float64, goroutines, mgmtInUse int) {
+		t.Helper()
+		mustExec(t, db, `INSERT INTO t_instance_metric_history (
+			id, instance_id, sampled_at, cpu_percent, system_cpu_percent, load1, load5, load15,
+			mem_alloc_bytes, mem_sys_bytes, goroutines, io_read_bps, io_write_bps,
+			net_rx_util_percent, net_tx_util_percent,
+			mgmt_pool_max_open, mgmt_pool_open, mgmt_pool_in_use, mgmt_pool_idle,
+			mgmt_pool_wait_count, mgmt_pool_wait_duration_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, instanceID, at, cpu, cpu*2, 1.0, 2.0, 3.0,
+			memAlloc, memAlloc*2, goroutines, 100.0, 50.0, 1.0, 2.0,
+			10, 3, mgmtInUse, 2, 1, 50)
+	}
+	insertPool := func(id, instanceID, poolID string, at int64, maxOpen, inUse, idle, open, wait int) {
+		t.Helper()
+		mustExec(t, db, `INSERT INTO t_instance_pool_history (
+			id, instance_id, pool_id, sampled_at,
+			max_open, open_count, in_use, idle, wait_count, wait_duration_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, instanceID, poolID, at, maxOpen, open, inUse, idle, wait, wait*100)
+	}
+	// 连接固定信息（名称/类型/版本/所属目录）不落采样表，查询时关联 t_conn、t_tree 补齐
+	mustExec(t, db, `INSERT INTO t_tree (id, label) VALUES ('dir-1', '生产目录')`)
+	mustExec(t, db, `INSERT INTO t_conn (id, name, db_type, db_version, parent_id) VALUES
+		('c1', '生产库', 'mysql', '8.0.36', 'dir-1'),
+		('c2', '报表库', 'mysql', '8.0.36', NULL),
+		('c3', '归档库', 'oracle', '19c', NULL),
+		('c5', '空闲库A', 'sqlite', '3.45.0', NULL),
+		('c6', '空闲库B', 'sqlite', '3.45.0', NULL),
+		('c9', '其他实例库', 'mysql', '8.0.36', NULL)`)
+	insertMetric("h1", currentID, base-90000, 10, 100, 10, 1)
+	insertMetric("h2", currentID, base-85000, 20, 300, 30, 3)
+	insertMetric("h3", currentID, base-30000, 40, 500, 50, 5)
+	// 超出 1h 范围的旧数据不应计入
+	insertMetric("h-old", currentID, now.Add(-2*time.Hour).UnixMilli(), 99, 999, 99, 9)
+	// 其他实例数据只影响其自身趋势
+	insertMetric("h-other", "inst-other", base-60000, 5, 50, 5, 1)
+
+	// 同一连接池在同一时间桶内的多条采样应求平均/累加
+	insertPool("p1", currentID, "c1", base-90000, 10, 2, 1, 3, 1)
+	insertPool("p2", currentID, "c1", base-85000, 10, 4, 2, 5, 2)
+	insertPool("p3", currentID, "c1", base-30000, 10, 8, 1, 9, 0)
+	insertPool("p4", currentID, "c2", base-85000, 100, 1, 0, 1, 0)
+	insertPool("p5", currentID, "c3", base-85000, 10, 9, 0, 9, 0)
+	insertPool("p6", currentID, "c5", base-85000, 100, 0, 0, 0, 0)
+	insertPool("p7", currentID, "c6", base-85000, 100, 0, 0, 0, 0)
+	// 超出范围的旧采样与其他实例采样不应计入
+	insertPool("p-old", currentID, "c4", now.Add(-2*time.Hour).UnixMilli(), 10, 5, 0, 5, 0)
+	insertPool("p-other", "inst-other", "c9", base-60000, 10, 5, 0, 5, 0)
+
+	resp := buildAdminOverviewHistory(currentID, "1h", now)
+	if resp.Range != "1h" || resp.BucketMs != 30000 || resp.InstanceID != currentID {
+		t.Fatalf("历史响应元信息错误：%+v", resp)
+	}
+	if len(resp.Metrics) != 2 || len(resp.ManagementPool) != 2 {
+		t.Fatalf("应聚合为 2 个时间桶，实际 metrics=%d mgmt=%d", len(resp.Metrics), len(resp.ManagementPool))
+	}
+	m0 := resp.Metrics[0]
+	if m0.CPUPercent != 15 || m0.SystemCPUPercent != 30 || m0.MemAllocBytes != 200 || m0.Goroutines != 20 {
+		t.Errorf("首桶均值错误：%+v", m0)
+	}
+	if m0.Load1 == nil || *m0.Load1 != 1 || m0.IOReadBps == nil || *m0.IOReadBps != 100 {
+		t.Errorf("首桶可空指标均值错误：%+v", m0)
+	}
+	if resp.Metrics[1].CPUPercent != 40 {
+		t.Errorf("第二桶 CPU 均值应为 40，实际 %+v", resp.Metrics[1])
+	}
+	g0 := resp.ManagementPool[0]
+	if g0.InUse != 2 || g0.Idle != 2 || g0.MaxOpen != 10 || g0.WaitCount != 2 {
+		t.Errorf("首桶管理库连接池聚合错误：%+v", g0)
+	}
+
+	// 连接池按平均使用率高到低排序并返回全部：c3（90%）> c1（55%）> c2（1%）> 空闲库A > 空闲库B
+	if len(resp.PoolSeries) != 5 {
+		t.Fatalf("连接池趋势应返回全部 5 个连接池，实际 %d", len(resp.PoolSeries))
+	}
+	if resp.PoolSeries[0].ID != "c3" || resp.PoolSeries[1].ID != "c1" || resp.PoolSeries[2].ID != "c2" ||
+		resp.PoolSeries[3].ID != "c5" || resp.PoolSeries[4].ID != "c6" {
+		t.Fatalf("连接池趋势排序错误：%+v", resp.PoolSeries)
+	}
+	c1Series := resp.PoolSeries[1]
+	if c1Series.Name != "生产库" || c1Series.DbType != "mysql" || c1Series.DbVersion != "8.0.36" || c1Series.DirName != "生产目录" {
+		t.Errorf("连接池趋势元信息错误：%+v", c1Series)
+	}
+	if len(c1Series.Points) != 2 {
+		t.Fatalf("c1 应聚合为 2 个时间桶，实际 %d", len(c1Series.Points))
+	}
+	cp0 := c1Series.Points[0]
+	if cp0.T != base-90000 || cp0.InUse != 3 || cp0.Idle != 1.5 || cp0.Open != 4 || cp0.MaxOpen != 10 || cp0.WaitCount != 3 || cp0.WaitDurationMs != 300 {
+		t.Errorf("首桶连接池聚合错误：%+v", cp0)
+	}
+	if c1Series.Points[1].InUse != 8 {
+		t.Errorf("第二桶连接池均值错误：%+v", c1Series.Points[1])
+	}
+
+	// 查询其他实例时，管理库连接池仍取当前响应实例视角，连接池趋势只含该实例数据
+	other := buildAdminOverviewHistory("inst-other", "1h", now)
+	if len(other.Metrics) != 1 || other.Metrics[0].CPUPercent != 5 {
+		t.Fatalf("其他实例趋势错误：%+v", other.Metrics)
+	}
+	if len(other.ManagementPool) != 2 {
+		t.Errorf("管理库连接池趋势应固定取当前实例视角，实际 %d 桶", len(other.ManagementPool))
+	}
+	if len(other.PoolSeries) != 1 || other.PoolSeries[0].ID != "c9" {
+		t.Errorf("其他实例连接池趋势应仅包含该实例连接池，实际 %+v", other.PoolSeries)
+	}
+}
+
+// TestMetricHistory_WriteRetentionAndCleanup 校验采样写入、保留天数配置约束与过期清理。
+func TestMetricHistory_WriteRetentionAndCleanup(t *testing.T) {
+	db := setupOverviewDB(t)
+	withRemoteConfig(t)
+
+	pools := &PoolSnapshot{
+		PoolCount: 1,
+		Top: []PoolStat{{
+			ID: "c1", Name: "生产库", DbType: "mysql", DbVersion: "8.0.36", DirName: "生产目录",
+			MaxOpen: 20, Open: 4, InUse: 2, Idle: 2, WaitCount: 1, WaitDurationMs: 30,
+		}},
+	}
+	mgmt := &PoolSnapshot{
+		PoolCount: 1,
+		Top:       []PoolStat{{ID: "mgmt", Name: "管理库", DbType: "sqlite", MaxOpen: 10, Open: 3, InUse: 1, Idle: 2}},
+	}
+	writeMetricHistorySample(db, sysmetrics.Snapshot{CPUPercent: 12.5, SystemCPUPercent: 30, MemAllocBytes: 1024, Goroutines: 42}, pools, mgmt)
+
+	var count int
+	if err := db.Get(&count, `SELECT COUNT(*) FROM t_instance_metric_history WHERE instance_id = ?`, InstanceID()); err != nil {
+		t.Fatalf("查询采样记录失败：%v", err)
+	}
+	if count != 1 {
+		t.Fatalf("应写入 1 条采样记录，实际 %d", count)
+	}
+	var cpu float64
+	var mgmtPoolInUse int
+	if err := db.QueryRow(`SELECT cpu_percent, mgmt_pool_in_use FROM t_instance_metric_history WHERE instance_id = ?`, InstanceID()).Scan(&cpu, &mgmtPoolInUse); err != nil {
+		t.Fatalf("读取采样字段失败：%v", err)
+	}
+	if cpu != 12.5 || mgmtPoolInUse != 1 {
+		t.Errorf("采样字段错误：cpu=%v mgmtPoolInUse=%d", cpu, mgmtPoolInUse)
+	}
+	var poolID string
+	var poolInUse, poolMaxOpen int
+	var poolWaitCount int64
+	if err := db.QueryRow(`SELECT pool_id, in_use, max_open, wait_count FROM t_instance_pool_history WHERE instance_id = ?`, InstanceID()).Scan(&poolID, &poolInUse, &poolMaxOpen, &poolWaitCount); err != nil {
+		t.Fatalf("读取连接池采样失败：%v", err)
+	}
+	if poolID != "c1" || poolInUse != 2 || poolMaxOpen != 20 || poolWaitCount != 1 {
+		t.Errorf("连接池采样字段错误：id=%s inUse=%d maxOpen=%d wait=%d", poolID, poolInUse, poolMaxOpen, poolWaitCount)
+	}
+
+	// 保留天数配置：1-7 天有效，越界/非法值回退或收敛
+	setRetention := func(v string) {
+		mustExec(t, db, `INSERT INTO t_system_config (id, config_key, config_value, config_type) VALUES ('ret', 'system.metricRetentionDays', ?, 'system')
+			ON CONFLICT(config_key) DO UPDATE SET config_value = excluded.config_value`, v)
+	}
+	setRetention("3")
+	if got := metricRetentionDays(db); got != 3 {
+		t.Errorf("配置 3 天应生效，实际 %d", got)
+	}
+	setRetention("99")
+	if got := metricRetentionDays(db); got != maxMetricRetentionDays {
+		t.Errorf("超过上限应收敛为 %d，实际 %d", maxMetricRetentionDays, got)
+	}
+	setRetention("bad")
+	if got := metricRetentionDays(db); got != defaultMetricRetentionDays {
+		t.Errorf("非法配置应回退默认 %d，实际 %d", defaultMetricRetentionDays, got)
+	}
+	setRetention("1")
+
+	oldAt := time.Now().Add(-48 * time.Hour).UnixMilli()
+	mustExec(t, db, `INSERT INTO t_instance_metric_history (id, instance_id, sampled_at, cpu_percent) VALUES ('old', ?, ?, 1)`, InstanceID(), oldAt)
+	mustExec(t, db, `INSERT INTO t_instance_pool_history (id, instance_id, pool_id, sampled_at, in_use) VALUES ('p-old', ?, 'c1', ?, 1)`, InstanceID(), oldAt)
+	cleanupExpiredMetricHistory()
+	if err := db.Get(&count, `SELECT COUNT(*) FROM t_instance_metric_history WHERE id = 'old'`); err != nil {
+		t.Fatalf("查询清理结果失败：%v", err)
+	}
+	if count != 0 {
+		t.Fatalf("超过保留期的采样应被清理，实际剩余 %d", count)
+	}
+	if err := db.Get(&count, `SELECT COUNT(*) FROM t_instance_pool_history WHERE id = 'p-old'`); err != nil {
+		t.Fatalf("查询连接池清理结果失败：%v", err)
+	}
+	if count != 0 {
+		t.Fatalf("超过保留期的连接池采样应被清理，实际剩余 %d", count)
+	}
+	if err := db.Get(&count, `SELECT COUNT(*) FROM t_instance_metric_history WHERE id <> 'old'`); err != nil {
+		t.Fatalf("查询保留记录失败：%v", err)
+	}
+	if count == 0 {
+		t.Errorf("保留期内的采样不应被清理")
+	}
+	if err := db.Get(&count, `SELECT COUNT(*) FROM t_instance_pool_history WHERE id <> 'p-old'`); err != nil {
+		t.Fatalf("查询保留连接池记录失败：%v", err)
+	}
+	if count == 0 {
+		t.Errorf("保留期内的连接池采样不应被清理")
+	}
+}
+
+// TestAdminOverviewHistoryHandler_Validation 校验趋势接口参数校验与空数组兜底。
+func TestAdminOverviewHistoryHandler_Validation(t *testing.T) {
+	setupOverviewDB(t)
+	withRemoteConfig(t)
+
+	call := func(query string) (int, json.RawMessage) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/api/admin/overview/history"+query, nil)
+		GetAdminOverviewHistoryHandler(rec, req)
+		var envelope struct {
+			Code int             `json:"code"`
+			Data json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+			t.Fatalf("解析响应信封失败：%v body=%s", err, rec.Body.String())
+		}
+		return envelope.Code, envelope.Data
+	}
+
+	if code, _ := call("?range=bad"); code != 400 {
+		t.Fatalf("非法范围应返回 400，实际 %d", code)
+	}
+	code, data := call("?range=1h")
+	if code != 200 {
+		t.Fatalf("合法请求应返回 200，实际 %d", code)
+	}
+	var resp overviewHistoryResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		t.Fatalf("解析历史响应失败：%v", err)
+	}
+	if resp.Metrics == nil || resp.PoolSeries == nil || resp.ManagementPool == nil {
+		t.Errorf("无历史数据时应返回空数组而非 null：%+v", resp)
+	}
+	if resp.InstanceID != InstanceID() || resp.Range != "1h" {
+		t.Errorf("默认应返回当前实例与 1h 范围：%+v", resp)
 	}
 }
 

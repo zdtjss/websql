@@ -54,7 +54,7 @@ Image understanding: upload a screenshot and a multimodal model identifies UI el
 | --- | --- |
 | ![Edit table definition](docs/修改表定义.png) | ![Fingerprint login dialog](docs/指纹识别对话框.png) |
 
-Admin cockpit: usage overview, 7-day operation trend, top 5 operation types, and instance runtime metrics
+Admin cockpit: usage overview, 7-day operation trend, instance runtime metrics, and connection pool trends
 
 ![Admin cockpit](docs/管理员驾驶舱.png)
 

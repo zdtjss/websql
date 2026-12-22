@@ -38,11 +38,6 @@ type overviewRuntime struct {
 	InstancesOnline int       `json:"instancesOnline"`
 }
 
-type overviewTypeCount struct {
-	Name  string `json:"name"`
-	Count int    `json:"count"`
-}
-
 type overviewTrendPoint struct {
 	Date        string `json:"date" db:"date"`
 	Count       int    `json:"count" db:"count"`
@@ -61,7 +56,6 @@ type overviewUsage struct {
 	AuditLast7d    int                  `json:"auditLast7d"`
 	AuditFailed    int                  `json:"auditFailed"`
 	ActiveUsers24h int                  `json:"activeUsers24h"`
-	ByType         []overviewTypeCount  `json:"byType"`
 	Trend7d        []overviewTrendPoint `json:"trend7d"`
 }
 
@@ -179,7 +173,6 @@ func collectOverviewInstances(current SnapshotInstance) []SnapshotInstance {
 // collectOverviewUsage 并发执行使用情况计数（限制并发、整体 3 秒超时，单项失败保持 0）。
 func collectOverviewUsage(db *sqlx.DB) overviewUsage {
 	usage := overviewUsage{
-		ByType:  []overviewTypeCount{},
 		Trend7d: []overviewTrendPoint{},
 	}
 	if db == nil {
@@ -241,17 +234,6 @@ func collectOverviewUsage(db *sqlx.DB) overviewUsage {
 	run(func() {
 		usage.ActiveUsers24h = queryCount(
 			"SELECT COUNT(DISTINCT user_id) FROM t_audit_log WHERE exec_time >= ? AND "+nonAdminAuditFilter, last24h)
-	})
-	run(func() {
-		var rows []overviewTypeCount
-		// 权限变更与库账号管理为管理员专属操作，驾驶舱口径不含管理员，
-		// 显式排除可避免管理员被删除/降权后其历史记录重新混入操作类型分布。
-		if err := db.SelectContext(ctx, &rows,
-			`SELECT COALESCE(sql_type, '') AS name, COUNT(*) AS count
-			 FROM t_audit_log WHERE `+nonAdminAuditFilter+` AND COALESCE(source, '') NOT IN ('permission', 'dbadmin')
-			 GROUP BY sql_type ORDER BY count DESC, name ASC`); err == nil && rows != nil {
-			usage.ByType = rows
-		}
 	})
 	run(func() {
 		usage.Trend7d = queryTrend7d(ctx, db, last7d)

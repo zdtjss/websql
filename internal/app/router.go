@@ -182,8 +182,9 @@ func MainRegister(r chi.Router) {
 			r.Get("/findUserByRole", admin.FindUserByRole)
 			r.Get("/findUser", admin.FindUser)
 			r.Get("/userEffectivePermissions", admin.GetUserEffectivePermissions)
-			// 管理驾驶舱概览聚合接口（仅管理员；本地模式放行）
+			// 管理驾驶舱概览与运行趋势历史接口（仅管理员；本地模式放行）
 			r.Get("/admin/overview", system.GetAdminOverviewHandler)
+			r.Get("/admin/overview/history", system.GetAdminOverviewHistoryHandler)
 		})
 
 		r.Get("/promptList", admin.PromptList)

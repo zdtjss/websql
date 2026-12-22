@@ -12,14 +12,11 @@ import (
 
 // 本文件提供实例级用户连接池与管理库连接池的监控快照：
 // 心跳循环每个周期采样一次（refreshPoolSnapshot），概览接口读取最近快照缓存；
-// 实例快照只汇总用户连接池；管理库为多实例共用，不混入实例连接池聚合，
-// 单独采样（refreshManagementPoolSnapshot）由概览接口作为共享资源返回。
+// 连接池分别属于不同数据库连接，不做跨池聚合，快照包含全部用户连接池并按使用率排序；
+// 管理库为多实例共用，不混入实例连接池，单独采样（refreshManagementPoolSnapshot）
+// 由概览接口作为共享资源返回。
 // WaitCount / WaitDuration 为累计计数器，这里按相邻两次采样差值（约一个心跳周期）输出，
 // 累计值随池存活时间单调增长，没有趋势判断意义。
-
-// poolTopLimit Top 列表最多保留的连接池数量：连接很多时只上报最值得关注的少量池，
-// 避免心跳 JSON 与前端展示随连接数线性膨胀。
-const poolTopLimit = 5
 
 // PoolStat 单个连接池的运行状态快照（等待次数/耗时为最近一个采样周期的增量）。
 // DbType / DbVersion 为数据库官方类型与版本（如 mariadb / 10.11.6），DirName 为连接所属目录。
@@ -37,16 +34,11 @@ type PoolStat struct {
 	WaitDurationMs int64  `json:"waitDurationMs"`
 }
 
-// PoolSnapshot 本实例数据库连接池聚合指标：汇总全部连接池，Top 仅保留最值得关注的少量池。
+// PoolSnapshot 本实例数据库连接池快照：PoolCount 为连接池总数，
+// Top 为全部连接池按使用率排序后的列表（字段名 top 沿用既有心跳协议，不再截断）。
 type PoolSnapshot struct {
-	PoolCount      int        `json:"poolCount"`
-	MaxOpen        int        `json:"maxOpen"`
-	Open           int        `json:"open"`
-	InUse          int        `json:"inUse"`
-	Idle           int        `json:"idle"`
-	WaitCount      int64      `json:"waitCount"`
-	WaitDurationMs int64      `json:"waitDurationMs"`
-	Top            []PoolStat `json:"top"`
+	PoolCount int        `json:"poolCount"`
+	Top       []PoolStat `json:"top"`
 }
 
 var (
@@ -130,7 +122,7 @@ func managementPoolStat() *database.PoolStat {
 	}
 }
 
-// buildPoolSnapshot 将原始累计计数转换为聚合快照，并更新传入的基线映射（调用方持锁）。
+// buildPoolSnapshot 将原始累计计数转换为单池快照，并更新传入的基线映射（调用方持锁）。
 // 连接池被重建（或序号复用）时累计计数可能回落，按 0 增量处理并重设基线。
 func buildPoolSnapshot(raw []database.PoolStat, prevWait map[string]int64, prevWaitDur map[string]time.Duration) *PoolSnapshot {
 	snap := &PoolSnapshot{Top: []PoolStat{}}
@@ -165,14 +157,8 @@ func buildPoolSnapshot(raw []database.PoolStat, prevWait map[string]int64, prevW
 			WaitDurationMs: durDelta.Milliseconds(),
 		}
 		stats = append(stats, stat)
-		snap.PoolCount++
-		snap.MaxOpen += stat.MaxOpen
-		snap.Open += stat.Open
-		snap.InUse += stat.InUse
-		snap.Idle += stat.Idle
-		snap.WaitCount += stat.WaitCount
-		snap.WaitDurationMs += stat.WaitDurationMs
 	}
+	snap.PoolCount = len(stats)
 
 	// 清理已下线连接池的基线，避免映射随连接增删无限增长
 	for id := range prevWait {
@@ -182,18 +168,18 @@ func buildPoolSnapshot(raw []database.PoolStat, prevWait map[string]int64, prevW
 		}
 	}
 
-	// 排序优先级：本周期出现等待 → 使用率更高 → 使用中连接更多 → 打开更多 → 名称稳定排序
+	// 排序优先级：使用率更高 → 使用中连接更多 → 等待更多 → 打开更多 → 名称稳定排序
 	sort.Slice(stats, func(i, j int) bool {
 		a, b := stats[i], stats[j]
-		if a.WaitCount != b.WaitCount {
-			return a.WaitCount > b.WaitCount
-		}
 		ra, rb := poolUsagePercent(a.InUse, a.MaxOpen), poolUsagePercent(b.InUse, b.MaxOpen)
 		if ra != rb {
 			return ra > rb
 		}
 		if a.InUse != b.InUse {
 			return a.InUse > b.InUse
+		}
+		if a.WaitCount != b.WaitCount {
+			return a.WaitCount > b.WaitCount
 		}
 		if a.Open != b.Open {
 			return a.Open > b.Open
@@ -203,9 +189,6 @@ func buildPoolSnapshot(raw []database.PoolStat, prevWait map[string]int64, prevW
 		}
 		return a.ID < b.ID
 	})
-	if len(stats) > poolTopLimit {
-		stats = stats[:poolTopLimit]
-	}
 	snap.Top = append(snap.Top, stats...)
 	return snap
 }

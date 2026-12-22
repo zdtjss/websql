@@ -47,6 +47,8 @@ type SystemConfigAll struct {
 	OutterUser      string        `json:"outterUser"`
 	AllowedIP       []string      `json:"allowedIP"`
 	DefaultHomepage string        `json:"defaultHomepage"`
+	// MetricRetentionDays 驾驶舱运行指标历史保留天数（1-7，默认 7）。
+	MetricRetentionDays int `json:"metricRetentionDays"`
 	// AI 权限策略：指针用于区分「未提交」与显式关闭/设置。
 	RoleCapabilityVersion *int  `json:"roleCapabilityVersion,omitempty"`
 	AIPolicyEnforce       *bool `json:"aiPolicyEnforce,omitempty"`
@@ -489,9 +491,10 @@ func GetAllSystemConfigHandler(w http.ResponseWriter, r *http.Request) {
 	logger.PrintErr(errors.New("开始获取所有系统配置"))
 
 	cfg := &SystemConfigAll{
-		OutterUser:      GetSystemConfigValue("system.outterUser"),
-		SelectedModelId: GetSystemConfigValue("ai.selectedModelId"),
-		DefaultHomepage: GetSystemConfigValue("system.defaultHomepage"),
+		OutterUser:          GetSystemConfigValue("system.outterUser"),
+		SelectedModelId:     GetSystemConfigValue("ai.selectedModelId"),
+		DefaultHomepage:     GetSystemConfigValue("system.defaultHomepage"),
+		MetricRetentionDays: GetMetricRetentionDays(),
 	}
 
 	modelListJSON := GetSystemConfigValue("ai.modelList")
@@ -603,6 +606,7 @@ type systemConfigAllUpdate struct {
 	OutterUser            *string        `json:"outterUser"`
 	AllowedIP             *[]string      `json:"allowedIP"`
 	DefaultHomepage       *string        `json:"defaultHomepage"`
+	MetricRetentionDays   *int           `json:"metricRetentionDays"`
 	RoleCapabilityVersion *int           `json:"roleCapabilityVersion"`
 	AIPolicyEnforce       *bool          `json:"aiPolicyEnforce"`
 }
@@ -643,6 +647,19 @@ func SaveAllSystemConfigHandler(w http.ResponseWriter, r *http.Request) {
 	if cfg.DefaultHomepage != nil {
 		batch = append(batch, &SystemConfigSave{
 			ConfigKey: "system.defaultHomepage", ConfigValue: *cfg.DefaultHomepage, ConfigType: "system", Remark: "默认首页",
+		})
+	}
+	if cfg.MetricRetentionDays != nil {
+		days := *cfg.MetricRetentionDays
+		if days < minMetricRetentionDays || days > maxMetricRetentionDays {
+			response.WriteErr(w, http.StatusOK, 400, "运行指标保留天数需在 1-7 天之间")
+			return
+		}
+		batch = append(batch, &SystemConfigSave{
+			ConfigKey:   metricRetentionConfigKey,
+			ConfigValue: strconv.Itoa(days),
+			ConfigType:  "system",
+			Remark:      "驾驶舱运行指标历史保留天数（1-7天）",
 		})
 	}
 	if cfg.RoleCapabilityVersion != nil {

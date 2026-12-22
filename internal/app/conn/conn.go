@@ -41,7 +41,7 @@ func SaveConn(w http.ResponseWriter, r *http.Request) {
 	saved, err := getDefaultConn().SaveConn(cfg)
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrConnNameEmpty), errors.Is(err, ErrConnNameDuplicate), errors.Is(err, ErrConnParentNotFound):
+		case errors.Is(err, ErrConnNameEmpty), errors.Is(err, ErrConnNameDuplicate), errors.Is(err, ErrConnParentNotFound), errors.Is(err, ErrConnMaxOpenInvalid):
 			response.WriteErr(w, 200, 400, err.Error())
 		case errors.Is(err, ErrConnOpenFailed):
 			response.WriteErr(w, 200, 500, err.Error())

@@ -161,7 +161,7 @@
     </div>
 
     <!-- 连接编辑对话框 -->
-    <el-dialog v-model="connDialogVisible" :title="connDialogTitle" width="560px" top="6vh"
+    <el-dialog v-model="connDialogVisible" :title="connDialogTitle" width="600px" top="6vh"
       class="conn-edit-dialog" :draggable="true" append-to-body>
       <el-form :model="connForm" label-width="100px">
         <el-form-item label="连接名称" required>
@@ -304,6 +304,18 @@
               placeholder="留空则不校验主机密钥（会记录警告）" />
           </el-form-item>
         </template>
+        <el-form-item label="最大连接数">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <el-input-number
+              v-model="connForm.maxOpenConns"
+              :min="0"
+              :step="1"
+              controls-position="right"
+              style="width: 160px"
+            />
+            <span class="readonly-tip">该连接连接池的最大连接数，0 表示跟随全局配置</span>
+          </div>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button :loading="connTesting" @click="testConnForm">测试连接</el-button>
@@ -685,7 +697,7 @@ watch(filterText, (val) => {
 const connDialogVisible = ref(false)
 const connSaving = ref(false)
 const connTesting = ref(false)
-const connForm = ref({ id: '', name: '', dbType: 'mysql', parentId: '', user: '', pwd: '', url: '', readOnly: false, sshEnabled: false, sshHost: '', sshPort: 22, sshUser: '', sshAuthType: 'password', sshPassword: '', sshKeyPath: '', sshKeyPassphrase: '', sshKnownHostsPath: '' })
+const connForm = ref({ id: '', name: '', dbType: 'mysql', parentId: '', user: '', pwd: '', url: '', readOnly: false, maxOpenConns: 0, sshEnabled: false, sshHost: '', sshPort: 22, sshUser: '', sshAuthType: 'password', sshPassword: '', sshKeyPath: '', sshKeyPassphrase: '', sshKnownHostsPath: '' })
 // 编辑已有连接时，是否已保存过 SSH 配置（决定口令 placeholder）
 const hasSavedSsh = ref(false)
 
@@ -735,7 +747,7 @@ const resolveConnTarget = () => {
 
 const openAddConn = (parentId = '') => {
   hasSavedSsh.value = false
-  connForm.value = { id: '', name: '', dbType: 'mysql', parentId: parentId || '', user: '', pwd: '', url: '', readOnly: false, sshEnabled: false, sshHost: '', sshPort: 22, sshUser: '', sshAuthType: 'password', sshPassword: '', sshKeyPath: '', sshKeyPassphrase: '', sshKnownHostsPath: '' }
+  connForm.value = { id: '', name: '', dbType: 'mysql', parentId: parentId || '', user: '', pwd: '', url: '', readOnly: false, maxOpenConns: 0, sshEnabled: false, sshHost: '', sshPort: 22, sshUser: '', sshAuthType: 'password', sshPassword: '', sshKeyPath: '', sshKeyPassphrase: '', sshKnownHostsPath: '' }
   connDialogVisible.value = true
 }
 
@@ -752,6 +764,7 @@ const openEditConn = (node) => {
     pwd: '',
     url: raw.url || '',
     readOnly: !!raw.readOnly,
+    maxOpenConns: Number(raw.maxOpenConns) || 0,
     sshEnabled: !!ssh,
     sshHost: ssh?.host || '',
     sshPort: ssh?.port || 22,
@@ -789,7 +802,8 @@ const submitConn = () => {
     parentId: form.parentId || '',
     user: form.user || '',
     url: target.url,
-    readOnly: !!form.readOnly
+    readOnly: !!form.readOnly,
+    maxOpenConns: Number(form.maxOpenConns) || 0
   }
   if (form.sshEnabled) {
     if (!validateSshForm()) return

@@ -88,5 +88,3 @@ internal/app/sqlopt/data/
 .trae/
 canvases/
 docs/测试用例/
-migrations/mysql/
-migrations/sqlite/

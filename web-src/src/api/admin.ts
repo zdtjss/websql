@@ -39,15 +39,9 @@ export interface PoolStat {
   waitDurationMs: number
 }
 
-/** 实例数据库连接池聚合指标（Top 仅保留最值得关注的少量连接池） */
+/** 实例数据库连接池快照（连接池分属不同连接，不做跨池聚合；top 包含全部连接池，按使用率降序） */
 export interface PoolSnapshot {
   poolCount: number
-  maxOpen: number
-  open: number
-  inUse: number
-  idle: number
-  waitCount: number
-  waitDurationMs: number
   top: PoolStat[]
 }
 
@@ -70,12 +64,6 @@ export interface InstanceInfo {
   goVersion?: string
 }
 
-/** 操作类型分布条目 */
-export interface OverviewTypeCount {
-  name: string
-  count: number
-}
-
 /** 近 7 日趋势条目（操作数 + 当日活跃用户数） */
 export interface OverviewTrendPoint {
   date: string
@@ -96,7 +84,6 @@ export interface AdminOverviewUsage {
   auditLast7d: number
   auditFailed: number
   activeUsers24h: number
-  byType: OverviewTypeCount[]
   trend7d: OverviewTrendPoint[]
 }
 
@@ -140,4 +127,66 @@ export interface AdminOverview {
 /** 获取管理驾驶舱概览，对应 GET /admin/overview（管理员） */
 export function getAdminOverview(): Promise<AxiosResponse<ApiResponse<AdminOverview>>> {
   return http.get('/admin/overview')
+}
+
+/** 运行趋势时间范围 */
+export type OverviewHistoryRange = '1h' | '6h' | '24h' | '7d'
+
+/** 运行指标趋势点（按时间桶聚合后的平均值） */
+export interface OverviewHistoryMetricsPoint {
+  /** 时间桶起始时间（epoch 毫秒） */
+  t: number
+  cpuPercent: number
+  systemCpuPercent: number
+  load1: number | null
+  load5: number | null
+  load15: number | null
+  memAllocBytes: number
+  memSysBytes: number
+  goroutines: number
+  ioReadBps: number | null
+  ioWriteBps: number | null
+  netRxUtilPercent: number | null
+  netTxUtilPercent: number | null
+}
+
+/** 连接池使用趋势点（使用中/空闲/打开为平均值，等待次数为桶内合计） */
+export interface OverviewHistoryPoolPoint {
+  t: number
+  inUse: number
+  idle: number
+  open: number
+  maxOpen: number
+  waitCount: number
+  waitDurationMs: number
+}
+
+/** 单个连接池的趋势序列（接口返回全部连接池，按平均使用率降序） */
+export interface OverviewHistoryPoolSeries {
+  id: string
+  name: string
+  dbType: string
+  dbVersion?: string
+  dirName?: string
+  points: OverviewHistoryPoolPoint[]
+}
+
+/** 管理驾驶舱运行趋势历史响应 */
+export interface AdminOverviewHistory {
+  instanceId: string
+  range: OverviewHistoryRange
+  from: number
+  to: number
+  bucketMs: number
+  metrics: OverviewHistoryMetricsPoint[]
+  poolSeries: OverviewHistoryPoolSeries[]
+  managementPool: OverviewHistoryPoolPoint[]
+}
+
+/** 获取实例运行指标与高占比连接池趋势，对应 GET /admin/overview/history（管理员） */
+export function getAdminOverviewHistory(params: {
+  instanceId?: string
+  range: OverviewHistoryRange
+}): Promise<AxiosResponse<ApiResponse<AdminOverviewHistory>>> {
+  return http.get('/admin/overview/history', { params })
 }

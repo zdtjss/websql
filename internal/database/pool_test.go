@@ -135,6 +135,42 @@ func TestPoolStats_ExcludesTempPools(t *testing.T) {
 	}
 }
 
+// TestGetConn_PerConnMaxOpenConns 连接级最大连接数应覆盖全局配置，且对已存在的连接池动态生效。
+func TestGetConn_PerConnMaxOpenConns(t *testing.T) {
+	param := &DBParam{Id: "conn-maxopen-test", DbType: "sqlite", Url: ":memory:", MaxOpenConns: 3}
+	db, err := GetConn(param)
+	if err != nil {
+		t.Fatalf("创建连接池失败: %v", err)
+	}
+	t.Cleanup(func() { ReleaseConn(param) })
+	if got := db.Stats().MaxOpenConnections; got != 3 {
+		t.Fatalf("连接级最大连接数应生效为 3，实际 %d", got)
+	}
+
+	// 修改连接级上限后再次获取同一个池，应直接应用新上限
+	updated := *param
+	updated.MaxOpenConns = 7
+	same, err := GetConn(&updated)
+	if err != nil {
+		t.Fatalf("复用连接池失败: %v", err)
+	}
+	if same != db {
+		t.Fatal("相同 key 应复用同一个连接池")
+	}
+	if got := db.Stats().MaxOpenConnections; got != 7 {
+		t.Fatalf("连接级最大连接数修改后应生效为 7，实际 %d", got)
+	}
+
+	// 未携带连接级上限的调用方（MaxOpenConns=0）复用已有池时不得把上限重置为全局默认
+	plain := &DBParam{Id: "conn-maxopen-test", DbType: "sqlite", Url: ":memory:"}
+	if _, err := GetConn(plain); err != nil {
+		t.Fatalf("不带连接级上限复用连接池失败: %v", err)
+	}
+	if got := db.Stats().MaxOpenConnections; got != 7 {
+		t.Fatalf("MaxOpenConns=0 的调用方不应重置连接级上限，实际 %d", got)
+	}
+}
+
 // TestWithTempConn_ConvertsPanicToError 连接失败必须返回 error 而不是 panic 到 HTTP 层。
 func TestWithTempConn_ConvertsPanicToError(t *testing.T) {
 	param := &DBParam{DbType: "mysql", Url: "tcp(127.0.0.1:1)/not_exists"}

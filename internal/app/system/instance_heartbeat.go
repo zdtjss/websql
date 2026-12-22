@@ -117,6 +117,7 @@ func CurrentInstanceMode() string {
 func StartInstanceHeartbeat() {
 	heartbeatStartOnce.Do(func() {
 		cleanupExpiredHeartbeats()
+		cleanupExpiredMetricHistory()
 		writeInstanceHeartbeat()
 		stopCh := make(chan struct{})
 		heartbeatStopCh = stopCh
@@ -133,6 +134,7 @@ func StartInstanceHeartbeat() {
 					writeInstanceHeartbeat()
 				case <-cleanupTicker.C:
 					cleanupExpiredHeartbeats()
+					cleanupExpiredMetricHistory()
 				}
 			}
 		})
@@ -176,7 +178,7 @@ func pingManagementDB(db *sqlx.DB) (string, int64) {
 func writeInstanceHeartbeat() {
 	// 无论管理库是否可用都刷新一次连接池快照缓存，供概览接口降级展示使用
 	pools := refreshPoolSnapshot()
-	refreshManagementPoolSnapshot()
+	mgmtPool := refreshManagementPoolSnapshot()
 	db := dbaccess.GetOrNil()
 	if db == nil {
 		return
@@ -189,6 +191,10 @@ func writeInstanceHeartbeat() {
 	})
 	if err != nil {
 		return
+	}
+	// 运行指标历史采样：供管理驾驶舱趋势图使用（每 30 秒一次），失败静默跳过不影响心跳
+	if shouldSampleMetricHistory(time.Now()) {
+		writeMetricHistorySample(db, snapshot, pools, mgmtPool)
 	}
 	host, _ := os.Hostname()
 	if host == "" {

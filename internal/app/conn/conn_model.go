@@ -30,6 +30,8 @@ type ConnCfg struct {
 	ReadOnly bool `json:"readOnly" db:"-"`
 	// SSH 跳板机配置：非空表示该连接经 SSH 隧道访问（存于 t_system_config，见 ssh_tunnel.go）。
 	SSH *SSHTunnelConfig `json:"ssh,omitempty" db:"-"`
+	// MaxOpenConns 该连接连接池的最大连接数；0 表示跟随全局配置（存于 t_system_config，见 pool_setting.go）。
+	MaxOpenConns int `json:"maxOpenConns" db:"-"`
 }
 
 type ConnCfgBase struct {

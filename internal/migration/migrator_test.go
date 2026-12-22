@@ -82,6 +82,43 @@ func TestRunMigrations_AISecuritySchema(t *testing.T) {
 	}
 }
 
+// TestRunMigrations_InstanceMetricHistoryIncremental 验证存量库从基线增量升级时创建运行指标历史表并写入默认保留天数。
+func TestRunMigrations_InstanceMetricHistoryIncremental(t *testing.T) {
+	db, err := sqlx.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("打开内存库失败：%v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	baseline, err := os.ReadFile("../../migrations/sqlite/0001_baseline.sql")
+	if err != nil {
+		t.Fatalf("读取基线脚本失败：%v", err)
+	}
+	for _, stmt := range splitStatements(string(baseline)) {
+		if stmt == "" {
+			continue
+		}
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("执行基线脚本失败：%v\n语句: %s", err, truncate(stmt, 200))
+		}
+	}
+
+	if err := RunMigrations(db, "sqlite", os.DirFS("../../migrations/sqlite")); err != nil {
+		t.Fatalf("存量库增量迁移失败：%v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO t_instance_metric_history (id, instance_id, sampled_at, cpu_percent) VALUES ('h1', 'i1', 1, 2.5)`); err != nil {
+		t.Fatalf("运行指标历史表应已创建：%v", err)
+	}
+	var retention string
+	if err := db.Get(&retention, `SELECT config_value FROM t_system_config WHERE config_key = 'system.metricRetentionDays'`); err != nil {
+		t.Fatalf("默认保留天数配置缺失：%v", err)
+	}
+	if retention != "7" {
+		t.Fatalf("默认保留天数应为 7，实际 %q", retention)
+	}
+}
+
 // TestRunMigrations_PackagedFreshDB 复现发行包首次启动场景：
 // 包内 nway.sqlite3.db 由全量脚本直接创建（schema 已最新但没有迁移版本记录），
 // 迁移器会将其识别为存量库并标记基线为已执行，不得中断启动。

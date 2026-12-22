@@ -194,6 +194,7 @@ const storage = useStorage()
 // ── 编辑器主题与高亮 ──
 const lightEditorTheme = EditorView.theme({
     '&': { backgroundColor: '#ffffff', color: '#303133' },
+    '&.cm-focused': { outline: 'none' },
     '.cm-gutters': { backgroundColor: '#fafbfc', color: '#909399', borderRight: '1px solid #ebeef5' },
     '.cm-activeLineGutter': { backgroundColor: '#ecf5ff' },
     '.cm-activeLine': { backgroundColor: '#f5f7fa33' },
@@ -203,6 +204,7 @@ const lightEditorTheme = EditorView.theme({
 
 const darkEditorTheme = EditorView.theme({
     '&': { backgroundColor: '#1e1e2e', color: '#cdd6f4' },
+    '&.cm-focused': { outline: 'none' },
     '.cm-gutters': { backgroundColor: '#1e1e2e', color: '#6c7086', borderRight: '1px solid #313244' },
     '.cm-activeLineGutter': { backgroundColor: '#313147' },
     '.cm-activeLine': { backgroundColor: '#2a2a3d33' },
@@ -905,14 +907,15 @@ watch(canModify, (can) => {
     border-color: var(--accent-color);
 }
 
-.cm-editor {
+/* CodeMirror 的 DOM 由 JS 动态创建，不带 scoped 属性，需用 :deep 命中 */
+.codemirror :deep(.cm-editor) {
     height: 100%;
     width: 100%;
     font-size: 15px;
     font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
 }
 
-.cm-editor .cm-content {
+.codemirror :deep(.cm-editor .cm-content) {
     padding: 2px 0;
 }
 
@@ -950,7 +953,7 @@ watch(canModify, (can) => {
     background: var(--bg-toolbar, #f5f7fa);
 }
 
-.table-link-cursor .cm-editor {
+.table-link-cursor :deep(.cm-editor) {
     cursor: pointer;
 }
 

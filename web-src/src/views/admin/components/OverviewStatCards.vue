@@ -38,13 +38,13 @@ const cards = computed(() => {
 .stat-cards {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 16px;
+  gap: 12px;
 }
 
 .stat-card {
   min-width: 0;
-  padding: 18px 18px 16px;
-  border-radius: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);
   transition: border-color 0.18s ease, box-shadow 0.18s ease;
@@ -56,14 +56,14 @@ const cards = computed(() => {
 }
 
 .stat-label {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-secondary);
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
 .stat-value {
-  margin-top: 10px;
-  font-size: 30px;
+  margin-top: 4px;
+  font-size: 24px;
   font-weight: 600;
   line-height: 1.15;
   color: var(--admin-accent);
@@ -75,10 +75,10 @@ const cards = computed(() => {
 }
 
 .stat-hint {
-  margin-top: 8px;
-  font-size: 12px;
+  margin-top: 3px;
+  font-size: 11.5px;
   color: var(--text-tertiary);
-  line-height: 1.4;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -93,15 +93,15 @@ const cards = computed(() => {
 @media (max-width: 767px) {
   .stat-cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+    gap: 10px;
   }
 
   .stat-card {
-    padding: 14px;
+    padding: 10px 12px;
   }
 
   .stat-value {
-    font-size: 24px;
+    font-size: 22px;
   }
 }
 </style>

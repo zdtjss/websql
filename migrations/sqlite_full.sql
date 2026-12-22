@@ -173,6 +173,7 @@ insert or ignore into t_system_config (id, config_key, config_value, config_type
 insert or ignore into t_system_config (id, config_key, config_value, config_type, remark) values ('825683877400000017', 'audit.minRiskLevel', 'low', 'audit', '最低记录风险等级（low/medium/high）');
 insert or ignore into t_system_config (id, config_key, config_value, config_type, remark) values ('825683877400000020', 'ai.roleCapabilityVersion', '2', 'ai', '角色能力版本：1=旧协议，2=支持独立 AI 开关');
 insert or ignore into t_system_config (id, config_key, config_value, config_type, remark) values ('825683877400000021', 'ai.aiPolicyEnforce', 'true', 'ai', 'AI 写双门槛是否已生效');
+insert or ignore into t_system_config (id, config_key, config_value, config_type, remark) values ('825683877400000022', 'system.metricRetentionDays', '7', 'system', '驾驶舱运行指标历史保留天数（1-7天）');
 
 CREATE TABLE IF NOT EXISTS t_prompt (
 	id TEXT PRIMARY KEY,
@@ -287,3 +288,55 @@ CREATE TABLE IF NOT EXISTS t_config_revision (
 );
 
 INSERT OR IGNORE INTO t_config_revision (id, revision, updated_at) VALUES (1, 0, CURRENT_TIMESTAMP);
+
+-- 管理驾驶舱运行指标与连接池历史采样表（保留天数可配置，1-7 天）
+CREATE TABLE IF NOT EXISTS t_instance_metric_history (
+    id                         VARCHAR(64) PRIMARY KEY,
+    instance_id                VARCHAR(128) NOT NULL,
+    sampled_at                 BIGINT NOT NULL,
+    cpu_percent                DOUBLE,
+    system_cpu_percent         DOUBLE,
+    load1                      DOUBLE,
+    load5                      DOUBLE,
+    load15                     DOUBLE,
+    mem_alloc_bytes            BIGINT,
+    mem_sys_bytes              BIGINT,
+    goroutines                 INTEGER,
+    io_read_bps                DOUBLE,
+    io_write_bps               DOUBLE,
+    net_rx_util_percent        DOUBLE,
+    net_tx_util_percent        DOUBLE,
+    pool_max_open              INTEGER,
+    pool_open                  INTEGER,
+    pool_in_use                INTEGER,
+    pool_idle                  INTEGER,
+    pool_wait_count            BIGINT,
+    pool_wait_duration_ms      BIGINT,
+    mgmt_pool_max_open         INTEGER,
+    mgmt_pool_open             INTEGER,
+    mgmt_pool_in_use           INTEGER,
+    mgmt_pool_idle             INTEGER,
+    mgmt_pool_wait_count       BIGINT,
+    mgmt_pool_wait_duration_ms BIGINT
+);
+
+CREATE INDEX IF NOT EXISTS idx_imh_instance_time ON t_instance_metric_history(instance_id, sampled_at);
+CREATE INDEX IF NOT EXISTS idx_imh_sampled_at ON t_instance_metric_history(sampled_at);
+
+-- 管理驾驶舱连接池历史采样表：按连接池记录采样，用于展示高占比连接的独立趋势
+-- pool_id 为连接 ID（t_conn.id）；名称/类型/版本/所属目录为固定信息，查询时关联 t_conn、t_tree 补齐，不重复存储
+CREATE TABLE IF NOT EXISTS t_instance_pool_history (
+    id               VARCHAR(64) PRIMARY KEY,
+    instance_id      VARCHAR(128) NOT NULL,
+    pool_id          VARCHAR(255) NOT NULL,
+    sampled_at       BIGINT NOT NULL,
+    max_open         INTEGER,
+    open_count       INTEGER,
+    in_use           INTEGER,
+    idle             INTEGER,
+    wait_count       BIGINT,
+    wait_duration_ms BIGINT
+);
+
+CREATE INDEX IF NOT EXISTS idx_iph_instance_time ON t_instance_pool_history(instance_id, sampled_at);
+CREATE INDEX IF NOT EXISTS idx_iph_sampled_at ON t_instance_pool_history(sampled_at);

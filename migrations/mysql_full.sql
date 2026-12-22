@@ -244,7 +244,9 @@ INSERT IGNORE INTO t_schema_migration (version, description, checksum) VALUES
 ('0004_data_mask_rule', 'applied via full init', ''),
 ('0005_user_storage_mediumtext', 'applied via full init', ''),
 ('0012_instance_heartbeat', 'applied via full init', ''),
-('0013_config_revision', 'applied via full init', '');
+('0013_config_revision', 'applied via full init', ''),
+('0014_instance_metric_history', 'applied via full init', ''),
+('0015_instance_pool_history', 'applied via full init', '');
 
 -- 全局权限修订号（单行表）：角色/权限变更与 Revision 同事务提交
 CREATE TABLE IF NOT EXISTS t_permission_revision (
@@ -290,3 +292,56 @@ CREATE TABLE IF NOT EXISTS t_config_revision (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
 
 INSERT IGNORE INTO t_config_revision (id, revision, updated_at) VALUES (1, 0, NOW());
+
+-- 管理驾驶舱运行指标与连接池历史采样表（保留天数可配置，1-7 天）
+CREATE TABLE IF NOT EXISTS t_instance_metric_history (
+    id                         VARCHAR(64) PRIMARY KEY,
+    instance_id                VARCHAR(128) NOT NULL,
+    sampled_at                 BIGINT NOT NULL,
+    cpu_percent                DOUBLE,
+    system_cpu_percent         DOUBLE,
+    load1                      DOUBLE,
+    load5                      DOUBLE,
+    load15                     DOUBLE,
+    mem_alloc_bytes            BIGINT,
+    mem_sys_bytes              BIGINT,
+    goroutines                 INT,
+    io_read_bps                DOUBLE,
+    io_write_bps               DOUBLE,
+    net_rx_util_percent        DOUBLE,
+    net_tx_util_percent        DOUBLE,
+    pool_max_open              INT,
+    pool_open                  INT,
+    pool_in_use                INT,
+    pool_idle                  INT,
+    pool_wait_count            BIGINT,
+    pool_wait_duration_ms      BIGINT,
+    mgmt_pool_max_open         INT,
+    mgmt_pool_open             INT,
+    mgmt_pool_in_use           INT,
+    mgmt_pool_idle             INT,
+    mgmt_pool_wait_count       BIGINT,
+    mgmt_pool_wait_duration_ms BIGINT,
+    KEY idx_imh_instance_time (instance_id, sampled_at),
+    KEY idx_imh_sampled_at (sampled_at)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+
+INSERT IGNORE INTO t_system_config (id, config_key, config_value, config_type, remark)
+VALUES ('825683877400000022', 'system.metricRetentionDays', '7', 'system', '驾驶舱运行指标历史保留天数（1-7天）');
+
+-- 管理驾驶舱连接池历史采样表：按连接池记录采样，用于展示高占比连接的独立趋势
+-- pool_id 为连接 ID（t_conn.id）；名称/类型/版本/所属目录为固定信息，查询时关联 t_conn、t_tree 补齐，不重复存储
+CREATE TABLE IF NOT EXISTS t_instance_pool_history (
+    id               VARCHAR(64) PRIMARY KEY,
+    instance_id      VARCHAR(128) NOT NULL,
+    pool_id          VARCHAR(255) NOT NULL,
+    sampled_at       BIGINT NOT NULL,
+    max_open         INT,
+    open_count       INT,
+    in_use           INT,
+    idle             INT,
+    wait_count       BIGINT,
+    wait_duration_ms BIGINT,
+    KEY idx_iph_instance_time (instance_id, sampled_at),
+    KEY idx_iph_sampled_at (sampled_at)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci;

@@ -31,10 +31,6 @@
             <div class="skeleton-kpis">
               <div v-for="i in 6" :key="i" class="skeleton skeleton-kpi"></div>
             </div>
-            <div class="skeleton-charts">
-              <div class="skeleton skeleton-chart"></div>
-              <div class="skeleton skeleton-chart"></div>
-            </div>
           </div>
           <div class="skeleton-section">
             <div class="skeleton skeleton-title"></div>
@@ -66,7 +62,6 @@
               <span class="section-meta">更新于 {{ updatedText }}</span>
             </div>
             <OverviewStatCards :usage="overview.usage" />
-            <UsageCharts :usage="overview.usage" />
           </section>
 
           <!-- 运行状态 -->
@@ -78,6 +73,8 @@
               :runtime="overview.runtime"
               :instances="overview.instances"
               :ai="overview.ai"
+              :usage="overview.usage"
+              :refresh-key="overview.generatedAt"
             />
           </section>
         </template>
@@ -95,7 +92,6 @@ import { getAdminOverview, type AdminOverview } from '@/api/admin'
 import { useTheme } from '@/utils/useTheme'
 import AdminTopActions from './components/AdminTopActions.vue'
 import OverviewStatCards from './components/OverviewStatCards.vue'
-import UsageCharts from './components/UsageCharts.vue'
 import RuntimeStatusPanel from './components/RuntimeStatusPanel.vue'
 
 const router = useRouter()
@@ -206,7 +202,7 @@ onBeforeUnmount(() => {
   max-width: 1580px;
   max-height: 100vh;
   margin: 0 auto;
-  padding: 24px 28px 40px;
+  padding: 16px 28px 28px;
   box-sizing: border-box;
 }
 
@@ -264,16 +260,16 @@ onBeforeUnmount(() => {
 }
 
 .overview-body {
-  margin-top: 24px;
+  margin-top: 16px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 16px;
 }
 
 .overview-section {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .section-head {
@@ -323,21 +319,21 @@ onBeforeUnmount(() => {
 .skeleton-kpis {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 16px;
+  gap: 12px;
 }
 
 .skeleton-kpi {
-  height: 112px;
+  height: 88px;
 }
 
 .skeleton-charts {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
 }
 
 .skeleton-chart {
-  height: 280px;
+  height: 264px;
 }
 
 @keyframes skeleton-shimmer {

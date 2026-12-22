@@ -104,9 +104,13 @@ func OpenMngtDB(cfg *config.Config) (*sqlx.DB, error) {
 		if mngtMaxIdle <= 0 {
 			mngtMaxIdle = 10
 		}
+		if mngtMaxIdle > mngtMaxOpen {
+			mngtMaxIdle = mngtMaxOpen
+		}
 		sqlxDb.SetMaxOpenConns(mngtMaxOpen)
 		sqlxDb.SetMaxIdleConns(mngtMaxIdle)
 		sqlxDb.SetConnMaxLifetime(30 * time.Minute)
+		sqlxDb.SetConnMaxIdleTime(5 * time.Minute)
 	}
 	return sqlxDb, nil
 }
@@ -175,6 +179,11 @@ func GetConn(param *DBParam) (*sqlx.DB, error) {
 	}
 	dbMapMu.Unlock()
 	if ok {
+		// 已存在的连接池在调用方带了连接级上限时重新应用，使修改后无需等待池重建即可生效；
+		// 未带连接级上限的调用方不得把池上限重置为全局默认
+		if param.MaxOpenConns > 0 {
+			applyPoolLimits(val, param)
+		}
 		return val, nil
 	}
 
@@ -198,23 +207,7 @@ func GetConn(param *DBParam) (*sqlx.DB, error) {
 			param.Name, param.DbType, param.User, mask.MaskDSN(param.Url), mask.MaskSecret(pingErr.Error()))
 		return nil, pingErr
 	}
-	dbCfg := config.Get().DB
-	maxOpen := 50
-	if dbCfg.MaxOpenConns > 0 {
-		maxOpen = dbCfg.MaxOpenConns
-	}
-	maxIdle := 25
-	if dbCfg.MaxIdleConns > 0 {
-		maxIdle = dbCfg.MaxIdleConns
-	}
-	connMaxLife := 10 * time.Minute
-	if dbCfg.ConnMaxLifeMin > 0 {
-		connMaxLife = time.Duration(dbCfg.ConnMaxLifeMin) * time.Minute
-	}
-	db.SetMaxOpenConns(maxOpen)
-	db.SetMaxIdleConns(maxIdle)
-	db.SetConnMaxLifetime(connMaxLife)
-	db.SetConnMaxIdleTime(5 * time.Minute)
+	applyPoolLimits(db, param)
 
 	dbMapMu.Lock()
 	if existing, ok := DBMap[key]; ok {
@@ -254,6 +247,40 @@ func GetConn(param *DBParam) (*sqlx.DB, error) {
 	})
 
 	return db, nil
+}
+
+// applyPoolLimits 应用连接池上限参数。
+// 连接级 MaxOpenConns 优先于全局配置；空闲连接数不超过最大连接数，
+// 避免连接级上限调小时空闲连接配置仍大于最大连接数。
+func applyPoolLimits(db *sqlx.DB, param *DBParam) {
+	dbCfg := config.Get().DB
+	maxOpen := 20
+	if dbCfg.MaxOpenConns > 0 {
+		maxOpen = dbCfg.MaxOpenConns
+	}
+	if param != nil && param.MaxOpenConns > 0 {
+		maxOpen = param.MaxOpenConns
+	}
+	maxIdle := 10
+	if dbCfg.MaxIdleConns > 0 {
+		maxIdle = dbCfg.MaxIdleConns
+	}
+	if maxIdle > maxOpen {
+		maxIdle = maxOpen
+	}
+	connMaxLife := 10 * time.Minute
+	if dbCfg.ConnMaxLifeMin > 0 {
+		connMaxLife = time.Duration(dbCfg.ConnMaxLifeMin) * time.Minute
+	}
+	// 空闲回收时间不超过连接最大存活时间，避免 connMaxLifeMin 小于 5 分钟时配置语义失效
+	connMaxIdle := 5 * time.Minute
+	if connMaxIdle > connMaxLife {
+		connMaxIdle = connMaxLife
+	}
+	db.SetMaxOpenConns(maxOpen)
+	db.SetMaxIdleConns(maxIdle)
+	db.SetConnMaxLifetime(connMaxLife)
+	db.SetConnMaxIdleTime(connMaxIdle)
 }
 
 // startHealthCheck 定期检查数据库连接健康状态
@@ -476,6 +503,8 @@ type DBParam struct {
 	// 连接超时（秒），<=0 使用默认 10s；语句超时（秒），<=0 使用默认 300s
 	ConnectTimeoutSec int `json:"connectTimeoutSec"`
 	QueryTimeoutSec   int `json:"queryTimeoutSec"`
+	// 连接池最大连接数，<=0 时使用全局配置（db.maxOpenConns，默认 20）
+	MaxOpenConns int `json:"maxOpenConns"`
 }
 
 func LoadConfigFromDB() {

@@ -130,6 +130,7 @@ export interface SystemConfig {
   outterUser?: string
   selectedModelId?: string
   defaultHomepage?: string
+  metricRetentionDays?: number
   allowedIP?: string[] | string
   aiModelList?: AIModel[]
   roleCapabilityVersion?: number
