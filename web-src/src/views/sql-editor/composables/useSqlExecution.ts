@@ -257,18 +257,98 @@ export function useSqlExecution(options: UseSqlExecutionOptions) {
     }
 
     /**
-     * 检测 SQL 是否包含 WHERE 子句。
-     * 支持多行 SQL，WHERE 关键字可能出现在行首、行尾或被空白/换行符包围。
-     * 使用正则匹配 WHERE 作为独立单词（前后为空白或行边界），
-     * 并排除字符串字面量中的 WHERE。
+     * 去除字符串字面量、反引号标识符与注释，仅保留 SQL 结构用于关键字判断。
+     */
+    function stripSqlLiteralsAndComments(sql: string): string {
+        let out = ''
+        for (let i = 0; i < sql.length; i++) {
+            const ch = sql[i]
+            if (ch === "'" || ch === '"' || ch === '`') {
+                const quote = ch
+                out += ' '
+                i++
+                while (i < sql.length) {
+                    if (quote !== '`' && sql[i] === '\\') {
+                        i += 2
+                        continue
+                    }
+                    if (sql[i] === quote) {
+                        if (sql[i + 1] === quote) {
+                            i += 2
+                            continue
+                        }
+                        break
+                    }
+                    i++
+                }
+                continue
+            }
+            if ((ch === '-' && sql[i + 1] === '-') || ch === '#') {
+                while (i < sql.length && sql[i] !== '\n') i++
+                out += ' '
+                continue
+            }
+            if (ch === '/' && sql[i + 1] === '*') {
+                i += 2
+                while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i++
+                i++
+                out += ' '
+                continue
+            }
+            out += ch
+        }
+        return out
+    }
+
+    /**
+     * 检测顶层是否存在 JOIN ... ON/USING 关联条件。
+     * 子查询中的 JOIN 不计入，避免无条件全表 UPDATE/DELETE 借子查询绕过校验。
+     */
+    function hasTopLevelJoinCondition(sql: string): boolean {
+        let depth = 0
+        let sawJoin = false
+        let word = ''
+        let matched = false
+        const handleWord = () => {
+            if (!word) return
+            if (depth === 0) {
+                if (word === 'join') {
+                    sawJoin = true
+                } else if (sawJoin && (word === 'on' || word === 'using')) {
+                    matched = true
+                }
+            }
+            word = ''
+        }
+        for (let i = 0; i < sql.length && !matched; i++) {
+            const ch = sql[i]
+            if (/[a-z0-9_$]/.test(ch)) {
+                word += ch
+                continue
+            }
+            handleWord()
+            if (ch === '(') {
+                depth++
+            } else if (ch === ')' && depth > 0) {
+                depth--
+            }
+        }
+        if (!matched) handleWord()
+        return matched
+    }
+
+    /**
+     * 检测 UPDATE/DELETE 是否有显式行限定条件：
+     * - WHERE 子句
+     * - 多表语法的顶层 JOIN ... ON/USING（如 UPDATE a JOIN b ON ... SET ...、
+     *   DELETE a FROM a JOIN b ON ...），关联条件本身限定了受影响行
      */
     function hasWhereClause(sqlLowerCase: string): boolean {
-        // 去除字符串字面量内容，避免误匹配引号中的 'where'
-        const sqlWithoutStrings = sqlLowerCase
-            .replace(/'[^']*'/g, "''")
-            .replace(/"[^"]*"/g, '""')
-        // 匹配 WHERE 作为独立关键字：前后是空白字符（含换行）或字符串边界
-        return /(?:^|\s)where(?:\s|$)/m.test(sqlWithoutStrings)
+        const cleaned = stripSqlLiteralsAndComments(sqlLowerCase)
+        if (/(?:^|\s)where(?:\s|$)/m.test(cleaned)) {
+            return true
+        }
+        return hasTopLevelJoinCondition(cleaned)
     }
 
     function formatDuration(ms: number): string {
@@ -288,13 +368,33 @@ export function useSqlExecution(options: UseSqlExecutionOptions) {
         return firstLine
     }
 
-    function isStatementKeywordAt(doc: string, pos: number): boolean {
+    function statementKeywordAt(doc: string, pos: number): string | null {
         let end = pos
         while (end < doc.length && /[A-Za-z0-9_]/.test(doc[end])) {
             end++
         }
-        if (end === pos) return false
-        return SQL_STATEMENT_KEYWORDS.has(doc.substring(pos, end).toUpperCase())
+        if (end === pos) return null
+        const keyword = doc.substring(pos, end).toUpperCase()
+        return SQL_STATEMENT_KEYWORDS.has(keyword) ? keyword : null
+    }
+
+    /**
+     * 判断行首关键字是否只是当前语句的续行子句（如 UPDATE ... SET、INSERT ... VALUES），
+     * 避免按行首关键字切分时把一条语句截断。
+     */
+    function isClauseContinuation(keyword: string, currentStatementKeyword: string | null): boolean {
+        if (!currentStatementKeyword) return false
+        if (keyword === 'SET') {
+            return (
+                currentStatementKeyword === 'UPDATE' ||
+                currentStatementKeyword === 'INSERT' ||
+                currentStatementKeyword === 'REPLACE'
+            )
+        }
+        if (keyword === 'VALUES') {
+            return currentStatementKeyword === 'INSERT' || currentStatementKeyword === 'REPLACE'
+        }
+        return false
     }
 
     /** 获取光标所在位置的 SQL 语句（通过状态机扫描文档，正确处理字符串和注释） */
@@ -309,6 +409,7 @@ export function useSqlExecution(options: UseSqlExecutionOptions) {
         const stmtStarts: number[] = []
         const semicolons: number[] = []
         let atLineStart = true
+        let currentStmtKeyword: string | null = null
 
         for (let i = 0; i < doc.length; i++) {
             const ch = doc[i]
@@ -325,13 +426,18 @@ export function useSqlExecution(options: UseSqlExecutionOptions) {
                     if (ch === ' ' || ch === '\t' || ch === '\r') {
                         // 行首空白
                     } else {
-                        if (isStatementKeywordAt(doc, i)) {
+                        const keyword = statementKeywordAt(doc, i)
+                        if (keyword && !isClauseContinuation(keyword, currentStmtKeyword)) {
                             stmtStarts.push(i)
+                            currentStmtKeyword = keyword
                         }
                         atLineStart = false
                     }
                 }
-                if (ch === ';') semicolons.push(i)
+                if (ch === ';') {
+                    semicolons.push(i)
+                    currentStmtKeyword = null
+                }
                 if (ch === "'") state = 'single'
                 else if (ch === '"') state = 'double'
                 else if (ch === '-' && next === '-') state = 'line'
