@@ -18,6 +18,7 @@ Deploy once and the whole team uses it from a browser: connections, users, and p
 - **Reports in one sentence**: natural language question → automatic data retrieval → nine native chart types → direct download as Excel / PPT / Word / HTML, rendered natively in Go without Python.
 - **Safe AI writes**: a permission agent reviews every operation + interrupt-and-approve flow for risky SQL (the SQL is held by the server and cannot be altered by the frontend) + four-level RBAC + full audit trail.
 - **Team-ready, zero install**: deploy the Web edition once and members share connections and permissions in a browser; the desktop edition is for personal offline use.
+- **Admin cockpit at a glance**: an admin-only view of usage stats, multi-instance runtime status, management DB and connection pool trends, with direct access to live database monitoring — aggregated data only.
 - **Complete classic DBA toolkit**: MySQL / MariaDB / Oracle / SQLite, SSH tunnels, ER diagrams, data dictionaries, schema diff, data sync, backup and restore, read-only connections, and more.
 
 Quick links: [Quick Start](#quick-start) · [Core features](#core-features) · [Database support](#database-support) · [Download releases](https://github.com/zdtjss/websql/releases/latest) · [Feature details](docs/features.md) · [Gitee mirror](https://gitee.com/nway/websql)
@@ -163,6 +164,14 @@ The Web edition targets team collaboration and multi-user permission control; th
 - Data browsing / filtering / import-export, result pagination, table structure change preview and execution, read-only connections, and 5-minute temporary write unlock
 - SSH bastion tunnels and database account / privilege management (MySQL / MariaDB / Oracle)
 - ER diagrams, data dictionaries, backup and restore, schema diff, data sync, global search, real-time performance monitoring (MySQL / MariaDB), and SQL favorites
+
+### Admin cockpit
+
+- Usage overview: users / roles / connections, AI sessions, today's executions, failed operations, and 24-hour active users, plus a 7-day operation trend
+- Multi-instance runtime: heartbeats aggregate all instances with online status and host / container CPU, memory, load, IO, network, and Goroutine metrics across 1h / 6h / 24h / 7d trends
+- Management DB & connection pools: status, version, and pool usage on one screen; pool trends per connection with database version and directory
+- Database monitoring: switch connections / databases inside the cockpit and reuse the live performance monitoring tabs (MySQL / MariaDB)
+- Admin-only view: the API returns aggregated data only, never SQL text, usernames, connection addresses, or API keys
 
 > For the complete capability list, tool list, and implementation notes, see **[Core features in detail](docs/features.md)**.
 
