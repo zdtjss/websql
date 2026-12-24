@@ -246,7 +246,8 @@ INSERT IGNORE INTO t_schema_migration (version, description, checksum) VALUES
 ('0012_instance_heartbeat', 'applied via full init', ''),
 ('0013_config_revision', 'applied via full init', ''),
 ('0014_instance_metric_history', 'applied via full init', ''),
-('0015_instance_pool_history', 'applied via full init', '');
+('0015_instance_pool_history', 'applied via full init', ''),
+('0016_instance_metric_history_host_mem', 'applied via full init', '');
 
 -- 全局权限修订号（单行表）：角色/权限变更与 Revision 同事务提交
 CREATE TABLE IF NOT EXISTS t_permission_revision (
@@ -305,11 +306,18 @@ CREATE TABLE IF NOT EXISTS t_instance_metric_history (
     load15                     DOUBLE,
     mem_alloc_bytes            BIGINT,
     mem_sys_bytes              BIGINT,
+    system_mem_used_bytes      BIGINT,
+    system_mem_total_bytes     BIGINT,
     goroutines                 INT,
     io_read_bps                DOUBLE,
     io_write_bps               DOUBLE,
     net_rx_util_percent        DOUBLE,
     net_tx_util_percent        DOUBLE,
+    cpu_limit_cores            DOUBLE,
+    cpu_throttled_count        BIGINT,
+    cpu_throttled_ms           DOUBLE,
+    net_rx_bps                 DOUBLE,
+    net_tx_bps                 DOUBLE,
     pool_max_open              INT,
     pool_open                  INT,
     pool_in_use                INT,

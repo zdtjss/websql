@@ -64,8 +64,6 @@ import {
   ArrowLeft,
   ChatLineSquare,
   Connection,
-  DataBoard,
-  Document,
   Download,
   Link,
   Monitor,
@@ -97,7 +95,6 @@ const currentUser = computed(() => authStore.currentUser)
 const multiInstance = computed(() => isRemote.value && sessionStorage.getItem('isDesktop') !== 'true')
 
 const navItems: NavItem[] = [
-  { path: '/admin', title: '概览', icon: DataBoard },
   { path: '/admin/settings/general', title: '通用', icon: Setting },
   { path: '/admin/settings/ai', title: 'AI 模型', icon: Monitor },
   { path: '/admin/settings/external', title: '外部认证', icon: Link, remoteOnly: true },
@@ -105,7 +102,6 @@ const navItems: NavItem[] = [
   { path: '/admin/settings/users', title: '用户', icon: User, remoteOnly: true },
   { path: '/admin/settings/prompts', title: '提示词', icon: ChatLineSquare },
   { path: '/admin/settings/connections', title: '连接', icon: Connection },
-  { path: '/admin/settings/audit-log', title: '审计日志', icon: Document },
   { path: '/admin/settings/audit-config', title: '审计配置', icon: Tickets },
 ]
 
@@ -316,11 +312,6 @@ onBeforeUnmount(() => {
 }
 
 .settings-content :deep(.conn-dir-management) {
-  height: 100%;
-  padding: 0;
-}
-
-.settings-content :deep(.audit-log-container) {
   height: 100%;
   padding: 0;
 }

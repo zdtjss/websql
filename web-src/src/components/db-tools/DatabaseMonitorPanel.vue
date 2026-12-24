@@ -13,49 +13,13 @@
     @opened="onOpen"
   >
     <el-tabs v-model="activeTab" type="card">
-      <!-- 1. 概览：关键指标卡片 + 服务器基础信息 -->
-      <el-tab-pane label="概览" name="overview">
-        <MonitorOverviewTab :conn-id="connId" :schema="schema" :active="activeTab === 'overview'" />
-      </el-tab-pane>
-
-      <!-- 2. 会话与进程：合并进程列表，支持搜索与 Kill -->
-      <el-tab-pane label="会话与进程" name="sessions">
-        <MonitorSessionsTab :conn-id="connId" :schema="schema" :active="activeTab === 'sessions'" />
-      </el-tab-pane>
-
-      <!-- 3. 性能趋势：实时采样与 ECharts 趋势展示 -->
-      <el-tab-pane label="性能趋势" name="performance">
-        <MonitorPerformanceTab :conn-id="connId" :schema="schema" :active="activeTab === 'performance'" />
-      </el-tab-pane>
-
-      <!-- 4. 服务器变量：全局 / 会话变量，可搜索 -->
-      <el-tab-pane label="服务器变量" name="variables">
-        <MonitorVariablesTab :conn-id="connId" :active="activeTab === 'variables'" />
-      </el-tab-pane>
-
-      <!-- 5. 状态指标：状态计数器，可重置 -->
-      <el-tab-pane label="状态指标" name="status">
-        <MonitorStatusTab :conn-id="connId" :schema="schema" :active="activeTab === 'status'" />
-      </el-tab-pane>
-
-      <!-- 6. InnoDB 引擎状态（仅 MySQL/MariaDB 支持） -->
-      <el-tab-pane label="InnoDB状态" name="innodb">
-        <MonitorInnodbTab :conn-id="connId" :active="activeTab === 'innodb'" />
-      </el-tab-pane>
-
-      <!-- 7. 锁与事务等待 -->
-      <el-tab-pane label="锁与等待" name="locks">
-        <MonitorLocksTab :conn-id="connId" :active="activeTab === 'locks'" />
-      </el-tab-pane>
-
-      <!-- 8. 慢查询分析 -->
-      <el-tab-pane label="慢查询分析" name="slow">
-        <MonitorSlowTab :conn-id="connId" :active="activeTab === 'slow'" />
-      </el-tab-pane>
-
-      <!-- 9. 表统计 TOP N -->
-      <el-tab-pane label="表统计" name="topTables">
-        <MonitorTopTablesTab :conn-id="connId" :schema="schema" :active="activeTab === 'topTables'" />
+      <el-tab-pane v-for="tab in visibleTabs" :key="tab.name" :label="tab.label" :name="tab.name">
+        <component
+          :is="tab.component"
+          :conn-id="connId"
+          :schema="tab.schema ? schema : undefined"
+          :active="activeTab === tab.name"
+        />
       </el-tab-pane>
     </el-tabs>
 
@@ -66,32 +30,30 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
-import MonitorOverviewTab from './components/MonitorOverviewTab.vue'
-import MonitorSessionsTab from './components/MonitorSessionsTab.vue'
-import MonitorPerformanceTab from './components/MonitorPerformanceTab.vue'
-import MonitorVariablesTab from './components/MonitorVariablesTab.vue'
-import MonitorStatusTab from './components/MonitorStatusTab.vue'
-import MonitorInnodbTab from './components/MonitorInnodbTab.vue'
-import MonitorLocksTab from './components/MonitorLocksTab.vue'
-import MonitorSlowTab from './components/MonitorSlowTab.vue'
-import MonitorTopTablesTab from './components/MonitorTopTablesTab.vue'
+import { computed, ref } from 'vue'
+import { getVisibleMonitorTabs } from './components/monitorTabs'
 
 // 双向绑定可见性
 const visible = defineModel({ default: false })
-const { connId, schema, initialTab } = defineProps({
+const { connId, schema, dbType, initialTab } = defineProps({
   connId: String,
   schema: String,
-  // 打开时聚焦的 Tab：overview / sessions / performance / variables / status
+  // 当前连接数据库类型，用于裁剪不适用的页签（如 InnoDB 仅 MySQL/MariaDB 支持）
+  dbType: { type: String, default: '' },
+  // 打开时聚焦的 Tab：overview / sessions / performance / variables / status 等
   initialTab: { type: String, default: 'overview' },
 })
 
 // ============ 通用状态 ============
 const activeTab = ref('overview')
+const visibleTabs = computed(() => getVisibleMonitorTabs(dbType))
 
 function onOpen() {
   // 应用初始 Tab（树节点的"服务器状态"/"实时监控"可指定聚焦 Tab）
   // destroy-on-close 保证每次打开时子组件重新挂载，无需手动重置数据
-  activeTab.value = initialTab || 'overview'
+  const target = initialTab || 'overview'
+  activeTab.value = visibleTabs.value.some((tab) => tab.name === target)
+    ? target
+    : visibleTabs.value[0]?.name || 'overview'
 }
 </script>

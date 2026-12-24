@@ -28,6 +28,19 @@
       </button>
     </el-tooltip>
 
+    <el-tooltip v-if="showAuditLog" content="SQL 审计日志" placement="bottom" :show-after="300">
+      <button
+        type="button"
+        class="ata-btn"
+        aria-label="SQL 审计日志"
+        @click="go('/admin/audit-log')"
+        @mouseenter="prefetch('/admin/audit-log')"
+        @focus="prefetch('/admin/audit-log')"
+      >
+        <el-icon :size="15"><DocumentChecked /></el-icon>
+      </button>
+    </el-tooltip>
+
     <el-tooltip :content="pendingPath === '/ai' ? '正在进入 AI 对话…' : 'AI 对话'" placement="bottom" :show-after="300">
       <button
         type="button"
@@ -82,7 +95,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { ChatDotRound, Grid, HomeFilled, Loading, Refresh, Setting, SwitchButton } from '@element-plus/icons-vue'
+import { ChatDotRound, DocumentChecked, Grid, HomeFilled, Loading, Refresh, Setting, SwitchButton } from '@element-plus/icons-vue'
 import { logout as logoutApi } from '@/api/auth'
 import { clearPendingSync } from '@/composables/useStorage'
 import { useAuthStore } from '@/stores/auth'
@@ -94,6 +107,7 @@ const props = withDefaults(
     refreshing?: boolean
     showSettings?: boolean
     showDashboard?: boolean
+    showAuditLog?: boolean
     /** bar：深紫渐变身份条上的半透明描边按钮；plain：浅色/深色页面顶栏 */
     variant?: 'bar' | 'plain'
   }>(),
@@ -102,6 +116,7 @@ const props = withDefaults(
     refreshing: false,
     showSettings: true,
     showDashboard: false,
+    showAuditLog: false,
     variant: 'plain',
   },
 )
@@ -125,6 +140,7 @@ function prefetch(path: string) {
 }
 
 function prefetchAll() {
+  if (props.showAuditLog) prefetch('/admin/audit-log')
   prefetch('/classical')
   prefetch('/ai')
 }

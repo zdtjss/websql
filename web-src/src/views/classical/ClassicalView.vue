@@ -208,15 +208,6 @@
     />
 
     <component
-      :is="monitorPanelComp"
-      v-if="monitorPanelMounted"
-      v-model="monitorPanelVisible"
-      :conn-id="monitorConnId"
-      :schema="monitorSchema"
-      :initial-tab="monitorInitialTab"
-    />
-
-    <component
       :is="syncDialogComp"
       v-if="syncDialogMounted"
       v-model="syncDialogVisible"
@@ -313,7 +304,7 @@ const ERDiagramDialog = defineAsyncComponent(() => import('@/components/db-tools
 
 /**
  * 工具弹窗按需加载：
- * 1. 先异步加载组件模块（首次打开才下载对应分包，如监控面板携带 ECharts）；
+ * 1. 先异步加载组件模块（首次打开才下载对应分包）；
  * 2. 首次以 visible=false 挂载，待挂载完成后再置为 true，确保 el-dialog 的 open/opened 事件正常触发。
  */
 function createLazyDialog(loader) {
@@ -353,12 +344,6 @@ const {
   visible: objectDdlVisible,
   open: openObjectDdlDialog,
 } = createLazyDialog(() => import('@/components/db-tools/ObjectDdlDialog.vue'))
-const {
-  component: monitorPanelComp,
-  mounted: monitorPanelMounted,
-  visible: monitorPanelVisible,
-  open: openMonitorPanelDialog,
-} = createLazyDialog(() => import('@/components/db-tools/DatabaseMonitorPanel.vue'))
 const {
   component: syncDialogComp,
   mounted: syncDialogMounted,
@@ -484,9 +469,6 @@ const objectDdlConnId = ref('')
 const objectDdlSchema = ref('')
 const objectDdlObjType = ref('')
 const objectDdlName = ref('')
-const monitorConnId = ref('')
-const monitorSchema = ref('')
-const monitorInitialTab = ref('overview')
 const syncConnId = ref('')
 const syncSchema = ref('')
 const backupConnId = ref('')
@@ -990,14 +972,6 @@ function openCompareDialog(s) {
   void openCompareDialogPanel()
 }
 
-function openMonitorPanel(s, initialTab = 'performance') {
-  if (!s?.connId) return
-  monitorConnId.value = s.connId
-  monitorSchema.value = s.schema || ''
-  monitorInitialTab.value = initialTab
-  void openMonitorPanelDialog()
-}
-
 function openDbUserManager(s) {
   if (!s?.connId) return
   dbMgntConnId.value = s.connId
@@ -1028,12 +1002,6 @@ function handleToolboxTool(tool) {
       break
     case 'openBackupDialog':
       openBackupDialog(s)
-      break
-    case 'openMonitorPanel':
-      openMonitorPanel(s, 'performance')
-      break
-    case 'viewServerStatus':
-      openMonitorPanel(s, 'overview')
       break
     case 'openDbUserManager':
       if (canManageDb.value) openDbUserManager(s)

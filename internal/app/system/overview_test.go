@@ -49,8 +49,11 @@ func setupOverviewDB(t *testing.T) *sqlx.DB {
 		`CREATE TABLE t_instance_metric_history (
 			id VARCHAR(64) PRIMARY KEY, instance_id VARCHAR(128) NOT NULL, sampled_at BIGINT NOT NULL,
 			cpu_percent DOUBLE, system_cpu_percent DOUBLE, load1 DOUBLE, load5 DOUBLE, load15 DOUBLE,
-			mem_alloc_bytes BIGINT, mem_sys_bytes BIGINT, goroutines INTEGER,
+			mem_alloc_bytes BIGINT, mem_sys_bytes BIGINT,
+			system_mem_used_bytes BIGINT, system_mem_total_bytes BIGINT, goroutines INTEGER,
 			io_read_bps DOUBLE, io_write_bps DOUBLE, net_rx_util_percent DOUBLE, net_tx_util_percent DOUBLE,
+			cpu_limit_cores DOUBLE, cpu_throttled_count BIGINT, cpu_throttled_ms DOUBLE,
+			net_rx_bps DOUBLE, net_tx_bps DOUBLE,
 			pool_max_open INTEGER, pool_open INTEGER, pool_in_use INTEGER, pool_idle INTEGER,
 			pool_wait_count BIGINT, pool_wait_duration_ms BIGINT,
 			mgmt_pool_max_open INTEGER, mgmt_pool_open INTEGER, mgmt_pool_in_use INTEGER, mgmt_pool_idle INTEGER,
@@ -479,13 +482,15 @@ func TestAdminOverviewHistory_Aggregation(t *testing.T) {
 		t.Helper()
 		mustExec(t, db, `INSERT INTO t_instance_metric_history (
 			id, instance_id, sampled_at, cpu_percent, system_cpu_percent, load1, load5, load15,
-			mem_alloc_bytes, mem_sys_bytes, goroutines, io_read_bps, io_write_bps,
-			net_rx_util_percent, net_tx_util_percent,
+			mem_alloc_bytes, mem_sys_bytes, system_mem_used_bytes, system_mem_total_bytes, goroutines,
+			io_read_bps, io_write_bps, net_rx_util_percent, net_tx_util_percent,
+			cpu_limit_cores, cpu_throttled_count, cpu_throttled_ms, net_rx_bps, net_tx_bps,
 			mgmt_pool_max_open, mgmt_pool_open, mgmt_pool_in_use, mgmt_pool_idle,
 			mgmt_pool_wait_count, mgmt_pool_wait_duration_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, instanceID, at, cpu, cpu*2, 1.0, 2.0, 3.0,
-			memAlloc, memAlloc*2, goroutines, 100.0, 50.0, 1.0, 2.0,
+			memAlloc, memAlloc*2, memAlloc*10, memAlloc*100, goroutines, 100.0, 50.0, 1.0, 2.0,
+			0.5, 4, 20.0, 1000.0, 500.0,
 			10, 3, mgmtInUse, 2, 1, 50)
 	}
 	insertPool := func(id, instanceID, poolID string, at int64, maxOpen, inUse, idle, open, wait int) {
@@ -536,8 +541,20 @@ func TestAdminOverviewHistory_Aggregation(t *testing.T) {
 	if m0.CPUPercent != 15 || m0.SystemCPUPercent != 30 || m0.MemAllocBytes != 200 || m0.Goroutines != 20 {
 		t.Errorf("首桶均值错误：%+v", m0)
 	}
+	if m0.SystemMemUsedBytes == nil || *m0.SystemMemUsedBytes != 2000 ||
+		m0.SystemMemTotalBytes == nil || *m0.SystemMemTotalBytes != 20000 {
+		t.Errorf("首桶宿主内存均值错误：已用=%v 总量=%v", m0.SystemMemUsedBytes, m0.SystemMemTotalBytes)
+	}
 	if m0.Load1 == nil || *m0.Load1 != 1 || m0.IOReadBps == nil || *m0.IOReadBps != 100 {
 		t.Errorf("首桶可空指标均值错误：%+v", m0)
+	}
+	if m0.CPULimitCores == nil || *m0.CPULimitCores != 0.5 || m0.NetRxBps == nil || *m0.NetRxBps != 1000 ||
+		m0.NetTxBps == nil || *m0.NetTxBps != 500 {
+		t.Errorf("首桶容器配额/网络速率均值错误：%+v", m0)
+	}
+	// 首桶含两条采样，限流次数与时长按桶内合计
+	if m0.CPUThrottledCount != 8 || m0.CPUThrottledMs != 40 {
+		t.Errorf("首桶限流合计错误：次数=%v 时长=%v", m0.CPUThrottledCount, m0.CPUThrottledMs)
 	}
 	if resp.Metrics[1].CPUPercent != 40 {
 		t.Errorf("第二桶 CPU 均值应为 40，实际 %+v", resp.Metrics[1])
@@ -599,7 +616,14 @@ func TestMetricHistory_WriteRetentionAndCleanup(t *testing.T) {
 		PoolCount: 1,
 		Top:       []PoolStat{{ID: "mgmt", Name: "管理库", DbType: "sqlite", MaxOpen: 10, Open: 3, InUse: 1, Idle: 2}},
 	}
-	writeMetricHistorySample(db, sysmetrics.Snapshot{CPUPercent: 12.5, SystemCPUPercent: 30, MemAllocBytes: 1024, Goroutines: 42}, pools, mgmt)
+	hostMemUsed, hostMemTotal := uint64(6<<30), uint64(16<<30)
+	netRxBps, netTxBps := 2048.0, 1024.0
+	writeMetricHistorySample(db, sysmetrics.Snapshot{
+		CPUPercent: 12.5, SystemCPUPercent: 30, MemAllocBytes: 1024, Goroutines: 42,
+		SystemMemUsedBytes: &hostMemUsed, SystemMemTotalBytes: &hostMemTotal,
+		CPULimitCores: 0.5, CPULimited: true, CPUThrottledCount: 3, CPUThrottledMs: 12.5,
+		NetRxBps: &netRxBps, NetTxBps: &netTxBps,
+	}, pools, mgmt)
 
 	var count int
 	if err := db.Get(&count, `SELECT COUNT(*) FROM t_instance_metric_history WHERE instance_id = ?`, InstanceID()); err != nil {
@@ -610,11 +634,22 @@ func TestMetricHistory_WriteRetentionAndCleanup(t *testing.T) {
 	}
 	var cpu float64
 	var mgmtPoolInUse int
-	if err := db.QueryRow(`SELECT cpu_percent, mgmt_pool_in_use FROM t_instance_metric_history WHERE instance_id = ?`, InstanceID()).Scan(&cpu, &mgmtPoolInUse); err != nil {
+	var hostMemUsedBytes, hostMemTotalBytes int64
+	var cpuLimitCores, throttledMs, netRxBpsVal, netTxBpsVal float64
+	var throttledCount int64
+	if err := db.QueryRow(`SELECT cpu_percent, mgmt_pool_in_use, system_mem_used_bytes, system_mem_total_bytes,
+		cpu_limit_cores, cpu_throttled_count, cpu_throttled_ms, net_rx_bps, net_tx_bps
+		FROM t_instance_metric_history WHERE instance_id = ?`, InstanceID()).
+		Scan(&cpu, &mgmtPoolInUse, &hostMemUsedBytes, &hostMemTotalBytes,
+			&cpuLimitCores, &throttledCount, &throttledMs, &netRxBpsVal, &netTxBpsVal); err != nil {
 		t.Fatalf("读取采样字段失败：%v", err)
 	}
-	if cpu != 12.5 || mgmtPoolInUse != 1 {
-		t.Errorf("采样字段错误：cpu=%v mgmtPoolInUse=%d", cpu, mgmtPoolInUse)
+	if cpu != 12.5 || mgmtPoolInUse != 1 || hostMemUsedBytes != 6<<30 || hostMemTotalBytes != 16<<30 {
+		t.Errorf("采样字段错误：cpu=%v mgmtPoolInUse=%d hostMem=%d/%d", cpu, mgmtPoolInUse, hostMemUsedBytes, hostMemTotalBytes)
+	}
+	if cpuLimitCores != 0.5 || throttledCount != 3 || throttledMs != 12.5 || netRxBpsVal != 2048 || netTxBpsVal != 1024 {
+		t.Errorf("容器口径采样字段错误：limit=%v throttled=%d/%v net=%v/%v",
+			cpuLimitCores, throttledCount, throttledMs, netRxBpsVal, netTxBpsVal)
 	}
 	var poolID string
 	var poolInUse, poolMaxOpen int

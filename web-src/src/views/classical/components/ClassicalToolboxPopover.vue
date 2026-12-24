@@ -35,13 +35,11 @@ import { computed, type Component } from 'vue'
 import {
   Collection,
   FolderOpened,
-  Monitor,
   Odometer,
   Operation,
   RefreshRight,
   Setting,
   Share,
-  TrendCharts,
   UserFilled,
 } from '@element-plus/icons-vue'
 import type { ClassicalScope } from '../composables/useClassicalWorkspace'
@@ -83,8 +81,6 @@ const groups: { title: string; items: ToolItem[] }[] = [
   {
     title: '运维',
     items: [
-      { key: 'openMonitorPanel', label: '实时监控', icon: TrendCharts, scope: 'conn' },
-      { key: 'viewServerStatus', label: '服务器状态', icon: Monitor, scope: 'conn' },
       { key: 'openDbUserManager', label: '库与用户管理', icon: UserFilled, scope: 'conn', gate: 'manageDb' },
     ],
   },

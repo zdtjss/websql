@@ -5,12 +5,17 @@ import type { ApiResponse } from './auth'
 /** 单实例运行指标（不支持/无权限的字段为 null） */
 export interface InstanceMetrics {
   cpuPercent: number
+  /** 容器模式为配额占用率（0-100），宿主模式为宿主 CPU 使用率 */
   systemCpuPercent: number
   load1: number | null
   load5: number | null
   load15: number | null
   memAllocBytes: number
   memSysBytes: number
+  /** 宿主或容器内存已用字节数（旧版本心跳可能缺失） */
+  systemMemUsedBytes: number | null
+  /** 宿主或容器内存总量字节数（旧版本心跳可能缺失） */
+  systemMemTotalBytes: number | null
   goroutines: number
   /** 进程启动以来 Goroutine 峰值（旧版本心跳可能缺失） */
   goroutinesPeak?: number
@@ -19,6 +24,24 @@ export interface InstanceMetrics {
   ioWriteBps: number | null
   netRxUtilPercent: number | null
   netTxUtilPercent: number | null
+  /** 指标采集口径：container 为容器 cgroup，host/缺省为宿主机（旧版本心跳缺失） */
+  scope?: 'host' | 'container'
+  /** 容器实际消耗 CPU 核数 */
+  cpuUsageCores?: number
+  /** 容器有效 CPU 上限核数（配额/可用核数） */
+  cpuLimitCores?: number
+  /** 是否设置了 CPU 配额硬上限 */
+  cpuLimited?: boolean
+  /** 最近采样周期被限流次数 */
+  cpuThrottledCount?: number
+  /** 最近采样周期被限流时长（毫秒） */
+  cpuThrottledMs?: number
+  /** 内存总量是否为容器内存上限（false 表示无上限，总量取宿主总量） */
+  memLimited?: boolean
+  /** 网络接收速率（字节/秒，旧版本心跳缺失） */
+  netRxBps?: number | null
+  /** 网络发送速率（字节/秒，旧版本心跳缺失） */
+  netTxBps?: number | null
 }
 
 /** 单个数据库连接池的运行快照（等待次数/耗时为最近一个采样周期的增量） */
@@ -143,11 +166,23 @@ export interface OverviewHistoryMetricsPoint {
   load15: number | null
   memAllocBytes: number
   memSysBytes: number
+  systemMemUsedBytes: number | null
+  systemMemTotalBytes: number | null
   goroutines: number
   ioReadBps: number | null
   ioWriteBps: number | null
   netRxUtilPercent: number | null
   netTxUtilPercent: number | null
+  /** 容器有效 CPU 上限核数（旧版本采样缺失为 null） */
+  cpuLimitCores: number | null
+  /** 时间桶内被限流次数合计 */
+  cpuThrottledCount: number
+  /** 时间桶内被限流时长合计（毫秒） */
+  cpuThrottledMs: number
+  /** 网络接收速率均值（字节/秒，旧版本采样缺失为 null） */
+  netRxBps: number | null
+  /** 网络发送速率均值（字节/秒，旧版本采样缺失为 null） */
+  netTxBps: number | null
 }
 
 /** 连接池使用趋势点（使用中/空闲/打开为平均值，等待次数为桶内合计） */

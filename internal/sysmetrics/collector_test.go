@@ -12,18 +12,21 @@ func floatPtr(v float64) *float64 { return &v }
 func TestCollector_FirstSampleAndDelta(t *testing.T) {
 	samples := []RawCounters{
 		{
-			ProcCPUSeconds:   2.0,
-			ProcCPUOK:        true,
-			HostIdleSeconds:  100,
-			HostTotalSeconds: 200,
-			HostCPUOK:        true,
-			IOReadBytes:      10000,
-			IOWriteBytes:     20000,
-			IOOK:             true,
-			NetNICs:          []NetNIC{{Name: "eth0", RxBytes: 1_000_000, TxBytes: 2_000_000, SpeedBps: 1_000_000_000}},
-			Load1:            floatPtr(0.42),
-			Load5:            floatPtr(0.35),
-			Load15:           floatPtr(0.30),
+			ProcCPUSeconds:    2.0,
+			ProcCPUOK:         true,
+			HostIdleSeconds:   100,
+			HostTotalSeconds:  200,
+			HostCPUOK:         true,
+			HostMemUsedBytes:  6 << 30,
+			HostMemTotalBytes: 16 << 30,
+			HostMemOK:         true,
+			IOReadBytes:       10000,
+			IOWriteBytes:      20000,
+			IOOK:              true,
+			NetNICs:           []NetNIC{{Name: "eth0", RxBytes: 1_000_000, TxBytes: 2_000_000, SpeedBps: 1_000_000_000}},
+			Load1:             floatPtr(0.42),
+			Load5:             floatPtr(0.35),
+			Load15:            floatPtr(0.30),
 		},
 		{
 			ProcCPUSeconds:   3.0,
@@ -67,6 +70,10 @@ func TestCollector_FirstSampleAndDelta(t *testing.T) {
 	}
 	if first.Goroutines <= 0 || first.MemSysBytes == 0 {
 		t.Fatalf("运行时指标应被采集：goroutines=%d memSys=%d", first.Goroutines, first.MemSysBytes)
+	}
+	if first.SystemMemUsedBytes == nil || *first.SystemMemUsedBytes != 6<<30 ||
+		first.SystemMemTotalBytes == nil || *first.SystemMemTotalBytes != 16<<30 {
+		t.Fatalf("宿主内存应透传采样值，实际已用=%v 总量=%v", first.SystemMemUsedBytes, first.SystemMemTotalBytes)
 	}
 
 	// 5 秒后：进程 CPU 增量 1s → 20%；宿主空闲增量 4/5 → 使用率 20%；读 51200/5=10240；写 102400/5=20480
@@ -154,6 +161,30 @@ func TestCollector_UnsupportedPlatformReturnsNull(t *testing.T) {
 	}
 	if snap.Goroutines <= 0 {
 		t.Fatalf("运行时指标仍应可用，goroutines=%d", snap.Goroutines)
+	}
+	if snap.SystemMemUsedBytes != nil || snap.SystemMemTotalBytes != nil {
+		t.Fatalf("宿主内存不支持时应返回 null，实际已用=%v 总量=%v", snap.SystemMemUsedBytes, snap.SystemMemTotalBytes)
+	}
+}
+
+// TestCachedHostMemTotal 校验宿主物理内存总量仅首次采集生效，后续采样值不覆盖缓存。
+func TestCachedHostMemTotal(t *testing.T) {
+	reset := func() {
+		hostMemTotalMu.Lock()
+		hostMemTotalValue = 0
+		hostMemTotalMu.Unlock()
+	}
+	reset()
+	t.Cleanup(reset)
+
+	if got := cachedHostMemTotal(16 << 30); got != 16<<30 {
+		t.Fatalf("首次应缓存传入总量，实际 %d", got)
+	}
+	if got := cachedHostMemTotal(32 << 30); got != 16<<30 {
+		t.Fatalf("后续应复用首次缓存总量，实际 %d", got)
+	}
+	if got := cachedHostMemTotal(0); got != 16<<30 {
+		t.Fatalf("传入 0 不应覆盖缓存，实际 %d", got)
 	}
 }
 

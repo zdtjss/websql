@@ -16,6 +16,16 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '管理驾驶舱', requiresAdmin: true }
   },
   {
+    path: '/admin/audit-log',
+    name: 'SQLAuditLog',
+    component: () => import('@/views/admin/components/SQLAuditLog.vue'),
+    meta: { title: 'SQL 审计日志', requiresAdmin: true }
+  },
+  {
+    path: '/admin/settings/audit-log',
+    redirect: '/admin/audit-log'
+  },
+  {
     path: '/admin/settings',
     component: () => import('@/views/system/SettingsLayout.vue'),
     meta: { title: '系统设置', requiresAdmin: true },
@@ -62,12 +72,6 @@ const routes: RouteRecordRaw[] = [
         name: 'ConnManagement',
         component: () => import('@/views/system/ConnManagement.vue'),
         meta: { title: '连接与目录' }
-      },
-      {
-        path: 'audit-log',
-        name: 'SQLAuditLog',
-        component: () => import('@/views/system/SQLAuditLog.vue'),
-        meta: { title: 'SQL 审计日志' }
       },
       {
         path: 'audit-config',

@@ -90,8 +90,8 @@ export interface UserConn {
   dirName?: string | null
 }
 
-export function listUserConn(): Promise<AxiosResponse<ApiResponse<UserConn[]>>> {
-  return http.get('/listUserConn')
+export function listUserConn(config?: AxiosRequestConfig): Promise<AxiosResponse<ApiResponse<UserConn[]>>> {
+  return http.get('/listUserConn', config)
 }
 
 /** 保存连接，对应 POST /saveConn */
@@ -372,8 +372,8 @@ export function dropDbUser(params: DbUserSaveParams): Promise<AxiosResponse<ApiR
 }
 
 /** 列出连接内所有库/schema（管理员视角，不过滤），对应 GET /db/admin/schemas */
-export function listAdminSchemas(connId: string): Promise<AxiosResponse<ApiResponse<string[]>>> {
-  return http.get('/db/admin/schemas', { params: { connId } })
+export function listAdminSchemas(connId: string, config?: AxiosRequestConfig): Promise<AxiosResponse<ApiResponse<string[]>>> {
+  return http.get('/db/admin/schemas', { params: { connId }, ...config })
 }
 
 /** 创建库/schema，对应 POST /db/admin/schema/create */

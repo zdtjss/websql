@@ -1,6 +1,6 @@
 <template>
   <div class="runtime-panel">
-    <!-- 管理库监控与近 7 日操作趋势并排展示，压缩纵向占用 -->
+    <!-- 管理库监控与近 7 日操作趋势并排展示 -->
     <div class="runtime-top">
       <!-- 共享资源：管理库为多实例共用，状态与连接池只展示一次 -->
       <div class="runtime-card shared-card">
@@ -101,6 +101,10 @@
               {{ opt.label }}
             </button>
           </div>
+          <button type="button" class="detail-link" @click="openDetail">
+            连接池使用趋势
+            <el-icon :size="12"><ArrowRight /></el-icon>
+          </button>
         </div>
       </div>
 
@@ -120,6 +124,13 @@
             <span class="status-dot" :class="selectedInstance.online ? 'is-ok' : 'is-bad'"></span>
             <span class="inst-name">{{ selectedInstance.hostname || selectedInstance.instanceId }}</span>
             <span v-if="selectedInstance.isCurrent" class="inst-badge">当前</span>
+            <span
+              class="inst-scope-badge"
+              :class="containerScope ? 'is-container' : 'is-host'"
+              :title="scopeTitle"
+            >
+              {{ containerScope ? '容器' : '宿主' }}
+            </span>
             <span v-if="!selectedInstance.online" class="inst-offline-tag">离线</span>
           </div>
           <div class="inst-meta">
@@ -134,8 +145,17 @@
         <div class="metric-tiles">
           <div v-for="tile in currentTiles" :key="tile.key" class="metric-tile" :title="tile.title">
             <span class="metric-tile-label">{{ tile.label }}</span>
-            <span class="metric-tile-value mono">{{ tile.value }}</span>
-            <span class="metric-tile-hint mono">{{ tile.hint }}</span>
+            <span class="metric-tile-value mono" :class="tile.tone ? `is-${tile.tone}` : ''">{{ tile.value }}</span>
+            <span class="metric-tile-hint mono">
+              <span
+                v-if="tile.badge"
+                class="metric-tile-badge"
+                :class="tile.badgeTone ? `is-${tile.badgeTone}` : ''"
+              >
+                {{ tile.badge }}
+              </span>
+              {{ tile.hint }}
+            </span>
           </div>
         </div>
 
@@ -146,8 +166,72 @@
           :range="range"
           :snapshot="selectedInstance.metrics"
         />
+      </div>
+    </div>
 
-        <div v-if="showPoolSection" class="inst-pools">
+    <!-- 运行详情抽屉：连接池趋势 -->
+    <el-drawer
+      v-model="detailOpen"
+      class="runtime-detail-drawer"
+      size="min(1180px, 90vw)"
+      :title="detailTitle"
+    >
+      <div v-if="selectedInstance" class="detail-body">
+        <div class="inst-toolbar">
+          <div class="inst-tabs" role="tablist" aria-label="实例切换">
+            <button
+              v-for="(inst, idx) in visibleInstances"
+              :key="inst.instanceId"
+              type="button"
+              role="tab"
+              class="inst-tab"
+              :class="{
+                'is-active': selectedInstance?.instanceId === inst.instanceId,
+                'is-offline': !inst.online,
+              }"
+              :style="{ '--inst-accent': instanceAccent(idx) }"
+              :aria-selected="selectedInstance?.instanceId === inst.instanceId"
+              @click="selectedInstanceId = inst.instanceId"
+            >
+              <span class="status-dot" :class="inst.online ? 'is-ok' : 'is-bad'"></span>
+              <span class="inst-tab-name">{{ inst.hostname || inst.instanceId }}</span>
+              <span v-if="inst.isCurrent" class="inst-badge">当前</span>
+              <span v-if="!inst.online" class="inst-offline-tag">离线</span>
+            </button>
+          </div>
+          <div class="inst-toolbar-right">
+            <button
+              v-if="offlineCount > 0"
+              type="button"
+              class="offline-toggle"
+              :class="{ 'is-active': showOffline }"
+              :aria-pressed="showOffline"
+              @click="showOffline = !showOffline"
+            >
+              {{ showOffline ? '隐藏离线' : `显示离线 (${offlineCount})` }}
+            </button>
+            <div class="range-switch" role="group" aria-label="趋势时间范围">
+              <button
+                v-for="opt in RANGE_OPTIONS"
+                :key="opt.value"
+                type="button"
+                class="range-btn"
+                :class="{ 'is-active': range === opt.value }"
+                @click="range = opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="historyError" class="trend-error">
+          <el-icon :size="15"><WarningFilled /></el-icon>
+          <span>{{ historyError }}</span>
+          <el-button link type="primary" size="small" @click="retryHistory">重试</el-button>
+        </div>
+
+        <div v-if="showPoolSection" class="inst-pools detail-pools">
           <div class="pools-head">
             <div class="pools-head-main">
               <span class="pools-title">连接池</span>
@@ -194,13 +278,13 @@
           </div>
         </div>
       </div>
-    </div>
+    </el-drawer>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { WarningFilled } from '@element-plus/icons-vue'
+import { ArrowRight, WarningFilled } from '@element-plus/icons-vue'
 import {
   getAdminOverviewHistory,
   type AdminOverviewAI,
@@ -208,6 +292,7 @@ import {
   type AdminOverviewRuntime,
   type AdminOverviewUsage,
   type InstanceInfo,
+  type InstanceMetrics,
   type OverviewHistoryPoolPoint,
   type OverviewHistoryPoolSeries,
   type OverviewHistoryRange,
@@ -220,12 +305,16 @@ import RuntimeTrendCharts from './RuntimeTrendCharts.vue'
 import UsageCharts from './UsageCharts.vue'
 import {
   fmtBytes,
+  fmtCores,
   fmtCount,
   fmtDurationMs,
+  fmtHostMem,
   fmtPercent,
   fmtRate,
   fmtTime,
   fmtUptime,
+  hostMemPercent,
+  isContainerScope,
   loadText,
 } from './runtimeFormat'
 
@@ -253,6 +342,7 @@ const poolSearchQuery = ref('')
 const history = ref<AdminOverviewHistory | null>(null)
 const historyLoading = ref(false)
 const historyError = ref('')
+const detailOpen = ref(false)
 let historySeq = 0
 
 // 默认不列举已离线实例，避免历史实例长期占用标签栏
@@ -335,6 +425,16 @@ function retryHistory() {
   const id = selectedInstance.value?.instanceId
   if (id) void loadHistory(id, range.value)
 }
+
+function openDetail() {
+  detailOpen.value = true
+}
+
+const detailTitle = computed(() => {
+  const inst = selectedInstance.value
+  if (!inst) return '连接池使用趋势'
+  return `连接池使用趋势 · ${inst.hostname || inst.instanceId}`
+})
 
 // 多实例区分色板：按实例顺序循环取色，用于标签、卡片左侧色条与指标块
 const INSTANCE_ACCENTS = [
@@ -453,55 +553,148 @@ function onPoolSelect(id?: string) {
   selectedPoolId.value = id || ''
 }
 
-const currentTiles = computed(() => {
+interface MetricTile {
+  key: string
+  label: string
+  value: string
+  hint: string
+  title: string
+  tone?: 'warn' | 'danger'
+  badge?: string
+  badgeTone?: 'warn' | 'danger'
+}
+
+const containerScope = computed(() => isContainerScope(selectedInstance.value?.metrics))
+
+const scopeTitle = computed(() =>
+  containerScope.value
+    ? '指标采集口径：容器 cgroup（CPU/内存/IO/网络为容器口径，负载为宿主负载）'
+    : '指标采集口径：宿主机',
+)
+
+function containerCpuTile(m: InstanceMetrics): MetricTile {
+  const usage = m.cpuUsageCores ?? 0
+  const limit = m.cpuLimitCores ?? 0
+  const throttledCount = m.cpuThrottledCount ?? 0
+  const throttledMs = m.cpuThrottledMs ?? 0
+  const throttledText = throttledCount > 0 ? `被限流 ${throttledCount} 次，共 ${fmtDurationMs(throttledMs)}` : '未触发限流'
+  const badge = throttledCount > 0 ? `限流 ${throttledCount} 次` : undefined
+  if (m.cpuLimited) {
+    return {
+      key: 'cpu',
+      label: 'CPU',
+      value: `配额 ${fmtPercent(m.systemCpuPercent)}`,
+      hint: `${fmtCores(usage)} / ${fmtCores(limit)} 核`,
+      title: `容器 CPU 配额占用率（实际 ${fmtCores(usage)} / 上限 ${fmtCores(limit)} 核）· 最近采样${throttledText} · 进程 CPU ${fmtPercent(m.cpuPercent)}`,
+      badge,
+      badgeTone: 'warn',
+    }
+  }
+  return {
+    key: 'cpu',
+    label: 'CPU',
+    value: `${fmtCores(usage)} 核`,
+    hint: `可用 ${fmtCores(limit)} 核 · 未限额`,
+    title: `容器实际 CPU 核数（未设置配额上限，可用 ${fmtCores(limit)} 核）· 最近采样${throttledText} · 进程 CPU ${fmtPercent(m.cpuPercent)}`,
+    badge,
+    badgeTone: 'warn',
+  }
+}
+
+function containerMemoryTile(m: InstanceMetrics): MetricTile {
+  const used = m.systemMemUsedBytes
+  const total = m.systemMemTotalBytes
+  const pct = hostMemPercent(used, total)
+  const proc = `进程已分配 ${fmtBytes(m.memAllocBytes)} · 向系统申请 ${fmtBytes(m.memSysBytes)}`
+  if (m.memLimited) {
+    const tone = pct != null && pct >= 100 ? 'danger' : pct != null && pct >= 90 ? 'warn' : undefined
+    return {
+      key: 'memory',
+      label: '内存',
+      value: `容器 ${fmtPercent(pct)}`,
+      hint: `${fmtBytes(used)} / ${fmtBytes(total)}`,
+      title: `容器内存工作集（不含可回收 page cache）${fmtBytes(used)} / 上限 ${fmtBytes(total)} · ${proc}`,
+      tone,
+    }
+  }
+  return {
+    key: 'memory',
+    label: '内存',
+    value: `容器 ${fmtBytes(used)}`,
+    hint: `无上限 · 宿主共 ${fmtBytes(total)}`,
+    title: `容器内存工作集（不含可回收 page cache）${fmtBytes(used)} · 未设置内存上限，总量按宿主 ${fmtBytes(total)} 展示 · ${proc}`,
+  }
+}
+
+const currentTiles = computed<MetricTile[]>(() => {
   const inst = selectedInstance.value
   if (!inst) return []
   const m = inst.metrics
   const peak = m?.goroutinesPeak ?? 0
-  return [
-    {
-      key: 'cpu',
-      label: 'CPU',
-      value: `进程 ${fmtPercent(m?.cpuPercent)}`,
-      hint: `宿主 ${fmtPercent(m?.systemCpuPercent)}`,
-      title: '进程 / 宿主 CPU 使用率',
-    },
-    {
-      key: 'memory',
-      label: '内存',
-      value: `分配 ${fmtBytes(m?.memAllocBytes)}`,
-      hint: `系统 ${fmtBytes(m?.memSysBytes)}`,
-      title: '已分配内存 / 向系统申请的内存',
-    },
-    {
-      key: 'load',
-      label: '负载',
-      value: loadText(m),
-      hint: '1 / 5 / 15 分钟',
-      title: '1 / 5 / 15 分钟平均负载',
-    },
-    {
-      key: 'io',
-      label: 'IO',
-      value: `读 ${fmtRate(m?.ioReadBps)}`,
-      hint: `写 ${fmtRate(m?.ioWriteBps)}`,
-      title: '磁盘读写速率',
-    },
-    {
-      key: 'network',
-      label: '网络',
-      value: `收 ${fmtPercent(m?.netRxUtilPercent)}`,
-      hint: `发 ${fmtPercent(m?.netTxUtilPercent)}`,
-      title: '网络带宽利用率',
-    },
-    {
-      key: 'goroutine',
-      label: 'Goroutine',
-      value: fmtCount(m?.goroutines),
-      hint: peak > 0 ? `峰值 ${peak}` : '当前协程数',
-      title: peak > 0 ? `当前 ${m?.goroutines ?? 0} · 启动以来峰值 ${peak}` : `当前 ${m?.goroutines ?? 0}`,
-    },
-  ]
+  const container = isContainerScope(m)
+  const cpuTile: MetricTile = container
+    ? containerCpuTile(m)
+    : {
+        key: 'cpu',
+        label: 'CPU',
+        value: `进程 ${fmtPercent(m?.cpuPercent)}`,
+        hint: `宿主 ${fmtPercent(m?.systemCpuPercent)}`,
+        title: '进程 / 宿主 CPU 使用率',
+      }
+  const memoryTile: MetricTile = container
+    ? containerMemoryTile(m)
+    : {
+        key: 'memory',
+        label: '内存',
+        value: `分配 ${fmtBytes(m?.memAllocBytes)}`,
+        hint: `宿主 ${fmtHostMem(m?.systemMemUsedBytes, m?.systemMemTotalBytes)}`,
+        title: `进程已分配 ${fmtBytes(m?.memAllocBytes)} · 向系统申请 ${fmtBytes(m?.memSysBytes)} · 宿主已用 ${fmtBytes(m?.systemMemUsedBytes)} / 总量 ${fmtBytes(m?.systemMemTotalBytes)}`,
+      }
+  const loadTile: MetricTile = container
+    ? {
+        key: 'load',
+        label: '负载',
+        value: loadText(m),
+        hint: '宿主负载 · 1/5/15 分钟',
+        title: '宿主机 1 / 5 / 15 分钟平均负载（容器内无独立负载均值）',
+      }
+    : {
+        key: 'load',
+        label: '负载',
+        value: loadText(m),
+        hint: '1 / 5 / 15 分钟',
+        title: '1 / 5 / 15 分钟平均负载',
+      }
+  const ioTile: MetricTile = {
+    key: 'io',
+    label: 'IO',
+    value: `读 ${fmtRate(m?.ioReadBps)}`,
+    hint: `写 ${fmtRate(m?.ioWriteBps)}`,
+    title: container ? '容器 cgroup 磁盘读写速率' : '磁盘读写速率',
+  }
+  const networkTile: MetricTile = container
+    ? {
+        key: 'network',
+        label: '网络',
+        value: `收 ${fmtRate(m?.netRxBps)}`,
+        hint: `发 ${fmtRate(m?.netTxBps)}`,
+        title: '容器网卡收发速率',
+      }
+    : {
+        key: 'network',
+        label: '网络',
+        value: `收 ${fmtPercent(m?.netRxUtilPercent)}`,
+        hint: `发 ${fmtPercent(m?.netTxUtilPercent)}`,
+        title: '网络带宽利用率',
+      }
+  const goroutineTile: MetricTile = {
+    key: 'goroutine',
+    label: 'Goroutine',
+    value: fmtCount(m?.goroutines),
+    hint: peak > 0 ? `峰值 ${peak}` : '当前协程数',
+    title: peak > 0 ? `当前 ${m?.goroutines ?? 0} · 启动以来峰值 ${peak}` : `当前 ${m?.goroutines ?? 0}`,
+  }
+  return [cpuTile, memoryTile, loadTile, ioTile, networkTile, goroutineTile]
 })
 
 const runtimeDbText = computed(() => {
@@ -768,6 +961,25 @@ function poolItemPercent(p: PoolStat): number {
   font-weight: 600;
 }
 
+.detail-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--admin-accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.detail-link:hover {
+  text-decoration: underline;
+}
+
 .inst-empty {
   margin-top: 10px;
   padding: 18px 12px;
@@ -887,6 +1099,28 @@ function poolItemPercent(p: PoolStat): number {
   white-space: nowrap;
 }
 
+/* 指标采集口径徽标：容器 cgroup / 宿主机 */
+.inst-scope-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+}
+
+.inst-scope-badge.is-container {
+  color: var(--admin-accent);
+  background: var(--admin-accent-soft);
+  border-color: var(--admin-accent-border);
+}
+
 .inst-meta {
   display: inline-flex;
   align-items: center;
@@ -952,6 +1186,34 @@ function poolItemPercent(p: PoolStat): number {
   text-overflow: ellipsis;
 }
 
+.metric-tile-value.is-warn {
+  color: var(--warning-color, #e6a23c);
+}
+
+.metric-tile-value.is-danger {
+  color: var(--danger-color, #f56c6c);
+}
+
+.metric-tile-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 5px;
+  margin-right: 4px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--warning-color, #e6a23c);
+  background: color-mix(in srgb, var(--warning-color, #e6a23c) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning-color, #e6a23c) 30%, transparent);
+}
+
+.metric-tile-badge.is-danger {
+  color: var(--danger-color, #f56c6c);
+  background: color-mix(in srgb, var(--danger-color, #f56c6c) 12%, transparent);
+  border-color: color-mix(in srgb, var(--danger-color, #f56c6c) 30%, transparent);
+}
+
 .inst-trends {
   margin-top: 10px;
 }
@@ -961,6 +1223,14 @@ function poolItemPercent(p: PoolStat): number {
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px dashed var(--border-secondary);
+}
+
+.detail-pools {
+  margin-top: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
 }
 
 .pools-head {
@@ -1128,21 +1398,40 @@ function poolItemPercent(p: PoolStat): number {
   margin-top: 8px;
 }
 
+/* 连接池使用趋势抽屉 */
+.runtime-detail-drawer :deep(.el-drawer__header) {
+  margin-bottom: 0;
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid var(--border-secondary);
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.runtime-detail-drawer :deep(.el-drawer__body) {
+  padding: 12px 18px 20px;
+  overflow-y: auto;
+}
+
+.detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 @media (max-width: 1279px) {
   .pool-trends {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .metric-tiles {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 1023px) {
   .runtime-top {
     grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 1279px) {
-  .metric-tiles {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 

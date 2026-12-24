@@ -1,11 +1,20 @@
 <template>
-  <div class="audit-log-container">
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
-      <span style="font-size: 16px; font-weight: 600; color: var(--text-primary);">SQL 审计日志</span>
-      <el-button size="small" @click="loadLogs" :loading="loading">刷新</el-button>
-    </div>
+  <div class="admin-scope admin-audit-log">
+    <div class="admin-shell">
+      <header class="identity-bar admin-identity-bar">
+        <div class="identity-left">
+          <button type="button" class="identity-title" title="返回管理驾驶舱" @click="goDashboard">
+            <span class="identity-diamond">◆</span>
+            <span class="identity-name">SQL 审计日志</span>
+          </button>
+          <span class="role-badge role-badge--admin">管理员</span>
+          <span class="identity-meta">SQL 执行与操作全程留痕</span>
+        </div>
+        <AdminTopActions variant="bar" :show-dashboard="true" :show-settings="true" />
+      </header>
 
-    <el-form :inline="true" :model="queryParams" style="margin-bottom: 16px;">
+      <main class="audit-panel">
+        <el-form :inline="true" :model="queryParams" style="margin-bottom: 16px;">
       <el-form-item label="执行时间">
         <el-date-picker
           v-model="dateRange"
@@ -17,7 +26,7 @@
           value-format="YYYY-MM-DD HH:mm:ss"
         />
       </el-form-item>
-      <el-form-item label="来源">
+      <!-- <el-form-item label="来源">
         <el-select v-model="queryParams.source" placeholder="全部" clearable style="width: 140px;">
           <el-option v-for="opt in sourceOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
@@ -33,7 +42,7 @@
           <el-option label="TRUNCATE" value="TRUNCATE" />
           <el-option label="IMPORT" value="IMPORT" />
         </el-select>
-      </el-form-item>
+      </el-form-item> -->
       <el-form-item label="风险等级">
         <el-select v-model="queryParams.riskLevel" placeholder="全部" clearable style="width: 100px;">
           <el-option label="高" value="high" />
@@ -117,17 +126,19 @@
       <el-empty v-if="!loading && logs.length === 0" description="暂无审计日志" />
     </div>
 
-    <div v-if="total > 0" class="pagination-bar">
-      <el-pagination
-        v-model:current-page="currentPage"
-        v-model:page-size="pageSize"
-        :page-sizes="[20, 50, 100]"
-        :total="total"
-        layout="total, sizes, prev, pager, next"
-        @current-change="loadLogs"
-        @size-change="onSizeChange"
-        size="small"
-      />
+        <div v-if="total > 0" class="pagination-bar">
+          <el-pagination
+            v-model:current-page="currentPage"
+            v-model:page-size="pageSize"
+            :page-sizes="[20, 50, 100]"
+            :total="total"
+            layout="total, sizes, prev, pager, next"
+            @current-change="loadLogs"
+            @size-change="onSizeChange"
+            size="small"
+          />
+        </div>
+      </main>
     </div>
     <el-dialog v-model="sqlDialogVisible" title="SQL 详情" width="700px" :draggable="true" destroy-on-close class="sql-detail-dialog">
       <div style="margin-bottom: 8px; color: var(--text-tertiary); font-size: 13px;">
@@ -145,8 +156,18 @@
 <script setup>
 import { getAuditLogs, findUserBase } from '@/api/system'
 import { highlightSql } from '@/utils/lazyDeps.js'
+import { useTheme } from '@/utils/useTheme'
+import AdminTopActions from '@/views/admin/components/AdminTopActions.vue'
 import { ElMessage } from 'element-plus'
 import { onMounted, ref, reactive, computed, watch } from 'vue'
+import { useRouter } from 'vue-router'
+
+const router = useRouter()
+const { initTheme } = useTheme()
+
+function goDashboard() {
+  if (router.currentRoute.value.path !== '/admin') router.push('/admin')
+}
 
 const logs = ref([])
 const loading = ref(false)
@@ -286,21 +307,99 @@ function showErrorDetail(row) {
 }
 
 onMounted(() => {
+  initTheme()
   loadLogs()
 })
 </script>
 
 <style scoped>
-.audit-log-container {
-  padding: 16px;
+.admin-audit-log {
+  height: 100vh;
+  background: var(--bg-tertiary);
+  overflow: hidden;
+}
+
+.admin-shell {
+  max-width: 1580px;
+  height: 100%;
+  margin: 0 auto;
+  padding: 16px 28px 24px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  height: 100%;
+  gap: 16px;
+}
+
+/* 身份条 */
+.identity-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 20px;
+  border-radius: 12px;
+  background: var(--admin-gradient);
+  color: #ffffff;
+  box-shadow: 0 8px 24px rgba(76, 29, 149, 0.18);
+}
+
+.identity-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.identity-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  line-height: 1.2;
+}
+
+.identity-title:hover {
+  opacity: 0.9;
+}
+
+.identity-diamond {
+  font-size: 16px;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.identity-meta {
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.78);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.audit-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  box-sizing: border-box;
   overflow: hidden;
 }
 
 .table-wrapper {
   flex: 1;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -379,6 +478,21 @@ onMounted(() => {
   max-height: 500px;
   overflow-y: auto;
   color: var(--el-color-danger);
+}
+
+@media (max-width: 767px) {
+  .admin-shell {
+    padding: 16px 14px 20px;
+  }
+
+  .identity-bar {
+    flex-wrap: wrap;
+    padding: 12px 14px;
+  }
+
+  .identity-title {
+    font-size: 18px;
+  }
 }
 </style>
 

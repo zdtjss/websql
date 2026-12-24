@@ -12,7 +12,8 @@ import (
 )
 
 // sampleNetNICs 采集 Linux 网卡的累计收发字节数与链路速率（/sys/class/net/<iface>/speed，单位 Mb/s）。
-// 仅收集已启用、非回环且链路速率可读的网卡；容器虚拟网卡等无法读取速率时返回空列表，对应指标为 null。
+// 收集已启用、非回环网卡；虚拟网卡（如容器 veth）无法读取链路速率时 SpeedBps 为 0，
+// 不参与带宽利用率计算，但累计字节仍用于计算收发速率。
 func sampleNetNICs() []NetNIC {
 	counters, err := gopsnet.IOCounters(true)
 	if err != nil || len(counters) == 0 {
@@ -38,15 +39,15 @@ func sampleNetNICs() []NetNIC {
 		if c.Name == "lo" {
 			continue
 		}
-		mbps, ok := readLinkSpeedMbps(c.Name)
-		if !ok {
-			continue
+		var speedBps uint64
+		if mbps, ok := readLinkSpeedMbps(c.Name); ok {
+			speedBps = uint64(mbps) * 1_000_000
 		}
 		nics = append(nics, NetNIC{
 			Name:     c.Name,
 			RxBytes:  c.BytesRecv,
 			TxBytes:  c.BytesSent,
-			SpeedBps: uint64(mbps) * 1_000_000,
+			SpeedBps: speedBps,
 		})
 	}
 	return nics

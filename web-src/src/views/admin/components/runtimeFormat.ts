@@ -1,5 +1,18 @@
 import type { InstanceMetrics, OverviewHistoryRange } from '@/api/admin'
 
+/** 实例运行趋势指标键 */
+export type RuntimeMetricKey = 'cpu' | 'memory' | 'load' | 'io' | 'network' | 'goroutines'
+
+/** 首屏趋势指标切换顺序 */
+export const RUNTIME_METRIC_TABS: { key: RuntimeMetricKey; label: string }[] = [
+  { key: 'cpu', label: 'CPU' },
+  { key: 'memory', label: '内存' },
+  { key: 'load', label: '负载' },
+  { key: 'io', label: 'IO' },
+  { key: 'network', label: '网络' },
+  { key: 'goroutines', label: 'Goroutine' },
+]
+
 export function fmtBytes(bytes?: number | null): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes)) return '—'
   const abs = Math.abs(bytes)
@@ -19,9 +32,37 @@ export function fmtPercent(v?: number | null): string {
   return `${v.toFixed(1)}%`
 }
 
+/** 是否为容器 cgroup 采集口径（旧版本心跳缺 scope 按宿主处理） */
+export function isContainerScope(m?: { scope?: string } | null): boolean {
+  return m?.scope === 'container'
+}
+
+/** 格式化 CPU 核数：大数值保留 2 位，小配额（如 0.01 核）保留更多有效小数并去掉多余 0 */
+export function fmtCores(v?: number | null): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '—'
+  const abs = Math.abs(v)
+  if (abs >= 100) return `${Math.round(v)}`
+  const text = abs >= 1 ? v.toFixed(2) : abs >= 0.01 ? v.toFixed(3) : v.toFixed(4)
+  return text.includes('.') ? text.replace(/\.?0+$/, '') : text
+}
+
 export function fmtNum(v: unknown, digits = 2): string {
   if (typeof v !== 'number' || !Number.isFinite(v)) return '—'
   return v.toFixed(digits)
+}
+
+/** 宿主（操作系统）内存使用率（%），数据缺失或异常时返回 null */
+export function hostMemPercent(used?: number | null, total?: number | null): number | null {
+  if (typeof used !== 'number' || !Number.isFinite(used)) return null
+  if (typeof total !== 'number' || !Number.isFinite(total) || total <= 0) return null
+  return (used / total) * 100
+}
+
+/** 宿主内存摘要：使用率 · 已用量，如 38.4% · 12.3 GB */
+export function fmtHostMem(used?: number | null, total?: number | null): string {
+  const pct = hostMemPercent(used, total)
+  if (pct == null) return '—'
+  return `${pct.toFixed(1)}% · ${fmtBytes(used)}`
 }
 
 export function loadText(m?: InstanceMetrics | null): string {

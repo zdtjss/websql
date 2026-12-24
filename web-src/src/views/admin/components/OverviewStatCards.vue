@@ -43,7 +43,7 @@ const cards = computed(() => {
 
 .stat-card {
   min-width: 0;
-  padding: 10px 14px;
+  padding: 8px 12px;
   border-radius: 10px;
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);
@@ -56,14 +56,14 @@ const cards = computed(() => {
 }
 
 .stat-label {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-secondary);
-  line-height: 1.35;
+  line-height: 1.3;
 }
 
 .stat-value {
-  margin-top: 4px;
-  font-size: 24px;
+  margin-top: 2px;
+  font-size: 21px;
   font-weight: 600;
   line-height: 1.15;
   color: var(--admin-accent);
@@ -75,10 +75,10 @@ const cards = computed(() => {
 }
 
 .stat-hint {
-  margin-top: 3px;
-  font-size: 11.5px;
+  margin-top: 2px;
+  font-size: 11px;
   color: var(--text-tertiary);
-  line-height: 1.35;
+  line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

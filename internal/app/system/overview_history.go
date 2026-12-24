@@ -52,19 +52,29 @@ var metricHistoryRangeSpecs = map[string]metricHistoryRangeSpec{
 }
 
 type overviewHistoryMetricsPoint struct {
-	T                int64    `json:"t"`
-	CPUPercent       float64  `json:"cpuPercent"`
-	SystemCPUPercent float64  `json:"systemCpuPercent"`
-	Load1            *float64 `json:"load1"`
-	Load5            *float64 `json:"load5"`
-	Load15           *float64 `json:"load15"`
-	MemAllocBytes    float64  `json:"memAllocBytes"`
-	MemSysBytes      float64  `json:"memSysBytes"`
-	Goroutines       float64  `json:"goroutines"`
-	IOReadBps        *float64 `json:"ioReadBps"`
-	IOWriteBps       *float64 `json:"ioWriteBps"`
-	NetRxUtilPercent *float64 `json:"netRxUtilPercent"`
-	NetTxUtilPercent *float64 `json:"netTxUtilPercent"`
+	T                   int64    `json:"t"`
+	CPUPercent          float64  `json:"cpuPercent"`
+	SystemCPUPercent    float64  `json:"systemCpuPercent"`
+	Load1               *float64 `json:"load1"`
+	Load5               *float64 `json:"load5"`
+	Load15              *float64 `json:"load15"`
+	MemAllocBytes       float64  `json:"memAllocBytes"`
+	MemSysBytes         float64  `json:"memSysBytes"`
+	SystemMemUsedBytes  *float64 `json:"systemMemUsedBytes"`
+	SystemMemTotalBytes *float64 `json:"systemMemTotalBytes"`
+	Goroutines          float64  `json:"goroutines"`
+	IOReadBps           *float64 `json:"ioReadBps"`
+	IOWriteBps          *float64 `json:"ioWriteBps"`
+	NetRxUtilPercent    *float64 `json:"netRxUtilPercent"`
+	NetTxUtilPercent    *float64 `json:"netTxUtilPercent"`
+	// CPULimitCores 容器有效 CPU 上限核数（旧版本采样缺失为 null）。
+	CPULimitCores *float64 `json:"cpuLimitCores"`
+	// CPUThrottledCount/CPUThrottledMs 时间桶内被限流次数与时长合计（毫秒）。
+	CPUThrottledCount float64 `json:"cpuThrottledCount"`
+	CPUThrottledMs    float64 `json:"cpuThrottledMs"`
+	// NetRxBps/NetTxBps 网络收发字节速率均值（字节/秒）。
+	NetRxBps *float64 `json:"netRxBps"`
+	NetTxBps *float64 `json:"netTxBps"`
 }
 
 type overviewHistoryPoolPoint struct {
@@ -174,11 +184,18 @@ type metricHistoryRow struct {
 	Load15                 sql.NullFloat64 `db:"load15"`
 	MemAllocBytes          sql.NullInt64   `db:"mem_alloc_bytes"`
 	MemSysBytes            sql.NullInt64   `db:"mem_sys_bytes"`
+	SystemMemUsedBytes     sql.NullInt64   `db:"system_mem_used_bytes"`
+	SystemMemTotalBytes    sql.NullInt64   `db:"system_mem_total_bytes"`
 	Goroutines             sql.NullInt64   `db:"goroutines"`
 	IOReadBps              sql.NullFloat64 `db:"io_read_bps"`
 	IOWriteBps             sql.NullFloat64 `db:"io_write_bps"`
 	NetRxUtilPercent       sql.NullFloat64 `db:"net_rx_util_percent"`
 	NetTxUtilPercent       sql.NullFloat64 `db:"net_tx_util_percent"`
+	CPULimitCores          sql.NullFloat64 `db:"cpu_limit_cores"`
+	CPUThrottledCount      sql.NullInt64   `db:"cpu_throttled_count"`
+	CPUThrottledMs         sql.NullFloat64 `db:"cpu_throttled_ms"`
+	NetRxBps               sql.NullFloat64 `db:"net_rx_bps"`
+	NetTxBps               sql.NullFloat64 `db:"net_tx_bps"`
 	MgmtPoolMaxOpen        sql.NullInt64   `db:"mgmt_pool_max_open"`
 	MgmtPoolOpen           sql.NullInt64   `db:"mgmt_pool_open"`
 	MgmtPoolInUse          sql.NullInt64   `db:"mgmt_pool_in_use"`
@@ -194,8 +211,10 @@ func loadMetricHistoryRows(db *sqlx.DB, instanceID string, from, to int64) []met
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	query := `SELECT sampled_at, cpu_percent, system_cpu_percent, load1, load5, load15,
-		mem_alloc_bytes, mem_sys_bytes, goroutines, io_read_bps, io_write_bps,
+		mem_alloc_bytes, mem_sys_bytes, system_mem_used_bytes, system_mem_total_bytes,
+		goroutines, io_read_bps, io_write_bps,
 		net_rx_util_percent, net_tx_util_percent,
+		cpu_limit_cores, cpu_throttled_count, cpu_throttled_ms, net_rx_bps, net_tx_bps,
 		mgmt_pool_max_open, mgmt_pool_open, mgmt_pool_in_use, mgmt_pool_idle,
 		mgmt_pool_wait_count, mgmt_pool_wait_duration_ms
 		FROM ` + metricHistoryTable + `
@@ -255,6 +274,14 @@ func avgPtr(a *avgAcc, digits int) *float64 {
 	return &rounded
 }
 
+// nullableUint64 将可空字节数转换为可写入 NULL 的参数。
+func nullableUint64(v *uint64) any {
+	if v == nil {
+		return nil
+	}
+	return int64(*v)
+}
+
 func roundTo(v float64, digits int) float64 {
 	if digits <= 0 {
 		return math.Round(v)
@@ -268,7 +295,11 @@ type metricBucketAcc struct {
 
 	cpu, sysCPU, load1, load5, load15          avgAcc
 	memAlloc, memSys, goroutines               avgAcc
+	sysMemUsed, sysMemTotal                    avgAcc
 	ioRead, ioWrite, netRx, netTx              avgAcc
+	cpuLimit, throttledMs                      avgAcc
+	throttledCount                             avgAcc
+	netRxBps, netTxBps                         avgAcc
 	mgmtMaxOpen, mgmtOpen, mgmtInUse, mgmtIdle avgAcc
 	mgmtWaitCount, mgmtWaitDuration            avgAcc
 }
@@ -281,11 +312,18 @@ func (b *metricBucketAcc) add(r metricHistoryRow) {
 	b.load15.addFloat(r.Load15)
 	b.memAlloc.addInt(r.MemAllocBytes)
 	b.memSys.addInt(r.MemSysBytes)
+	b.sysMemUsed.addInt(r.SystemMemUsedBytes)
+	b.sysMemTotal.addInt(r.SystemMemTotalBytes)
 	b.goroutines.addInt(r.Goroutines)
 	b.ioRead.addFloat(r.IOReadBps)
 	b.ioWrite.addFloat(r.IOWriteBps)
 	b.netRx.addFloat(r.NetRxUtilPercent)
 	b.netTx.addFloat(r.NetTxUtilPercent)
+	b.cpuLimit.addFloat(r.CPULimitCores)
+	b.throttledCount.addInt(r.CPUThrottledCount)
+	b.throttledMs.addFloat(r.CPUThrottledMs)
+	b.netRxBps.addFloat(r.NetRxBps)
+	b.netTxBps.addFloat(r.NetTxBps)
 
 	b.mgmtMaxOpen.addInt(r.MgmtPoolMaxOpen)
 	b.mgmtOpen.addInt(r.MgmtPoolOpen)
@@ -297,19 +335,26 @@ func (b *metricBucketAcc) add(r metricHistoryRow) {
 
 func (b *metricBucketAcc) metricsPoint() overviewHistoryMetricsPoint {
 	return overviewHistoryMetricsPoint{
-		T:                b.bucket,
-		CPUPercent:       roundTo(avgOrZero(&b.cpu), 1),
-		SystemCPUPercent: roundTo(avgOrZero(&b.sysCPU), 1),
-		Load1:            avgPtr(&b.load1, 2),
-		Load5:            avgPtr(&b.load5, 2),
-		Load15:           avgPtr(&b.load15, 2),
-		MemAllocBytes:    roundTo(avgOrZero(&b.memAlloc), 0),
-		MemSysBytes:      roundTo(avgOrZero(&b.memSys), 0),
-		Goroutines:       roundTo(avgOrZero(&b.goroutines), 1),
-		IOReadBps:        avgPtr(&b.ioRead, 0),
-		IOWriteBps:       avgPtr(&b.ioWrite, 0),
-		NetRxUtilPercent: avgPtr(&b.netRx, 1),
-		NetTxUtilPercent: avgPtr(&b.netTx, 1),
+		T:                   b.bucket,
+		CPUPercent:          roundTo(avgOrZero(&b.cpu), 1),
+		SystemCPUPercent:    roundTo(avgOrZero(&b.sysCPU), 1),
+		Load1:               avgPtr(&b.load1, 2),
+		Load5:               avgPtr(&b.load5, 2),
+		Load15:              avgPtr(&b.load15, 2),
+		MemAllocBytes:       roundTo(avgOrZero(&b.memAlloc), 0),
+		MemSysBytes:         roundTo(avgOrZero(&b.memSys), 0),
+		SystemMemUsedBytes:  avgPtr(&b.sysMemUsed, 0),
+		SystemMemTotalBytes: avgPtr(&b.sysMemTotal, 0),
+		Goroutines:          roundTo(avgOrZero(&b.goroutines), 1),
+		IOReadBps:           avgPtr(&b.ioRead, 0),
+		IOWriteBps:          avgPtr(&b.ioWrite, 0),
+		NetRxUtilPercent:    avgPtr(&b.netRx, 1),
+		NetTxUtilPercent:    avgPtr(&b.netTx, 1),
+		CPULimitCores:       avgPtr(&b.cpuLimit, 4),
+		CPUThrottledCount:   roundTo(b.throttledCount.total(), 0),
+		CPUThrottledMs:      roundTo(b.throttledMs.total(), 1),
+		NetRxBps:            avgPtr(&b.netRxBps, 0),
+		NetTxBps:            avgPtr(&b.netTxBps, 0),
 	}
 }
 
@@ -655,20 +700,28 @@ func writeMetricHistorySample(db *sqlx.DB, snapshot sysmetrics.Snapshot, pools, 
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	var cpuLimitCores any
+	if snapshot.CPULimitCores > 0 {
+		cpuLimitCores = snapshot.CPULimitCores
+	}
 	_, err := db.ExecContext(ctx, `INSERT INTO `+metricHistoryTable+` (
 		id, instance_id, sampled_at,
 		cpu_percent, system_cpu_percent, load1, load5, load15,
-		mem_alloc_bytes, mem_sys_bytes, goroutines,
+		mem_alloc_bytes, mem_sys_bytes, system_mem_used_bytes, system_mem_total_bytes, goroutines,
 		io_read_bps, io_write_bps, net_rx_util_percent, net_tx_util_percent,
+		cpu_limit_cores, cpu_throttled_count, cpu_throttled_ms, net_rx_bps, net_tx_bps,
 		mgmt_pool_max_open, mgmt_pool_open, mgmt_pool_in_use, mgmt_pool_idle,
 		mgmt_pool_wait_count, mgmt_pool_wait_duration_ms
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		newMetricHistoryID(now), InstanceID(), now.UnixMilli(),
 		snapshot.CPUPercent, snapshot.SystemCPUPercent,
 		snapshot.Load1, snapshot.Load5, snapshot.Load15,
-		int64(snapshot.MemAllocBytes), int64(snapshot.MemSysBytes), snapshot.Goroutines,
+		int64(snapshot.MemAllocBytes), int64(snapshot.MemSysBytes),
+		nullableUint64(snapshot.SystemMemUsedBytes), nullableUint64(snapshot.SystemMemTotalBytes), snapshot.Goroutines,
 		snapshot.IOReadBps, snapshot.IOWriteBps,
 		snapshot.NetRxUtilPercent, snapshot.NetTxUtilPercent,
+		cpuLimitCores, int64(snapshot.CPUThrottledCount), snapshot.CPUThrottledMs,
+		snapshot.NetRxBps, snapshot.NetTxBps,
 		mgmtMaxOpen, mgmtOpen, mgmtInUse, mgmtIdle, mgmtWaitCount, mgmtWaitDurationMs,
 	)
 	if err != nil && !dberr.IsTableNotExist(err) {

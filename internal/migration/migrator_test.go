@@ -110,6 +110,15 @@ func TestRunMigrations_InstanceMetricHistoryIncremental(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO t_instance_metric_history (id, instance_id, sampled_at, cpu_percent) VALUES ('h1', 'i1', 1, 2.5)`); err != nil {
 		t.Fatalf("运行指标历史表应已创建：%v", err)
 	}
+	if _, err := db.Exec(`INSERT INTO t_instance_metric_history (id, instance_id, sampled_at, system_mem_used_bytes, system_mem_total_bytes)
+		VALUES ('h2', 'i1', 2, 6144, 16384)`); err != nil {
+		t.Fatalf("运行指标历史表应包含宿主内存字段：%v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO t_instance_metric_history (id, instance_id, sampled_at,
+		cpu_limit_cores, cpu_throttled_count, cpu_throttled_ms, net_rx_bps, net_tx_bps)
+		VALUES ('h3', 'i1', 3, 0.5, 2, 12.5, 1024, 512)`); err != nil {
+		t.Fatalf("运行指标历史表应包含容器口径字段：%v", err)
+	}
 	var retention string
 	if err := db.Get(&retention, `SELECT config_value FROM t_system_config WHERE config_key = 'system.metricRetentionDays'`); err != nil {
 		t.Fatalf("默认保留天数配置缺失：%v", err)

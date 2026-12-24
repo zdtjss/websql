@@ -1,6 +1,11 @@
 <template>
   <!-- 性能趋势 Tab：实时采样与 ECharts 趋势展示 -->
-  <div style="min-height: 200px;" role="region" aria-label="性能趋势">
+  <div
+    class="monitor-tab"
+    :class="{ 'is-fill': fill }"
+    role="region"
+    aria-label="性能趋势"
+  >
     <div class="perf-toolbar">
       <!-- 模式切换：实时 / 历史 -->
       <el-radio-group v-model="mode" size="small" @change="onModeChange">
@@ -33,12 +38,16 @@
 
     <!-- 实时模式内容 -->
     <template v-if="mode === 'realtime'">
-      <el-empty v-if="trendHistory.length === 0" description="等待采样数据..." :image-size="60" />
+      <div v-if="trendHistory.length === 0" class="perf-empty">
+        <el-empty description="等待采样数据..." :image-size="60" />
+      </div>
       <template v-else>
         <!-- 主趋势图：QPS / TPS / 连接数 / 缓冲池命中率 多线合并 -->
-        <EChart :option="trendChartOption" height="320px" />
+        <div class="chart-wrap">
+          <EChart :option="trendChartOption" :height="fill ? '100%' : '320px'" />
+        </div>
         <!-- 指标统计卡片：展示当前值与最值/均值 -->
-        <el-row :gutter="12" style="margin-top: 12px;">
+        <el-row :gutter="12" class="trend-cards" style="margin-top: 12px;">
           <el-col v-for="metric in trendMetrics" :key="metric.key" :span="6" style="margin-bottom: 12px;">
             <div class="trend-card">
               <div class="trend-header">
@@ -58,8 +67,12 @@
 
     <!-- 历史模式内容 -->
     <template v-else>
-      <el-empty v-if="!historyLoading && historyPoints.length === 0" description="暂无历史数据" :image-size="60" />
-      <EChart v-else :option="historyChartOption" height="320px" />
+      <div v-if="!historyLoading && historyPoints.length === 0" class="perf-empty">
+        <el-empty description="暂无历史数据" :image-size="60" />
+      </div>
+      <div v-else class="chart-wrap">
+        <EChart :option="historyChartOption" :height="fill ? '100%' : '320px'" />
+      </div>
     </template>
   </div>
 </template>
@@ -116,6 +129,7 @@ const props = defineProps<{
   connId?: string
   schema?: string
   active: boolean
+  fill?: boolean
 }>()
 
 // 实时模式数据
@@ -270,6 +284,13 @@ function startAutoRefresh() {
   trendTimer = setInterval(sampleTrend, 5000)
 }
 
+// 进入实时模式时先立即采样一次再开启轮询，避免首次打开出现 5 秒空白
+async function startRealtimeSampling() {
+  await loadBufferHitRate()
+  await sampleTrend()
+  if (props.active && !paused.value && !trendTimer) startAutoRefresh()
+}
+
 function stopAutoRefresh() {
   if (trendTimer) { clearInterval(trendTimer); trendTimer = null }
 }
@@ -378,10 +399,9 @@ watch(
   (active) => {
     if (active) {
       if (mode.value === 'realtime') {
-        // 首次激活：加载缓冲池命中率并启动采样
+        // 首次激活：加载缓冲池命中率并立即采样一次后启动轮询
         if (!trendTimer && !paused.value) {
-          loadBufferHitRate()
-          startAutoRefresh()
+          void startRealtimeSampling()
         }
       } else {
         loadHistory()
@@ -397,9 +417,41 @@ watch(
 onUnmounted(() => {
   stopAutoRefresh()
 })
+
+defineExpose({
+  refresh: () => (mode.value === 'history' ? loadHistory() : loadBufferHitRate().then(sampleTrend)),
+})
 </script>
 
 <style scoped>
+.monitor-tab {
+  min-height: 200px;
+}
+
+.monitor-tab.is-fill {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.monitor-tab.is-fill .perf-toolbar,
+.monitor-tab.is-fill .trend-cards {
+  flex-shrink: 0;
+}
+
+.monitor-tab.is-fill .chart-wrap,
+.monitor-tab.is-fill .perf-empty {
+  flex: 1;
+  min-height: 0;
+}
+
+.perf-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 /* 性能趋势 Tab */
 .perf-toolbar {
   display: flex;

@@ -4,7 +4,7 @@
       <div class="chart-head">
         <span class="chart-title">近 7 日操作趋势</span>
       </div>
-      <EChart v-if="hasTrend" :option="trendOption" height="216px" />
+      <EChart v-if="hasTrend" :option="trendOption" height="clamp(150px, 22vh, 250px)" />
       <div v-else class="chart-empty">
         <el-icon :size="26"><TrendCharts /></el-icon>
         <span>暂无操作记录</span>
@@ -108,7 +108,7 @@ const trendOption = computed(() => {
 
 .chart-card {
   min-width: 0;
-  padding: 12px 14px 10px;
+  padding: 10px 14px 8px;
   border-radius: 12px;
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);
@@ -130,7 +130,7 @@ const trendOption = computed(() => {
 }
 
 .chart-empty {
-  height: 216px;
+  height: clamp(150px, 22vh, 250px);
   display: flex;
   flex-direction: column;
   align-items: center;

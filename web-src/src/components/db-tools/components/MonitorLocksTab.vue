@@ -1,17 +1,34 @@
 <template>
   <!-- 锁与事务等待 Tab -->
-  <div v-loading="loading" :aria-busy="loading" style="min-height: 200px;" role="region" aria-label="锁与事务等待">
+  <div
+    v-loading="loading"
+    :aria-busy="loading"
+    class="monitor-tab"
+    :class="{ 'is-fill': fill }"
+    role="region"
+    aria-label="锁与事务等待"
+  >
     <div class="vars-toolbar">
       <el-button size="small" @click="load" :loading="loading" aria-label="刷新锁等待列表">刷新</el-button>
     </div>
-    <el-table :data="list" max-height="440" size="small" stripe border aria-label="锁与事务等待列表">
-      <el-table-column prop="waitingId" label="等待事务/会话" width="140" resizable show-overflow-tooltip />
-      <el-table-column prop="blockingId" label="阻塞会话" width="120" resizable show-overflow-tooltip />
-      <el-table-column prop="lockType" label="锁类型/事件" min-width="160" resizable show-overflow-tooltip />
-      <el-table-column prop="waitSeconds" label="等待(秒)" width="100" resizable />
-      <el-table-column prop="tableName" label="表名" width="140" resizable show-overflow-tooltip />
-      <el-table-column prop="query" label="SQL" min-width="180" resizable show-overflow-tooltip />
-    </el-table>
+    <div class="table-wrap">
+      <el-table
+        :data="list"
+        :height="fill ? '100%' : undefined"
+        :max-height="fill ? undefined : 440"
+        size="small"
+        stripe
+        border
+        aria-label="锁与事务等待列表"
+      >
+        <el-table-column prop="waitingId" label="等待事务/会话" width="140" resizable show-overflow-tooltip />
+        <el-table-column prop="blockingId" label="阻塞会话" width="120" resizable show-overflow-tooltip />
+        <el-table-column prop="lockType" label="锁类型/事件" min-width="160" resizable show-overflow-tooltip />
+        <el-table-column prop="waitSeconds" label="等待(秒)" width="100" resizable />
+        <el-table-column prop="tableName" label="表名" width="140" resizable show-overflow-tooltip />
+        <el-table-column prop="query" label="SQL" min-width="180" resizable show-overflow-tooltip />
+      </el-table>
+    </div>
     <el-empty v-if="!loading && list.length === 0" description="当前无锁等待" :image-size="60" />
   </div>
 </template>
@@ -34,6 +51,7 @@ interface LockRow {
 const props = defineProps<{
   connId?: string
   active: boolean
+  fill?: boolean
 }>()
 
 const loading = ref(false)
@@ -68,6 +86,27 @@ defineExpose({ refresh: load })
 </script>
 
 <style scoped>
+.monitor-tab {
+  min-height: 200px;
+}
+
+.monitor-tab.is-fill {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.monitor-tab.is-fill .table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.monitor-tab.is-fill > :not(.table-wrap) {
+  flex-shrink: 0;
+}
+
 .vars-toolbar {
   display: flex;
   align-items: center;

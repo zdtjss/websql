@@ -1,6 +1,13 @@
 <template>
   <!-- 服务器变量 Tab：全局 / 会话变量，可搜索 -->
-  <div v-loading="loading" :aria-busy="loading" style="min-height: 200px;" role="region" aria-label="服务器变量">
+  <div
+    v-loading="loading"
+    :aria-busy="loading"
+    class="monitor-tab"
+    :class="{ 'is-fill': fill }"
+    role="region"
+    aria-label="服务器变量"
+  >
     <!-- 不支持提示（如 Oracle 10g 以下、SQLite），来自后端方言适配结果 -->
     <el-alert v-if="unsupported" :title="unsupported" type="warning" :closable="false" show-icon />
     <template v-else>
@@ -21,10 +28,20 @@
           aria-label="AI 分析当前显示的变量"
         >AI 分析</el-button>
       </div>
-      <el-table :data="filteredList" max-height="440" size="small" stripe border aria-label="服务器变量列表">
-        <el-table-column prop="name" label="变量名" min-width="220" resizable show-overflow-tooltip />
-        <el-table-column prop="value" label="值" min-width="220" resizable show-overflow-tooltip />
-      </el-table>
+      <div class="table-wrap">
+        <el-table
+          :data="filteredList"
+          :height="fill ? '100%' : undefined"
+          :max-height="fill ? undefined : 440"
+          size="small"
+          stripe
+          border
+          aria-label="服务器变量列表"
+        >
+          <el-table-column prop="name" label="变量名" min-width="220" resizable show-overflow-tooltip />
+          <el-table-column prop="value" label="值" min-width="220" resizable show-overflow-tooltip />
+        </el-table>
+      </div>
       <el-empty v-if="!loading && filteredList.length === 0" description="没有符合条件的变量" :image-size="60" />
       <!-- AI 分析结果区域 -->
       <div v-if="ai.aiAnalyzing.value || ai.aiContent.value || ai.aiError.value || ai.aiThinking.value" class="ai-result-section">
@@ -62,6 +79,7 @@ interface VarItem {
 const props = defineProps<{
   connId?: string
   active: boolean
+  fill?: boolean
 }>()
 
 const loading = ref(false)
@@ -141,6 +159,27 @@ defineExpose({ refresh: load })
 </script>
 
 <style scoped>
+.monitor-tab {
+  min-height: 200px;
+}
+
+.monitor-tab.is-fill {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.monitor-tab.is-fill .table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.monitor-tab.is-fill > :not(.table-wrap) {
+  flex-shrink: 0;
+}
+
 /* 服务器变量 / 状态指标 Tab 工具栏 */
 .vars-toolbar {
   display: flex;

@@ -610,8 +610,10 @@ func GetAllServerVariables(w http.ResponseWriter, r *http.Request) {
 			Value string `db:"value"`
 		}
 		var rows []varRow
-		// v$parameter 包含所有初始化参数（10g+），按名称排序便于前端展示
-		if err := conn.Select(&rows, "SELECT name, value FROM v$parameter ORDER BY name"); err != nil {
+		// v$parameter 包含所有初始化参数（10g+），按名称排序便于前端展示。
+		// Oracle 未加引号的列名会以大写返回（NAME/VALUE），而 sqlx 列名匹配区分大小写，
+		// 故用带引号的小写别名与结构体 db tag 对齐。
+		if err := conn.Select(&rows, `SELECT name AS "name", value AS "value" FROM v$parameter ORDER BY name`); err != nil {
 			logger.Errorf("获取 Oracle 参数失败: %v", err)
 			response.WriteErr(w, 200, 500, "获取 Oracle 参数失败: "+err.Error())
 			return
@@ -672,8 +674,9 @@ func GetAllServerStatus(w http.ResponseWriter, r *http.Request) {
 			Value string `db:"value"`
 		}
 		var rows []statRow
-		// v$sysstat 包含所有系统统计信息（10g+），按名称排序便于前端展示
-		if err := conn.Select(&rows, "SELECT name, value FROM v$sysstat ORDER BY name"); err != nil {
+		// v$sysstat 包含所有系统统计信息（10g+），按名称排序便于前端展示。
+		// 同 v$parameter：用小写别名规避 Oracle 大写列名与 sqlx 大小写敏感匹配冲突。
+		if err := conn.Select(&rows, `SELECT name AS "name", value AS "value" FROM v$sysstat ORDER BY name`); err != nil {
 			logger.Errorf("获取 Oracle 状态指标失败: %v", err)
 			response.WriteErr(w, 200, 500, "获取 Oracle 状态指标失败: "+err.Error())
 			return
@@ -708,16 +711,19 @@ func GetInnodbStatus(w http.ResponseWriter, r *http.Request) {
 	result := InnoDBStatusResult{}
 	if dbType == "mysql" || dbType == "mariadb" {
 		result.Supported = true
-		type engineRow struct {
-			Engine string `db:"Engine"`
-			Status string `db:"Status"`
-		}
-		var er engineRow
-		// SHOW ENGINE INNODB STATUS 需要 PROCESS 权限；失败仅记录日志，返回空文本
-		if err := conn.Get(&er, "SHOW ENGINE INNODB STATUS"); err != nil {
-			logger.Errorf("获取 InnoDB 引擎状态失败（可能缺少 PROCESS 权限）: %v", err)
+		// SHOW ENGINE INNODB STATUS 需要 PROCESS 权限；失败仅记录日志，返回空文本。
+		// 结果列为 Type/Name/Status（由服务端决定，可能存在扩展列），按列名解析而非 StructScan。
+		rows, err := conn.Queryx("SHOW ENGINE INNODB STATUS")
+		if err != nil {
+			logger.Errorf("获取 InnoDB 引擎状态失败（可能缺少 PROCESS 权限） - connId=%s, dbType=%s, err=%v", connId, dbType, err)
 		} else {
-			result.Status = er.Status
+			status, columns, scanErr := parseInnodbStatusRows(rows)
+			rows.Close()
+			if scanErr != nil {
+				logger.Errorf("解析 InnoDB 引擎状态失败 - connId=%s, dbType=%s, columns=%v, err=%v", connId, dbType, columns, scanErr)
+			} else {
+				result.Status = status
+			}
 		}
 	}
 	response.WriteOK(w, result)
@@ -797,7 +803,9 @@ func GetLocks(w http.ResponseWriter, r *http.Request) {
 			SQLID           *string `db:"sql_id"`
 		}
 		var rows []sessRow
-		err := conn.Select(&rows, `SELECT sid, username, event, seconds_in_wait, blocking_session, sql_id
+		// Oracle 列名大写，用小写别名匹配结构体 db tag（同 GetAllServerStatus）
+		err := conn.Select(&rows, `SELECT sid AS "sid", username AS "username", event AS "event",
+			seconds_in_wait AS "seconds_in_wait", blocking_session AS "blocking_session", sql_id AS "sql_id"
 			FROM v$session
 			WHERE blocking_session IS NOT NULL
 			ORDER BY seconds_in_wait DESC`)
@@ -915,8 +923,9 @@ func GetSlowQueries(w http.ResponseWriter, r *http.Request) {
 		}
 		var rows []sqlRow
 		// limit 已在 parseLimit 钳制为 [1,100] 整数，内联安全；go-ora 占位符约定不一，避免 bind 参数
+		// Oracle 列名大写，用小写别名匹配结构体 db tag
 		err := dbConn.Select(&rows, fmt.Sprintf(`SELECT * FROM (
-			SELECT sql_id, sql_text, elapsed_time, executions
+			SELECT sql_id AS "sql_id", sql_text AS "sql_text", elapsed_time AS "elapsed_time", executions AS "executions"
 			FROM v$sql ORDER BY elapsed_time DESC
 		) WHERE ROWNUM <= %d`, limit))
 		if err != nil {
@@ -1021,9 +1030,9 @@ func GetTopTables(w http.ResponseWriter, r *http.Request) {
 			Bytes       int64  `db:"bytes"`
 		}
 		var rows []segRow
-		// limit 已钳制为 [1,100] 整数，内联安全
+		// limit 已钳制为 [1,100] 整数，内联安全；Oracle 列名大写，用小写别名匹配结构体 db tag
 		err := conn.Select(&rows, fmt.Sprintf(`SELECT * FROM (
-			SELECT segment_name, bytes FROM user_segments ORDER BY bytes DESC
+			SELECT segment_name AS "segment_name", bytes AS "bytes" FROM user_segments ORDER BY bytes DESC
 		) WHERE ROWNUM <= %d`, limit))
 		if err != nil {
 			logger.Errorf("获取 Oracle 表段统计失败: %v", err)

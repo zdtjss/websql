@@ -1,6 +1,13 @@
 <template>
   <!-- 会话与进程 Tab：合并进程列表，支持搜索与 Kill -->
-  <div v-loading="loading" :aria-busy="loading" style="min-height: 200px;" role="region" aria-label="会话与进程列表">
+  <div
+    v-loading="loading"
+    :aria-busy="loading"
+    class="monitor-tab"
+    :class="{ 'is-fill': fill }"
+    role="region"
+    aria-label="会话与进程列表"
+  >
     <div class="session-toolbar">
       <el-input
         v-model="filter"
@@ -20,27 +27,37 @@
       </el-select>
       <el-button size="small" @click="load" :loading="loading" aria-label="刷新会话列表">刷新</el-button>
     </div>
-    <el-table :data="filteredList" max-height="420" size="small" stripe border aria-label="数据库会话与进程列表">
-      <el-table-column prop="id" label="ID" width="70" resizable />
-      <el-table-column prop="user" label="用户" width="110" resizable show-overflow-tooltip />
-      <el-table-column prop="host" label="来源" width="180" resizable show-overflow-tooltip />
-      <el-table-column prop="db" label="数据库" width="120" resizable show-overflow-tooltip>
-        <template #default="scope">{{ scope.row.db || '-' }}</template>
-      </el-table-column>
-      <el-table-column prop="command" label="命令" width="90" resizable>
-        <template #default="scope">
-          <el-tag size="small" :type="scope.row.command === 'Sleep' ? 'info' : 'warning'">{{ scope.row.command }}</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="time" label="时间(s)" width="80" resizable />
-      <el-table-column prop="state" label="状态" min-width="150" show-overflow-tooltip resizable />
-      <el-table-column prop="info" label="SQL" min-width="180" show-overflow-tooltip resizable />
-      <el-table-column label="操作" width="80" fixed="right" resizable>
-        <template #default="scope">
-          <el-button size="small" link type="danger" :aria-label="`终止连接 ${scope.row.id}`" @click="confirmKill(scope.row as SessionRow)">Kill</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
+    <div class="table-wrap">
+      <el-table
+        :data="filteredList"
+        :height="fill ? '100%' : undefined"
+        :max-height="fill ? undefined : 420"
+        size="small"
+        stripe
+        border
+        aria-label="数据库会话与进程列表"
+      >
+        <el-table-column prop="id" label="ID" width="70" resizable />
+        <el-table-column prop="user" label="用户" width="110" resizable show-overflow-tooltip />
+        <el-table-column prop="host" label="来源" width="180" resizable show-overflow-tooltip />
+        <el-table-column prop="db" label="数据库" width="120" resizable show-overflow-tooltip>
+          <template #default="scope">{{ scope.row.db || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="command" label="命令" width="90" resizable>
+          <template #default="scope">
+            <el-tag size="small" :type="scope.row.command === 'Sleep' ? 'info' : 'warning'">{{ scope.row.command }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="time" label="时间(s)" width="80" resizable />
+        <el-table-column prop="state" label="状态" min-width="150" show-overflow-tooltip resizable />
+        <el-table-column prop="info" label="SQL" min-width="180" show-overflow-tooltip resizable />
+        <el-table-column label="操作" width="80" fixed="right" resizable>
+          <template #default="scope">
+            <el-button size="small" link type="danger" :aria-label="`终止连接 ${scope.row.id}`" @click="confirmKill(scope.row as SessionRow)">Kill</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
     <el-alert
       v-if="loadError"
       :title="loadError"
@@ -80,6 +97,7 @@ const props = defineProps<{
   connId?: string
   schema?: string
   active: boolean
+  fill?: boolean
 }>()
 
 const loading = ref(false)
@@ -190,6 +208,27 @@ defineExpose({ refresh: load })
 </script>
 
 <style scoped>
+.monitor-tab {
+  min-height: 200px;
+}
+
+.monitor-tab.is-fill {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.monitor-tab.is-fill .table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.monitor-tab.is-fill > :not(.table-wrap) {
+  flex-shrink: 0;
+}
+
 /* 会话 Tab 工具栏 */
 .session-toolbar {
   display: flex;

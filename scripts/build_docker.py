@@ -725,6 +725,8 @@ def container_run_args(image: str, host_port: int, add_host_gateway: bool,
         "-v", "websql-data:/app/data",
         "-v", "websql-exports:/app/exports",
         "-v", "websql-logs:/app/logs",
+        "--cpus", "0.1",
+        "--memory", "60m",
     ]
     if add_host_gateway:
         command.extend(["--add-host", "host.docker.internal:host-gateway"])

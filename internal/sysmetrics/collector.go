@@ -1,4 +1,4 @@
-// Package sysmetrics 采集实例级运行指标（进程/宿主 CPU、系统负载、内存、IO 吞吐、网络负载）。
+// Package sysmetrics 采集实例级运行指标（进程/宿主 CPU、系统负载、进程/宿主内存、IO 吞吐、网络负载）。
 //
 // 后台 goroutine 每 5 秒采样一次，将最近快照保存在内存中；接口请求只读取内存快照，
 // 不触发阻塞式系统调用。采集失败或平台不支持时对应指标为 null，不影响其他字段。
@@ -16,6 +16,7 @@ import (
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/load"
+	"github.com/shirou/gopsutil/v4/mem"
 	"github.com/shirou/gopsutil/v4/process"
 
 	"websql/internal/pkg/safego"
@@ -24,10 +25,15 @@ import (
 const (
 	// DefaultInterval 默认采样周期（5 秒）。
 	DefaultInterval = 5 * time.Second
-	// cgroupV2IOStatPath 容器 cgroup v2 IO 统计文件路径。
+	// cgroupV2IOStatPath 宿主 cgroup v2 IO 统计文件路径。
 	cgroupV2IOStatPath = "/sys/fs/cgroup/io.stat"
 	// procDiskStatsPath Linux 块设备 IO 统计文件路径。
 	procDiskStatsPath = "/proc/diskstats"
+
+	// ScopeHost 宿主（操作系统）口径。
+	ScopeHost = "host"
+	// ScopeContainer 容器 cgroup 口径。
+	ScopeContainer = "container"
 )
 
 // Snapshot 最近一次采样的实例运行指标。
@@ -40,13 +46,32 @@ type Snapshot struct {
 	Load15           *float64 `json:"load15"`
 	MemAllocBytes    uint64   `json:"memAllocBytes"`
 	MemSysBytes      uint64   `json:"memSysBytes"`
-	Goroutines       int      `json:"goroutines"`
-	GoroutinesPeak   int      `json:"goroutinesPeak"`
-	GCCount          uint32   `json:"gcCount"`
-	IOReadBps        *float64 `json:"ioReadBps"`
-	IOWriteBps       *float64 `json:"ioWriteBps"`
-	NetRxUtilPercent *float64 `json:"netRxUtilPercent"`
-	NetTxUtilPercent *float64 `json:"netTxUtilPercent"`
+	// SystemMemUsedBytes/SystemMemTotalBytes 为宿主（操作系统）或容器 cgroup 内存已用与总量，采集失败时为 nil。
+	SystemMemUsedBytes  *uint64  `json:"systemMemUsedBytes"`
+	SystemMemTotalBytes *uint64  `json:"systemMemTotalBytes"`
+	Goroutines          int      `json:"goroutines"`
+	GoroutinesPeak      int      `json:"goroutinesPeak"`
+	GCCount             uint32   `json:"gcCount"`
+	IOReadBps           *float64 `json:"ioReadBps"`
+	IOWriteBps          *float64 `json:"ioWriteBps"`
+	NetRxUtilPercent    *float64 `json:"netRxUtilPercent"`
+	NetTxUtilPercent    *float64 `json:"netTxUtilPercent"`
+	// Scope 指标采集口径：host 为宿主机，container 为容器 cgroup（旧版本心跳缺失按 host 处理）。
+	Scope string `json:"scope"`
+	// CPUUsageCores 容器实际消耗 CPU 核数（容器口径）。
+	CPUUsageCores float64 `json:"cpuUsageCores"`
+	// CPULimitCores 容器有效 CPU 上限核数（quota/period；无 quota 时为可用核数）。
+	CPULimitCores float64 `json:"cpuLimitCores"`
+	// CPULimited 是否设置了 CPU 配额硬上限。
+	CPULimited bool `json:"cpuLimited"`
+	// CPUThrottledCount/CPUThrottledMs 最近一个采样周期内被限流次数与时长（毫秒）。
+	CPUThrottledCount uint64  `json:"cpuThrottledCount"`
+	CPUThrottledMs    float64 `json:"cpuThrottledMs"`
+	// MemLimited 内存总量是否为容器内存上限（false 表示无上限，总量取宿主总量）。
+	MemLimited bool `json:"memLimited"`
+	// NetRxBps/NetTxBps 网络收发字节速率（字节/秒）。
+	NetRxBps *float64 `json:"netRxBps"`
+	NetTxBps *float64 `json:"netTxBps"`
 }
 
 // NetNIC 单个网卡的累计收发字节数与链路速率（bit/s）。
@@ -60,18 +85,25 @@ type NetNIC struct {
 
 // RawCounters 单次采样得到的原始计数器，用于相邻两次采样求差值。
 type RawCounters struct {
-	ProcCPUSeconds   float64
-	ProcCPUOK        bool
-	HostIdleSeconds  float64
-	HostTotalSeconds float64
-	HostCPUOK        bool
-	IOReadBytes      uint64
-	IOWriteBytes     uint64
-	IOOK             bool
-	NetNICs          []NetNIC
-	Load1            *float64
-	Load5            *float64
-	Load15           *float64
+	// Scope 采集口径：host（默认，空值等价）或 container。
+	Scope string
+	// Cgroup 容器 cgroup 原始计数（仅 Scope=container 时有效）。
+	Cgroup            cgroupSample
+	ProcCPUSeconds    float64
+	ProcCPUOK         bool
+	HostIdleSeconds   float64
+	HostTotalSeconds  float64
+	HostCPUOK         bool
+	HostMemUsedBytes  uint64
+	HostMemTotalBytes uint64
+	HostMemOK         bool
+	IOReadBytes       uint64
+	IOWriteBytes      uint64
+	IOOK              bool
+	NetNICs           []NetNIC
+	Load1             *float64
+	Load5             *float64
+	Load15            *float64
 }
 
 // Sampler 可替换的计数器采样函数（便于单测注入）。
@@ -165,9 +197,10 @@ func (c *Collector) collectAt(now time.Time) {
 	if c.hasPrev {
 		wall = now.Sub(c.prevAt).Seconds()
 	}
+	scope := normalizeScope(cur.Scope)
+	sameScope := c.hasPrev && wall > 0 && scope == normalizeScope(c.prev.Scope)
 
 	cpuPercent := 0.0
-	sysCPUPercent := 0.0
 	if c.hasPrev && wall > 0 {
 		if cur.ProcCPUOK && c.prev.ProcCPUOK {
 			delta := cur.ProcCPUSeconds - c.prev.ProcCPUSeconds
@@ -175,19 +208,45 @@ func (c *Collector) collectAt(now time.Time) {
 				cpuPercent = round1(delta / wall * 100)
 			}
 		}
-		if cur.HostCPUOK && c.prev.HostCPUOK {
-			totalDelta := cur.HostTotalSeconds - c.prev.HostTotalSeconds
-			idleDelta := cur.HostIdleSeconds - c.prev.HostIdleSeconds
-			if totalDelta > 0 {
-				usage := (1 - idleDelta/totalDelta) * 100
-				if usage < 0 {
-					usage = 0
+	}
+
+	sysCPUPercent := 0.0
+	cpuUsageCores := 0.0
+	cpuLimitCores := 0.0
+	cpuLimited := false
+	var throttledCount uint64
+	throttledMs := 0.0
+	if scope == ScopeContainer {
+		cpuLimitCores = cur.Cgroup.CPULimitCores
+		if cpuLimitCores <= 0 {
+			cpuLimitCores = float64(runtime.NumCPU())
+		}
+		cpuLimited = cur.Cgroup.CPULimited
+		if sameScope {
+			if cur.Cgroup.CPUOK && c.prev.Cgroup.CPUOK {
+				delta := cur.Cgroup.CPUUsageSeconds - c.prev.Cgroup.CPUUsageSeconds
+				if delta >= 0 {
+					cores := delta / wall
+					cpuUsageCores = round4(cores)
+					if cpuLimitCores > 0 {
+						sysCPUPercent = round1(clampPercent(cores / cpuLimitCores * 100))
+					}
 				}
-				if usage > 100 {
-					usage = 100
-				}
-				sysCPUPercent = round1(usage)
 			}
+			if cur.Cgroup.ThrottledOK && c.prev.Cgroup.ThrottledOK {
+				if cur.Cgroup.ThrottledCount >= c.prev.Cgroup.ThrottledCount {
+					throttledCount = cur.Cgroup.ThrottledCount - c.prev.Cgroup.ThrottledCount
+				}
+				if cur.Cgroup.ThrottledMs >= c.prev.Cgroup.ThrottledMs {
+					throttledMs = round1(cur.Cgroup.ThrottledMs - c.prev.Cgroup.ThrottledMs)
+				}
+			}
+		}
+	} else if sameScope && cur.HostCPUOK && c.prev.HostCPUOK {
+		totalDelta := cur.HostTotalSeconds - c.prev.HostTotalSeconds
+		idleDelta := cur.HostIdleSeconds - c.prev.HostIdleSeconds
+		if totalDelta > 0 {
+			sysCPUPercent = round1(clampPercent((1 - idleDelta/totalDelta) * 100))
 		}
 	}
 
@@ -219,6 +278,41 @@ func (c *Collector) collectAt(now time.Time) {
 		}
 	}
 
+	var netRxBps, netTxBps *float64
+	if len(cur.NetNICs) > 0 {
+		rxBps, txBps := 0.0, 0.0
+		if c.hasPrev && wall > 0 {
+			rxBps, txBps = netByteRate(c.prev.NetNICs, cur.NetNICs, wall)
+		}
+		netRxBps, netTxBps = &rxBps, &txBps
+	}
+
+	var sysMemUsed, sysMemTotal *uint64
+	memLimited := false
+	if scope == ScopeContainer && cur.Cgroup.MemOK {
+		used := cur.Cgroup.MemUsedBytes
+		total := cur.Cgroup.MemLimitBytes
+		if cur.Cgroup.MemLimited && total > 0 {
+			memLimited = true
+		} else if cur.HostMemTotalBytes > 0 {
+			// 容器未设置内存上限时，总量按宿主物理内存展示
+			total = cur.HostMemTotalBytes
+		}
+		if total > 0 {
+			if used > total {
+				used = total
+			}
+			sysMemUsed, sysMemTotal = &used, &total
+		}
+	} else if cur.HostMemOK && cur.HostMemTotalBytes > 0 {
+		used := cur.HostMemUsedBytes
+		if used > cur.HostMemTotalBytes {
+			used = cur.HostMemTotalBytes
+		}
+		total := cur.HostMemTotalBytes
+		sysMemUsed, sysMemTotal = &used, &total
+	}
+
 	// Goroutine 仅看瞬时值无法识别泄漏：同时记录进程启动以来的峰值，
 	// 当前值贴近峰值且峰值持续抬升才是泄漏信号。
 	goroutines := runtime.NumGoroutine()
@@ -228,24 +322,68 @@ func (c *Collector) collectAt(now time.Time) {
 	}
 
 	c.snapshot = Snapshot{
-		CPUPercent:       cpuPercent,
-		SystemCPUPercent: sysCPUPercent,
-		Load1:            cur.Load1,
-		Load5:            cur.Load5,
-		Load15:           cur.Load15,
-		MemAllocBytes:    mem.Alloc,
-		MemSysBytes:      mem.Sys,
-		Goroutines:       goroutines,
-		GoroutinesPeak:   goroutinesPeak,
-		GCCount:          mem.NumGC,
-		IOReadBps:        ioRead,
-		IOWriteBps:       ioWrite,
-		NetRxUtilPercent: netRx,
-		NetTxUtilPercent: netTx,
+		CPUPercent:          cpuPercent,
+		SystemCPUPercent:    sysCPUPercent,
+		Load1:               cur.Load1,
+		Load5:               cur.Load5,
+		Load15:              cur.Load15,
+		MemAllocBytes:       mem.Alloc,
+		MemSysBytes:         mem.Sys,
+		SystemMemUsedBytes:  sysMemUsed,
+		SystemMemTotalBytes: sysMemTotal,
+		Goroutines:          goroutines,
+		GoroutinesPeak:      goroutinesPeak,
+		GCCount:             mem.NumGC,
+		IOReadBps:           ioRead,
+		IOWriteBps:          ioWrite,
+		NetRxUtilPercent:    netRx,
+		NetTxUtilPercent:    netTx,
+		Scope:               scope,
+		CPUUsageCores:       cpuUsageCores,
+		CPULimitCores:       cpuLimitCores,
+		CPULimited:          cpuLimited,
+		CPUThrottledCount:   throttledCount,
+		CPUThrottledMs:      throttledMs,
+		MemLimited:          memLimited,
+		NetRxBps:            netRxBps,
+		NetTxBps:            netTxBps,
 	}
 	c.prev = cur
 	c.prevAt = now
 	c.hasPrev = true
+}
+
+// normalizeScope 规范化采集口径，空值等价于宿主口径。
+func normalizeScope(scope string) string {
+	if scope == ScopeContainer {
+		return ScopeContainer
+	}
+	return ScopeHost
+}
+
+// netByteRate 按相邻两次采样差分计算网卡总收发字节速率（字节/秒），按网卡名匹配累加。
+func netByteRate(prev, cur []NetNIC, wall float64) (rxBps, txBps float64) {
+	if wall <= 0 {
+		return 0, 0
+	}
+	prevByName := make(map[string]NetNIC, len(prev))
+	for _, nic := range prev {
+		prevByName[nic.Name] = nic
+	}
+	var rx, tx float64
+	for _, nic := range cur {
+		old, ok := prevByName[nic.Name]
+		if !ok {
+			continue
+		}
+		if nic.RxBytes >= old.RxBytes {
+			rx += float64(nic.RxBytes - old.RxBytes)
+		}
+		if nic.TxBytes >= old.TxBytes {
+			tx += float64(nic.TxBytes - old.TxBytes)
+		}
+	}
+	return math.Round(rx / wall), math.Round(tx / wall)
 }
 
 func hasKnownNetSpeed(nics []NetNIC) bool {
@@ -323,6 +461,14 @@ func cloneSnapshot(s Snapshot) Snapshot {
 		v := *s.Load15
 		out.Load15 = &v
 	}
+	if s.SystemMemUsedBytes != nil {
+		v := *s.SystemMemUsedBytes
+		out.SystemMemUsedBytes = &v
+	}
+	if s.SystemMemTotalBytes != nil {
+		v := *s.SystemMemTotalBytes
+		out.SystemMemTotalBytes = &v
+	}
 	if s.IOReadBps != nil {
 		v := *s.IOReadBps
 		out.IOReadBps = &v
@@ -339,6 +485,14 @@ func cloneSnapshot(s Snapshot) Snapshot {
 		v := *s.NetTxUtilPercent
 		out.NetTxUtilPercent = &v
 	}
+	if s.NetRxBps != nil {
+		v := *s.NetRxBps
+		out.NetRxBps = &v
+	}
+	if s.NetTxBps != nil {
+		v := *s.NetTxBps
+		out.NetTxBps = &v
+	}
 	return out
 }
 
@@ -346,9 +500,46 @@ func round1(v float64) float64 {
 	return math.Round(v*10) / 10
 }
 
+func round4(v float64) float64 {
+	return math.Round(v*10000) / 10000
+}
+
+var (
+	hostMemTotalMu    sync.RWMutex
+	hostMemTotalValue uint64
+)
+
+// cachedHostMemTotal 缓存宿主物理内存总量：物理内存固定，仅首次成功采集后复用，后续采样不再覆盖。
+func cachedHostMemTotal(vmTotal uint64) uint64 {
+	hostMemTotalMu.RLock()
+	total := hostMemTotalValue
+	hostMemTotalMu.RUnlock()
+	if total > 0 {
+		return total
+	}
+	if vmTotal == 0 {
+		return 0
+	}
+	hostMemTotalMu.Lock()
+	if hostMemTotalValue == 0 {
+		hostMemTotalValue = vmTotal
+	}
+	total = hostMemTotalValue
+	hostMemTotalMu.Unlock()
+	return total
+}
+
 // defaultSampler 采集当前进程的原始计数器（失败时单项降级，不影响其他字段）。
+// 容器内优先使用容器自身 cgroup 口径；cgroup 不可用时降级为宿主口径。
 func defaultSampler() RawCounters {
 	var rc RawCounters
+	rc.Scope = ScopeHost
+	if inContainer() {
+		if cg := sampleCgroup(); cg.anyOK() {
+			rc.Scope = ScopeContainer
+			rc.Cgroup = cg
+		}
+	}
 
 	// 进程 CPU 时间（秒）
 	if sec, ok := sampleProcCPUSeconds(); ok {
@@ -356,19 +547,35 @@ func defaultSampler() RawCounters {
 		rc.ProcCPUOK = true
 	}
 
-	// 宿主 CPU 时间（秒）：idle + iowait 视为空闲
-	if times, err := cpu.Times(false); err == nil && len(times) > 0 {
-		t := times[0]
-		idle := t.Idle + t.Iowait
-		total := t.User + t.System + t.Nice + t.Idle + t.Iowait + t.Irq + t.Softirq + t.Steal
-		if total > 0 {
-			rc.HostIdleSeconds = idle
-			rc.HostTotalSeconds = total
-			rc.HostCPUOK = true
+	// 宿主 CPU 时间（秒）：idle + iowait 视为空闲；容器模式改用 cgroup CPU 用量
+	if rc.Scope == ScopeHost {
+		if times, err := cpu.Times(false); err == nil && len(times) > 0 {
+			t := times[0]
+			idle := t.Idle + t.Iowait
+			total := t.User + t.System + t.Nice + t.Idle + t.Iowait + t.Irq + t.Softirq + t.Steal
+			if total > 0 {
+				rc.HostIdleSeconds = idle
+				rc.HostTotalSeconds = total
+				rc.HostCPUOK = true
+			}
 		}
 	}
 
-	// 系统负载：Windows 不支持，返回 null
+	// 宿主（操作系统）内存：物理内存总量仅首次采集并缓存，每次采样只更新已用内存；采集失败时返回 null。
+	// 容器未设置内存上限时，宿主总量作为容器内存总量的展示上限。
+	if vm, err := mem.VirtualMemory(); err == nil && vm != nil {
+		if total := cachedHostMemTotal(vm.Total); total > 0 {
+			used := vm.Used
+			if used > total {
+				used = total
+			}
+			rc.HostMemUsedBytes = used
+			rc.HostMemTotalBytes = total
+			rc.HostMemOK = true
+		}
+	}
+
+	// 系统负载：Windows 不支持，返回 null；容器内仍取宿主负载（前端标注为宿主负载）
 	if runtime.GOOS != "windows" {
 		if avg, err := load.Avg(); err == nil && avg != nil {
 			l1, l5, l15 := avg.Load1, avg.Load5, avg.Load15
@@ -376,8 +583,14 @@ func defaultSampler() RawCounters {
 		}
 	}
 
-	// IO 吞吐：优先 cgroup/diskstats，回退 gopsutil
-	if read, write, ok := sampleIOCounters(); ok {
+	// IO 吞吐：容器内仅用自身 cgroup（不回退宿主整盘统计）；宿主优先 cgroup/diskstats，回退 gopsutil
+	if rc.Scope == ScopeContainer {
+		if rc.Cgroup.IOOK {
+			rc.IOReadBytes = rc.Cgroup.IOReadBytes
+			rc.IOWriteBytes = rc.Cgroup.IOWriteBytes
+			rc.IOOK = true
+		}
+	} else if read, write, ok := sampleIOCounters(); ok {
 		rc.IOReadBytes = read
 		rc.IOWriteBytes = write
 		rc.IOOK = true
@@ -403,8 +616,10 @@ func sampleProcCPUSeconds() (float64, bool) {
 
 func sampleIOCounters() (uint64, uint64, bool) {
 	if runtime.GOOS == "linux" {
-		if read, write, ok := readCgroupV2IOStat(); ok {
-			return read, write, true
+		if data, err := os.ReadFile(cgroupV2IOStatPath); err == nil && len(data) > 0 {
+			if read, write, ok := parseCgroupV2IOStat(data); ok {
+				return read, write, true
+			}
 		}
 		if read, write, ok := readProcDiskStats(); ok {
 			return read, write, true
@@ -420,41 +635,6 @@ func sampleIOCounters() (uint64, uint64, bool) {
 		write += c.WriteBytes
 	}
 	return read, write, true
-}
-
-// readCgroupV2IOStat 解析 cgroup v2 io.stat：每行形如 "8:0 rbytes=123 wbytes=456 rios=... wios=..."。
-func readCgroupV2IOStat() (uint64, uint64, bool) {
-	data, err := os.ReadFile(cgroupV2IOStatPath)
-	if err != nil || len(data) == 0 {
-		return 0, 0, false
-	}
-	var read, write uint64
-	found := false
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		for _, f := range fields[1:] {
-			kv := strings.SplitN(f, "=", 2)
-			if len(kv) != 2 {
-				continue
-			}
-			v, err := strconv.ParseUint(kv[1], 10, 64)
-			if err != nil {
-				continue
-			}
-			switch kv[0] {
-			case "rbytes":
-				read += v
-				found = true
-			case "wbytes":
-				write += v
-				found = true
-			}
-		}
-	}
-	return read, write, found
 }
 
 // readProcDiskStats 解析 Linux /proc/diskstats，扇区换算为字节（每扇区 512 字节）。
