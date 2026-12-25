@@ -65,7 +65,7 @@ async function load() {
   if (!props.connId) return
   loading.value = true
   try {
-    const res = await getSlowQueries(props.connId, 20)
+    const res = await getSlowQueries(props.connId, { page: 1, pageSize: 20 })
     // 后端返回 { queries: [...], count, supported, reason? }，取 queries 数组
     const data = res.data?.data
     list.value = (data?.queries || []) as SlowRow[]

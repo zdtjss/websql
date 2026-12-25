@@ -311,13 +311,10 @@ func MainRegister(r chi.Router) {
 		r.Get("/monitor/history", monitor.GetMetricHistory)
 		r.Get("/monitor/resources", monitor.GetResources)
 		r.Get("/monitor/processes", monitor.GetProcesses)
-		r.Get("/monitor/variables", monitor.GetServerVariables)
 		r.Get("/monitor/variables/all", monitor.GetAllServerVariables)
 		r.Get("/monitor/status/all", monitor.GetAllServerStatus)
-		r.Get("/monitor/innodb-status", monitor.GetInnodbStatus)
 		r.Get("/monitor/locks", monitor.GetLocks)
 		r.Get("/monitor/slow-queries", monitor.GetSlowQueries)
-		r.Get("/monitor/top-tables", monitor.GetTopTables)
 		// 监控变量/状态 AI 分析（SSE 流式）
 		r.Post("/monitor/aiAnalyze", monitor.AIAnalyze)
 

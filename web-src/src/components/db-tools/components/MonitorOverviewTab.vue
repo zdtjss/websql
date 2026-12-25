@@ -27,38 +27,58 @@
     </div>
 
     <el-alert v-if="loadError" :title="loadError" type="error" show-icon :closable="false" class="overview-error" />
+    <el-alert
+      v-if="serverInfoWarning"
+      :title="serverInfoWarning"
+      type="warning"
+      show-icon
+      :closable="false"
+      class="overview-error"
+    />
 
     <!-- 核心指标：连接数与活跃/线程合并展示，其余保留独立高价值信号 -->
     <div class="kpi-grid">
       <div class="kpi-tile" role="group" :aria-label="`连接数：${connectionText}`">
         <span class="kpi-label">连接数</span>
         <span class="kpi-value" :class="{ 'is-muted': connectionText === '—' }">{{ connectionText }}</span>
-        <span class="kpi-hint">{{ connectionHint }}</span>
+        <span class="kpi-hint" :title="connectionHint">{{ connectionHint }}</span>
       </div>
       <div class="kpi-tile" role="group" :aria-label="`QPS：${qpsText}`">
         <span class="kpi-label">QPS</span>
         <span class="kpi-value" :class="{ 'is-muted': qpsText === '—' }">{{ qpsText }}</span>
-        <span class="kpi-hint">{{ qpsHint }}</span>
+        <span class="kpi-hint" :title="qpsHint">{{ qpsHint }}</span>
       </div>
       <div class="kpi-tile" role="group" :aria-label="`TPS：${tpsText}`">
         <span class="kpi-label">TPS</span>
         <span class="kpi-value" :class="{ 'is-muted': tpsText === '—' }">{{ tpsText }}</span>
-        <span class="kpi-hint">{{ tpsHint }}</span>
+        <span class="kpi-hint" :title="tpsHint">{{ tpsHint }}</span>
       </div>
-      <div class="kpi-tile" :class="{ 'is-danger': hasSlowQueries }" role="group" :aria-label="`慢查询：${slowText}`">
+      <div
+        class="kpi-tile"
+        :class="{ 'is-danger': hasSlowQueries, 'is-clickable': canDrillSlow }"
+        :role="canDrillSlow ? 'button' : 'group'"
+        :tabindex="canDrillSlow ? 0 : undefined"
+        :aria-label="canDrillSlow ? `慢查询：${slowText}，查看详情` : `慢查询：${slowText}`"
+        @click="openSlowDetail"
+        @keydown.enter.prevent="openSlowDetail"
+        @keydown.space.prevent="openSlowDetail"
+      >
         <span class="kpi-label">慢查询</span>
         <span class="kpi-value" :class="{ 'is-muted': slowText === '—' }">{{ slowText }}</span>
-        <span class="kpi-hint">{{ slowHint }}</span>
+        <span class="kpi-foot">
+          <span class="kpi-hint" :title="slowHint">{{ slowHint }}</span>
+          <span v-if="canDrillSlow" class="kpi-action">详情 ›</span>
+        </span>
       </div>
       <div class="kpi-tile" :class="{ 'is-danger': hasLockWaits }" role="group" :aria-label="`锁等待：${lockText}`">
         <span class="kpi-label">锁等待</span>
         <span class="kpi-value" :class="{ 'is-muted': lockText === '—' }">{{ lockText }}</span>
-        <span class="kpi-hint">{{ lockHint }}</span>
+        <span class="kpi-hint" :title="lockHint">{{ lockHint }}</span>
       </div>
       <div class="kpi-tile" :class="hitRateClass" role="group" :aria-label="`缓冲池命中率：${hitRateText}`">
         <span class="kpi-label">缓冲池命中率</span>
         <span class="kpi-value" :class="{ 'is-muted': hitRateText === '—' }">{{ hitRateText }}</span>
-        <span class="kpi-hint">{{ bufferPoolHint }}</span>
+        <span class="kpi-hint" :title="bufferPoolHint">{{ bufferPoolHint }}</span>
       </div>
     </div>
 
@@ -146,6 +166,13 @@
         </div>
       </div>
     </div>
+
+    <SlowQueryDetailDialog
+      v-model="slowDetailVisible"
+      :conn-id="connId"
+      :db-type="dbType"
+      :slow-count="slowCount"
+    />
   </div>
 </template>
 
@@ -154,6 +181,7 @@ import { computed, ref, watch, onUnmounted } from 'vue'
 import { getMonitorMetrics, getMonitorResources, getMonitorAllStatus, getMonitorAllVariables } from '@/api/conn'
 import { handleError } from '@/utils/errorHandler'
 import { formatBytes, formatNum, formatUptime } from '../composables/useMonitorFormat'
+import SlowQueryDetailDialog from './MonitorSlowQueryDetailDialog.vue'
 
 interface MonitorMetrics {
   connections?: number
@@ -165,6 +193,8 @@ interface MonitorMetrics {
   slowQueries?: number
   lockWaits?: number
   timestamp?: string
+  /** 无法采集的指标及原因（键为 qps/tps/connections/slowQueries/lockWaits） */
+  unavailable?: Record<string, string>
   [key: string]: unknown
 }
 
@@ -180,6 +210,8 @@ interface MonitorResources {
   innodbRowsInserted?: number
   innodbRowsUpdated?: number
   innodbRowsDeleted?: number
+  /** 无法采集的资源指标及原因（键如 bufferPoolHitRate） */
+  unavailable?: Record<string, string>
   [key: string]: unknown
 }
 
@@ -195,6 +227,7 @@ const loadError = ref('')
 const metrics = ref<MonitorMetrics | null>(null)
 const resources = ref<MonitorResources | null>(null)
 const serverInfo = ref<Record<string, string>>({})
+const serverInfoWarning = ref('')
 
 const autoRefresh = ref(false)
 let timer: ReturnType<typeof setInterval> | null = null
@@ -214,14 +247,24 @@ const isMysqlLike = computed(() => dbKind.value === 'mysql')
 const isOracle = computed(() => dbKind.value === 'oracle')
 const isSqlite = computed(() => dbKind.value === 'sqlite')
 
+// 指标不可用原因：来自后端采集失败/无权限时的 unavailable 字段
+function metricUnavailable(key: string): string {
+  return metrics.value?.unavailable?.[key] || ''
+}
+function resourceUnavailable(key: string): string {
+  return resources.value?.unavailable?.[key] || ''
+}
+
 // ===== 核心指标展示（不支持采集的指标显示 —，避免误读为 0） =====
 const connectionText = computed(() => {
-  if (!metrics.value || isSqlite.value) return '—'
+  if (!metrics.value || isSqlite.value || metricUnavailable('connections')) return '—'
   return String(metrics.value.connections ?? 0)
 })
 
 const connectionHint = computed(() => {
   if (isSqlite.value) return '当前数据库不支持'
+  const reason = metricUnavailable('connections')
+  if (reason) return reason
   if (!metrics.value) return '暂无数据'
   const parts = [`活跃 ${metrics.value.activeConnections ?? 0}`]
   if (isMysqlLike.value) {
@@ -231,51 +274,82 @@ const connectionHint = computed(() => {
 })
 
 const qpsText = computed(() => {
-  if (!metrics.value || isOracle.value || isSqlite.value) return '—'
+  if (!metrics.value || isSqlite.value || metricUnavailable('qps')) return '—'
   return (metrics.value.qps ?? 0).toFixed(1)
 })
-const qpsHint = computed(() => (isOracle.value || isSqlite.value ? '当前数据库不适用' : '每秒查询数'))
+const qpsHint = computed(() => {
+  if (isSqlite.value) return '当前数据库不适用'
+  const reason = metricUnavailable('qps')
+  if (reason) return reason
+  if (!metrics.value) return '暂无数据'
+  return '每秒查询数'
+})
 
 const tpsText = computed(() => {
-  if (!metrics.value || isOracle.value || isSqlite.value) return '—'
+  if (!metrics.value || isSqlite.value || metricUnavailable('tps')) return '—'
   return (metrics.value.tps ?? 0).toFixed(1)
 })
-const tpsHint = computed(() => (isOracle.value || isSqlite.value ? '当前数据库不适用' : '每秒事务数'))
+const tpsHint = computed(() => {
+  if (isSqlite.value) return '当前数据库不适用'
+  const reason = metricUnavailable('tps')
+  if (reason) return reason
+  if (!metrics.value) return '暂无数据'
+  return '每秒事务数'
+})
 
 const slowCount = computed(() => metrics.value?.slowQueries ?? 0)
-const hasSlowQueries = computed(() => !isOracle.value && !isSqlite.value && slowCount.value > 0)
+const slowUnavailable = computed(() => metricUnavailable('slowQueries'))
+const hasSlowQueries = computed(() => !isSqlite.value && !slowUnavailable.value && slowCount.value > 0)
 const slowText = computed(() => {
-  if (!metrics.value || isOracle.value || isSqlite.value) return '—'
+  if (!metrics.value || isSqlite.value || slowUnavailable.value) return '—'
   return String(slowCount.value)
 })
 const slowHint = computed(() => {
-  if (isOracle.value || isSqlite.value) return '当前数据库不适用'
+  if (isSqlite.value) return '当前数据库不适用'
+  if (slowUnavailable.value) return slowUnavailable.value
+  if (!metrics.value) return '暂无数据'
   return hasSlowQueries.value ? '存在慢查询' : '运行正常'
 })
 
+// 慢查询下钻：存在慢查询且指标可用时开放详情入口
+const slowDetailVisible = ref(false)
+const canDrillSlow = computed(() => hasSlowQueries.value && !!props.connId)
+
+function openSlowDetail() {
+  if (canDrillSlow.value) slowDetailVisible.value = true
+}
+
 const lockCount = computed(() => metrics.value?.lockWaits ?? 0)
-const hasLockWaits = computed(() => !isOracle.value && !isSqlite.value && lockCount.value > 0)
+const lockUnavailable = computed(() => metricUnavailable('lockWaits'))
+const hasLockWaits = computed(() => !isSqlite.value && !lockUnavailable.value && lockCount.value > 0)
 const lockText = computed(() => {
-  if (!metrics.value || isOracle.value || isSqlite.value) return '—'
+  if (!metrics.value || isSqlite.value || lockUnavailable.value) return '—'
   return String(lockCount.value)
 })
 const lockHint = computed(() => {
-  if (isOracle.value || isSqlite.value) return '当前数据库不适用'
+  if (isSqlite.value) return '当前数据库不适用'
+  if (lockUnavailable.value) return lockUnavailable.value
+  if (!metrics.value) return '暂无数据'
   return hasLockWaits.value ? '存在阻塞' : '无阻塞'
 })
 
+const hitRateSupported = computed(() => isMysqlLike.value || isOracle.value)
 const hitRateValue = computed(() => resources.value?.bufferPoolHitRate ?? 0)
 const hitRateText = computed(() => {
-  if (!resources.value || !isMysqlLike.value) return '—'
+  if (!resources.value || !hitRateSupported.value || resourceUnavailable('bufferPoolHitRate')) return '—'
   return `${hitRateValue.value.toFixed(1)}%`
 })
 const hitRateClass = computed(() => {
-  if (!resources.value || !isMysqlLike.value) return ''
+  if (!resources.value || !hitRateSupported.value || resourceUnavailable('bufferPoolHitRate')) return ''
   return hitRateValue.value > 95 ? 'is-good' : 'is-warn'
 })
 const bufferPoolHint = computed(() => {
-  if (!isMysqlLike.value) return dbKind.value ? '仅 MySQL / MariaDB 支持' : '暂无数据'
+  if (isSqlite.value) return '当前数据库不适用'
+  const reason = resourceUnavailable('bufferPoolHitRate')
+  if (reason) return reason
+  if (!hitRateSupported.value) return dbKind.value ? '当前数据库不适用' : '暂无数据'
   if (!resources.value) return '暂无数据'
+  if (isOracle.value) return '数据块缓存命中率'
   const size = resources.value.bufferPoolSize ?? 0
   if (size > 0) {
     return `已用 ${formatBytes(resources.value.bufferPoolUsed ?? 0)} / ${formatBytes(size)}`
@@ -336,9 +410,10 @@ async function loadResources() {
 
 // 加载服务器基础信息（运行时间、版本、字符集等），通过带方言适配的监控接口获取。
 // MySQL/MariaDB: 从 SHOW STATUS/VARIABLES 提取；Oracle: 从 v$parameter/v$sysstat 提取对应字段；
-// 不支持的数据库（如 SQLite）跳过，serverInfo 保持为空。
+// 不支持的数据库或权限不足（接口返回 supported:false + unsupportedMessage）时展示提示。
 async function loadServerInfo() {
   if (!props.connId) return
+  serverInfoWarning.value = ''
   try {
     const [statusRes, varsRes] = await Promise.all([
       getMonitorAllStatus(props.connId),
@@ -347,13 +422,22 @@ async function loadServerInfo() {
     const statusData = statusRes.data?.data || {}
     const varsData = varsRes.data?.data || {}
 
-    // 同步数据库类型与版本
+    // 同步数据库类型与版本（任一接口回传即可，便于变量/状态失败时仍能识别 Oracle 等类型）
     if (varsData.dbType) dbType.value = varsData.dbType
+    else if (statusData.dbType) dbType.value = statusData.dbType
     if (varsData.version) dbVersion.value = varsData.version
+    else if (statusData.version) dbVersion.value = statusData.version
 
-    // 不支持的数据库类型：保持 serverInfo 为空，不报错
+    // 采集失败/接口降级时给出原因提示（如 Oracle 账号缺少 v$parameter/v$sysstat 查询权限）
+    const notices: string[] = []
+    if (statusData.supported === false && statusData.unsupportedMessage) notices.push(statusData.unsupportedMessage)
+    if (varsData.supported === false && varsData.unsupportedMessage) notices.push(varsData.unsupportedMessage)
+    serverInfoWarning.value = [...new Set(notices)].join('；')
+
+    const type = varsData.dbType || statusData.dbType || dbType.value
     if (statusData.supported === false || varsData.supported === false) {
-      serverInfo.value = {}
+      // Oracle 版本号来自连接表缓存，即使变量/状态无法查询也保留版本展示
+      serverInfo.value = type === 'oracle' && varsData.version ? { '数据库版本': varsData.version } : {}
       return
     }
 
@@ -366,7 +450,6 @@ async function loadServerInfo() {
       varsMap[r.name] = r.value
     })
 
-    const type = varsData.dbType || dbType.value
     if (type === 'oracle') {
       // Oracle 字段映射：v$parameter 小写命名，无 datadir/Uptime/Slow_queries 概念。
       serverInfo.value = {
@@ -536,6 +619,30 @@ defineExpose({ refresh })
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.kpi-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kpi-foot .kpi-hint {
+  flex: 1;
+  min-width: 0;
+}
+
+.kpi-action {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--db-danger);
+  white-space: nowrap;
+}
+
+.kpi-tile.is-clickable {
+  cursor: pointer;
 }
 
 .kpi-tile.is-good .kpi-value {

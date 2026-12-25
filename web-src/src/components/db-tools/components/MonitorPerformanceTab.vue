@@ -36,6 +36,16 @@
       </template>
     </div>
 
+    <!-- 指标不可用原因提示（如数据库账号缺少 v$ 视图查询权限） -->
+    <el-alert
+      v-if="trendWarning"
+      :title="trendWarning"
+      type="warning"
+      show-icon
+      :closable="false"
+      class="perf-warning"
+    />
+
     <!-- 实时模式内容 -->
     <template v-if="mode === 'realtime'">
       <div v-if="trendHistory.length === 0" class="perf-empty">
@@ -46,19 +56,22 @@
         <div class="chart-wrap">
           <EChart :option="trendChartOption" :height="fill ? '100%' : '320px'" />
         </div>
-        <!-- 指标统计卡片：展示当前值与最值/均值 -->
+        <!-- 指标统计卡片：展示当前值与最值/均值（指标不可用时显示 —） -->
         <el-row :gutter="12" class="trend-cards" style="margin-top: 12px;">
           <el-col v-for="metric in trendMetrics" :key="metric.key" :span="6" style="margin-bottom: 12px;">
             <div class="trend-card">
               <div class="trend-header">
                 <span class="trend-title">{{ metric.label }}</span>
-                <span class="trend-current" :style="{ color: metric.color }">{{ metric.display(metric.latest) }}</span>
+                <span class="trend-current" :style="{ color: metric.color }">
+                  {{ metric.latest == null ? '—' : metric.display(metric.latest) }}
+                </span>
               </div>
-              <div class="trend-stats">
+              <div v-if="metric.latest != null" class="trend-stats">
                 <span>最小 {{ metric.display(metric.min) }}</span>
                 <span>最大 {{ metric.display(metric.max) }}</span>
                 <span>平均 {{ metric.display(metric.avg) }}</span>
               </div>
+              <div v-else class="trend-stats is-empty">{{ metric.reason || '暂无数据' }}</div>
             </div>
           </el-col>
         </el-row>
@@ -68,7 +81,7 @@
     <!-- 历史模式内容 -->
     <template v-else>
       <div v-if="!historyLoading && historyPoints.length === 0" class="perf-empty">
-        <el-empty description="暂无历史数据" :image-size="60" />
+        <el-empty :description="historyEmptyText" :image-size="60" />
       </div>
       <div v-else class="chart-wrap">
         <EChart :option="historyChartOption" :height="fill ? '100%' : '320px'" />
@@ -113,10 +126,11 @@ const HISTORY_RANGE_CONFIG: Record<string, { interval: 'raw' | '5min' | '1hour';
 }
 
 interface TrendSample {
-  qps: number
-  tps: number
-  connections: number
-  bufferHitRate: number
+  /** 指标不可用时为 null，图表不绘制该点 */
+  qps: number | null
+  tps: number | null
+  connections: number | null
+  bufferHitRate: number | null
   ts: number
 }
 
@@ -136,8 +150,26 @@ const props = defineProps<{
 const trendHistory = ref<TrendSample[]>([])
 const paused = ref(false)
 let trendTimer: ReturnType<typeof setInterval> | null = null
-// 缓冲池命中率：实时采样时复用，避免每次采样都调用 resources 接口
-let cachedBufferHitRate = 0
+// 缓冲池命中率：实时采样时复用，避免每次采样都调用 resources 接口；不可用时为 null
+let cachedBufferHitRate: number | null = null
+let cachedBufferReason = ''
+// 当前不可用的指标及原因（来自 /monitor/metrics 与 /monitor/resources）
+const unavailable = ref<Record<string, string>>({})
+const trendWarning = computed(() => [...new Set(Object.values(unavailable.value).filter(Boolean))].join('；'))
+// 历史指标 key → 快照 unavailable 字段名
+const HISTORY_UNAVAILABLE_KEY: Record<string, string> = {
+  qps: 'qps',
+  tps: 'tps',
+  connections: 'connections',
+  buffer_pool_hit_rate: 'bufferPoolHitRate',
+  slow_queries: 'slowQueries',
+  lock_waits: 'lockWaits',
+}
+const historyEmptyText = computed(() => {
+  if (historyLoading.value) return '加载中…'
+  const reason = unavailable.value[HISTORY_UNAVAILABLE_KEY[historyMetric.value] || ''] || ''
+  return reason || '暂无历史数据'
+})
 
 // 历史模式数据
 const mode = ref<'realtime' | 'history'>('realtime')
@@ -173,13 +205,18 @@ function formatHistoryTime(ts: string, range: string): string {
 const trendMetrics = computed(() => {
   const hist = trendHistory.value
   if (hist.length === 0) return []
-  return TREND_METRIC_DEFS.map(def => {
-    const values = hist.map(h => Number(h[def.key]) || 0)
-    const latest = values[values.length - 1]
-    const min = Math.min(...values)
-    const max = Math.max(...values)
-    const avg = values.reduce((a, b) => a + b, 0) / values.length
-    return { ...def, latest, min, max, avg }
+  const un = unavailable.value
+  return TREND_METRIC_DEFS.map((def) => {
+    // 当前值取最后一个样本（不可用为 null）；统计值仅使用可用样本
+    const latestRaw = hist[hist.length - 1]?.[def.key]
+    const latest = latestRaw == null ? null : Number(latestRaw) || 0
+    const values = hist
+      .map((h) => h[def.key])
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+    const min = values.length > 0 ? Math.min(...values) : 0
+    const max = values.length > 0 ? Math.max(...values) : 0
+    const avg = values.length > 0 ? values.reduce((a, b) => a + b, 0) / values.length : 0
+    return { ...def, latest, min, max, avg, reason: un[def.key] || '' }
   })
 })
 
@@ -196,7 +233,7 @@ const trendChartOption = computed(() => {
     areaStyle: { opacity: 0.15 },
     lineStyle: { width: 2 },
     itemStyle: { color: def.color },
-    data: hist.map(h => Number(h[def.key]) || 0),
+    data: hist.map(h => h[def.key]),
   })
   return {
     tooltip: {
@@ -248,14 +285,17 @@ const trendChartOption = computed(() => {
   }
 })
 
-// 加载资源以获取缓冲池命中率（实时采样时复用）
+// 加载资源以获取缓冲池命中率（实时采样时复用）；不可用时记录原因
 async function loadBufferHitRate() {
   if (!props.connId) return
   try {
     const res = await getMonitorResources(props.connId, props.schema || '')
-    cachedBufferHitRate = res.data?.data?.dbResources?.bufferPoolHitRate ?? 0
+    const r = res.data?.data?.dbResources
+    cachedBufferReason = r?.unavailable?.bufferPoolHitRate || ''
+    cachedBufferHitRate = r && !cachedBufferReason ? r.bufferPoolHitRate ?? 0 : null
   } catch {
-    // 忽略：使用默认值 0
+    cachedBufferReason = ''
+    cachedBufferHitRate = null
   }
 }
 
@@ -265,10 +305,13 @@ async function sampleTrend() {
     const res = await getMonitorMetrics(props.connId)
     // 真实快照在 res.data.data（见 loadMetrics 注释）
     const m = res.data?.data
+    const un: Record<string, string> = { ...(m?.unavailable || {}) }
+    if (cachedBufferReason) un.bufferPoolHitRate = cachedBufferReason
+    unavailable.value = un
     const sample: TrendSample = {
-      qps: m?.qps ?? 0,
-      tps: m?.tps ?? 0,
-      connections: m?.connections ?? 0,
+      qps: m && !un.qps ? m.qps ?? 0 : null,
+      tps: m && !un.tps ? m.tps ?? 0 : null,
+      connections: m && !un.connections ? m.connections ?? 0 : null,
       bufferHitRate: cachedBufferHitRate,
       ts: Date.now(),
     }
@@ -463,6 +506,17 @@ defineExpose({
 .perf-tip {
   color: var(--db-text-tertiary);
   font-size: 12px;
+}
+
+.perf-warning {
+  margin-bottom: 12px;
+}
+
+.trend-stats.is-empty {
+  justify-content: flex-start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .trend-card {

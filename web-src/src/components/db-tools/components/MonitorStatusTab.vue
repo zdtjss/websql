@@ -8,8 +8,11 @@
     role="region"
     aria-label="状态指标"
   >
-    <!-- 不支持提示（如 Oracle 10g 以下、SQLite） -->
-    <el-alert v-if="unsupported" :title="unsupported" type="warning" :closable="false" show-icon />
+    <!-- 不可用提示（如 Oracle 10g 以下、SQLite 或 Oracle 账号缺少 v$sysstat 查询权限） -->
+    <template v-if="unsupported">
+      <el-alert :title="unsupported" type="warning" :closable="false" show-icon />
+      <el-button size="small" :loading="loading" style="margin-top: 8px;" @click="load">重试</el-button>
+    </template>
     <template v-else>
       <div class="vars-toolbar">
         <el-input v-model="filter" placeholder="按状态名或值过滤" size="small" clearable style="width: 260px;" aria-label="过滤状态列表" />

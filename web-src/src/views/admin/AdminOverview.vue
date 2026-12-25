@@ -15,28 +15,6 @@
           </span>
         </div>
         <div class="identity-right">
-          <div class="view-switch" role="tablist" aria-label="驾驶舱视图">
-            <button
-              type="button"
-              role="tab"
-              class="view-switch-btn"
-              :class="{ 'is-active': view === 'overview' }"
-              :aria-selected="view === 'overview'"
-              @click="view = 'overview'"
-            >
-              总览
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="view-switch-btn"
-              :class="{ 'is-active': view === 'monitor' }"
-              :aria-selected="view === 'monitor'"
-              @click="view = 'monitor'"
-            >
-              数据库监控
-            </button>
-          </div>
           <AdminTopActions
             variant="bar"
             :show-audit-log="true"
@@ -49,65 +27,60 @@
       </header>
 
       <main class="overview-body">
-        <div v-if="error && view === 'overview' && overview" class="inline-error">
+        <div v-if="error && overview" class="inline-error">
           <span>{{ error }}</span>
           <el-button link type="primary" size="small" @click="load()">重试</el-button>
         </div>
 
-        <!-- 数据库监控：整屏视图，保持现有连接/库选择与监控页签能力 -->
-        <AdminDbMonitor v-if="view === 'monitor'" :refresh-tick="monitorRefreshTick" />
-
-        <template v-else>
-          <!-- 首屏骨架屏（与一屏布局同结构，避免布局跳动） -->
-          <template v-if="initialLoading && !overview">
-            <div class="skeleton-section">
-              <div class="skeleton skeleton-title"></div>
-              <div class="skeleton-kpis">
-                <div v-for="i in 6" :key="i" class="skeleton skeleton-kpi"></div>
-              </div>
+        <!-- 首屏骨架屏（与一屏布局同结构，避免布局跳动） -->
+        <template v-if="initialLoading && !overview">
+          <div class="skeleton-section">
+            <div class="skeleton skeleton-title"></div>
+            <div class="skeleton-kpis">
+              <div v-for="i in 6" :key="i" class="skeleton skeleton-kpi"></div>
             </div>
-            <div class="skeleton-section">
-              <div class="skeleton skeleton-title"></div>
-              <div class="skeleton-charts">
-                <div class="skeleton skeleton-chart"></div>
-                <div class="skeleton skeleton-chart"></div>
-              </div>
-              <div class="skeleton skeleton-main"></div>
-            </div>
-          </template>
-
-          <!-- 接口失败且无数据：卡片内错误提示 + 重试 -->
-          <div v-else-if="error && !overview" class="error-card">
-            <el-icon :size="28"><WarningFilled /></el-icon>
-            <div class="error-title">加载概览数据失败</div>
-            <div class="error-desc">{{ error }}</div>
-            <el-button type="primary" @click="load()">重试</el-button>
           </div>
+          <div class="skeleton-section">
+            <div class="skeleton skeleton-title"></div>
+            <div class="skeleton-charts">
+              <div class="skeleton skeleton-chart"></div>
+              <div class="skeleton skeleton-chart"></div>
+            </div>
+            <div class="skeleton skeleton-main"></div>
+          </div>
+        </template>
 
-          <template v-else-if="overview">
-            <!-- 使用情况统计 -->
-            <section class="overview-section">
-              <div class="section-head">
-                <h2 class="section-title">系统使用情况</h2>
-                <span class="section-meta">更新于 {{ updatedText }}</span>
-              </div>
-              <OverviewStatCards :usage="overview.usage" />
-            </section>
+        <!-- 接口失败且无数据：卡片内错误提示 + 重试 -->
+        <div v-else-if="error && !overview" class="error-card">
+          <el-icon :size="28"><WarningFilled /></el-icon>
+          <div class="error-title">加载概览数据失败</div>
+          <div class="error-desc">{{ error }}</div>
+          <el-button type="primary" @click="load()">重试</el-button>
+        </div>
 
-            <!-- 运行状态：一屏总览（实例状态 + 管理库 + 使用趋势），明细在抽屉下钻 -->
-            <section class="overview-section">
-              <div class="section-head">
-                <h2 class="section-title">系统运行状态</h2>
-              </div>
-              <RuntimeStatusPanel
-                :runtime="overview.runtime"
-                :instances="overview.instances"
-                :ai="overview.ai"
-                :usage="overview.usage"
-                :refresh-key="overview.generatedAt"
-              />
-            </section>
-          </template>
+        <template v-else-if="overview">
+          <!-- 使用情况统计 -->
+          <section class="overview-section">
+            <div class="section-head">
+              <h2 class="section-title">系统使用情况</h2>
+              <span class="section-meta">更新于 {{ updatedText }}</span>
+            </div>
+            <OverviewStatCards :usage="overview.usage" />
+          </section>
+
+          <!-- 运行状态：一屏总览（实例状态 + 管理库 + 使用趋势），明细在抽屉下钻 -->
+          <section class="overview-section">
+            <div class="section-head">
+              <h2 class="section-title">系统运行状态</h2>
+            </div>
+            <RuntimeStatusPanel
+              :runtime="overview.runtime"
+              :instances="overview.instances"
+              :ai="overview.ai"
+              :usage="overview.usage"
+              :refresh-key="overview.generatedAt"
+            />
+          </section>
         </template>
       </main>
     </div>
@@ -124,9 +97,6 @@ import { useTheme } from '@/utils/useTheme'
 import AdminTopActions from './components/AdminTopActions.vue'
 import OverviewStatCards from './components/OverviewStatCards.vue'
 import RuntimeStatusPanel from './components/RuntimeStatusPanel.vue'
-import AdminDbMonitor from './components/AdminDbMonitor.vue'
-
-type CockpitView = 'overview' | 'monitor'
 
 const router = useRouter()
 const { initTheme } = useTheme()
@@ -136,13 +106,10 @@ const initialLoading = ref(true)
 const refreshing = ref(false)
 const error = ref('')
 const lastUpdated = ref<Date | null>(null)
-const view = ref<CockpitView>('overview')
 
 let inFlight = false
 let pollTimer: number | null = null
 const POLL_INTERVAL = 30000
-// 手动刷新联动信号：递增后驱动数据库监控区块刷新连接列表与当前页签
-const monitorRefreshTick = ref(0)
 
 async function load(opts: { manual?: boolean; initial?: boolean } = {}) {
   if (inFlight) return
@@ -173,7 +140,6 @@ async function load(opts: { manual?: boolean; initial?: boolean } = {}) {
 }
 
 function manualRefresh() {
-  monitorRefreshTick.value++
   void load({ manual: true })
 }
 
@@ -309,41 +275,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* 总览 / 数据库监控 视图切换 */
-.view-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.24);
-}
-
-.view-switch-btn {
-  height: 26px;
-  padding: 0 12px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.82);
-  font-size: 12.5px;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.view-switch-btn:hover {
-  color: #ffffff;
-}
-
-.view-switch-btn.is-active {
-  background: rgba(255, 255, 255, 0.92);
-  color: #4c1d95;
-  font-weight: 600;
 }
 
 .overview-body {

@@ -11,7 +11,7 @@ require (
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/shirou/gopsutil/v4 v4.26.11
 	github.com/sijms/go-ora/v2 v2.9.0
-	github.com/wailsapp/wails/v3 v3.1.0
+	github.com/wailsapp/wails/v3 v3.2.0
 	github.com/xuri/excelize/v2 v2.11.1
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
@@ -78,7 +78,7 @@ require (
 	golang.org/x/exp v0.0.0-20261221221335-b60be12c2001 // indirect
 	golang.org/x/image v0.47.0 // indirect
 	golang.org/x/term v0.49.0 // indirect
-	modernc.org/libc v1.83.4 // indirect
+	modernc.org/libc v1.83.5 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.13.2 // indirect
 )

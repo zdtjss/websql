@@ -29,12 +29,12 @@
         <el-table-column prop="query" label="SQL" min-width="180" resizable show-overflow-tooltip />
       </el-table>
     </div>
-    <el-empty v-if="!loading && list.length === 0" description="当前无锁等待" :image-size="60" />
+    <el-empty v-if="!loading && list.length === 0" :description="emptyDesc" :image-size="60" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { getLocks } from '@/api/conn'
 import { handleError } from '@/utils/errorHandler'
 
@@ -57,14 +57,19 @@ const props = defineProps<{
 const loading = ref(false)
 const list = ref<LockRow[]>([])
 const loaded = ref(false)
+// 查询失败原因（如 Oracle 账号缺少 v$session 查询权限），非空时替换空状态文案
+const reason = ref('')
+const emptyDesc = computed(() => reason.value || '当前无锁等待')
 
 async function load() {
   if (!props.connId) return
   loading.value = true
   try {
     const res = await getLocks(props.connId)
-    // 后端返回 { locks: [...], count, supported }，取 locks 数组
-    list.value = (res.data?.data?.locks || []) as LockRow[]
+    // 后端返回 { locks: [...], count, supported, reason? }，取 locks 数组
+    const data = res.data?.data
+    list.value = (data?.locks || []) as LockRow[]
+    reason.value = data?.reason || ''
   } catch (e) {
     handleError(e, '锁与等待')
   } finally {

@@ -8,7 +8,7 @@
       :loading="loading"
       :range="range"
       :snapshot="snapshot"
-      height="180px"
+      height="150px"
     />
   </div>
 </template>
@@ -30,7 +30,7 @@ defineProps<{
 .runtime-trends {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
 @media (max-width: 1279px) {

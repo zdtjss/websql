@@ -46,7 +46,7 @@
           :points="history?.managementPool || []"
           :range="range"
           :loading="historyPending"
-          height="150px"
+          height="130px"
           empty-text="暂无管理库连接池采样数据"
         />
       </div>
@@ -102,7 +102,7 @@
             </button>
           </div>
           <button type="button" class="detail-link" @click="openDetail">
-            连接池使用趋势
+            运行详情
             <el-icon :size="12"><ArrowRight /></el-icon>
           </button>
         </div>
@@ -136,7 +136,7 @@
           <div class="inst-meta">
             <span class="mono">{{ selectedInstance.addr || '—' }}</span>
             <span v-if="selectedInstance.pid">· PID {{ selectedInstance.pid }}</span>
-            <span v-if="selectedInstance.goVersion">· Go {{ selectedInstance.goVersion }}</span>
+            <span v-if="selectedInstance.goVersion">· {{ selectedInstance.goVersion }}</span>
             <span v-if="!selectedInstance.online">· 最后心跳 {{ fmtTime(selectedInstance.lastSeenAt) }}</span>
           </div>
           <span class="inst-uptime mono">运行 {{ fmtUptime(selectedInstance.uptimeSeconds) }}</span>
@@ -169,7 +169,7 @@
       </div>
     </div>
 
-    <!-- 运行详情抽屉：连接池趋势 -->
+    <!-- 运行详情抽屉：性能趋势、监控概览、监控快捷入口与连接池监控 -->
     <el-drawer
       v-model="detailOpen"
       class="runtime-detail-drawer"
@@ -231,37 +231,81 @@
           <el-button link type="primary" size="small" @click="retryHistory">重试</el-button>
         </div>
 
-        <div v-if="showPoolSection" class="inst-pools detail-pools">
-          <div class="pools-head">
-            <div class="pools-head-main">
-              <span class="pools-title">连接池</span>
-              <span class="pools-count">{{ selectedPools?.poolCount ?? allPoolItems.length }} 个</span>
-              <span v-if="poolViewHint" class="pools-hint">{{ poolViewHint }}</span>
-            </div>
-            <div v-if="allPoolItems.length > POOL_DEFAULT_LIMIT" class="pools-head-right">
-              <el-select
-                class="pool-select"
-                :model-value="selectedPoolId || undefined"
-                size="small"
-                filterable
-                clearable
-                :filter-method="filterPool"
-                placeholder="指定连接池…"
-                aria-label="指定连接池"
-                @update:model-value="onPoolSelect"
-                @visible-change="onPoolVisibleChange"
-              >
-                <el-option
-                  v-for="item in filteredPoolOptions"
-                  :key="item.id"
-                  :value="item.id"
-                  :label="`${item.name}${item.subtitle ? ` · ${item.subtitle}` : ''}`"
-                />
-              </el-select>
-            </div>
+        <!-- 共享数据库连接：性能趋势、监控概览、监控快捷入口与连接池监控共用同一连接 -->
+        <div class="detail-conn-bar">
+          <div class="detail-conn-field">
+            <span class="detail-conn-label">数据库连接</span>
+            <el-select
+              v-model="selectedConnId"
+              class="conn-select"
+              :style="{ '--conn-select-w': connSelectWidth }"
+              size="small"
+              filterable
+              :value-on-clear="''"
+              :loading="monitorConnLoading"
+              placeholder="选择数据库连接…"
+              aria-label="选择数据库连接"
+            >
+              <el-option
+                v-for="opt in connOptions"
+                :key="opt.id"
+                :label="connOptionLabel(opt)"
+                :value="opt.id"
+              />
+            </el-select>
           </div>
+          <div class="detail-monitor-actions" role="group" aria-label="数据库监控快捷入口">
+            <button
+              v-for="tab in quickMonitorTabs"
+              :key="tab.name"
+              type="button"
+              class="monitor-entry"
+              :disabled="!selectedConnId"
+              :title="selectedConnId ? `查看${tab.label}` : '请先选择数据库连接'"
+              @click="openMonitorDialog(tab)"
+            >
+              {{ tab.label }}
+            </button>
+          </div>
+        </div>
 
-          <div class="pool-trends">
+        <!-- 数据库监控：优先展示性能趋势，其次监控概览 -->
+        <section class="detail-monitor">
+          <div v-if="monitorConnError && connOptions.length === 0" class="detail-monitor-placeholder is-error">
+            <el-icon :size="20"><WarningFilled /></el-icon>
+            <span>{{ monitorConnError }}</span>
+            <el-button size="small" @click="loadMonitorConnections()">重试</el-button>
+          </div>
+          <div v-else-if="!selectedConnId" class="detail-monitor-placeholder">
+            <span>请选择数据库连接查看性能趋势与监控概览</span>
+          </div>
+          <DbMonitorDetail
+            v-else
+            :key="selectedConnId"
+            :conn-id="selectedConnId"
+            :active="detailOpen"
+          />
+        </section>
+
+        <!-- 连接池监控：置后展示 -->
+        <div v-if="showPoolSection" class="inst-pools detail-pools">
+          <!-- 已选数据库连接：单列大图；未选时回退展示使用率最高的连接池 -->
+          <div v-if="poolPicked && pickedPool" class="pool-trends is-picked">
+            <PoolTrendCard
+              :key="pickedPool.id"
+              class="pool-trend"
+              :title="`系统中连接池监控 · ${pickedPool.name}`"
+              :subtitle="pickedPool.subtitle"
+              :current="pickedPool.current"
+              :points="pickedPool.points"
+              :range="range"
+              :loading="historyPending"
+              height="280px"
+              empty-text="暂无该连接池采样数据"
+            />
+          </div>
+          <div v-else-if="selectedConnId" class="pool-empty">所选连接在当前实例暂无连接池采样数据</div>
+          <div v-else class="pool-trends">
             <PoolTrendCard
               v-for="item in visiblePoolItems"
               :key="item.id"
@@ -272,19 +316,67 @@
               :points="item.points"
               :range="range"
               :loading="historyPending"
-              height="160px"
+              height="140px"
               empty-text="暂无该连接池采样数据"
             />
           </div>
         </div>
       </div>
     </el-drawer>
+
+    <!-- 监控快捷对话框：复用数据库监控页签组件，支持全屏 -->
+    <el-dialog
+      v-model="monitorDialogOpen"
+      :title="activeMonitorTab?.label || '数据库监控'"
+      width="960px"
+      :draggable="!monitorFullscreen"
+      :fullscreen="monitorFullscreen"
+      :show-close="false"
+      append-to-body
+      destroy-on-close
+      class="runtime-monitor-dialog"
+      :aria-label="`${activeMonitorTab?.label || '数据库监控'}对话框`"
+    >
+      <template #header="{ close }">
+        <div class="rm-header">
+          <div class="rm-header-title">
+            <span>{{ activeMonitorTab?.label }}</span>
+            <span v-if="selectedConnId" class="rm-header-conn" :title="selectedConnLabel">
+              {{ selectedConnLabel }}
+            </span>
+          </div>
+          <div class="rm-header-actions">
+            <el-button
+              text
+              :title="monitorFullscreen ? '还原' : '全屏'"
+              :aria-label="monitorFullscreen ? '还原窗口大小' : '全屏显示'"
+              @click="monitorFullscreen = !monitorFullscreen"
+            >
+              <el-icon><FullScreen /></el-icon>
+            </el-button>
+            <el-button text title="关闭" aria-label="关闭对话框" aria-keyshortcuts="Escape" @click="close">
+              <el-icon><Close /></el-icon>
+            </el-button>
+          </div>
+        </div>
+      </template>
+      <div class="rm-body" :class="{ 'is-fullscreen': monitorFullscreen }">
+        <component
+          :is="activeMonitorTab?.component"
+          :key="`${selectedConnId}::${activeMonitorTab?.name}`"
+          :conn-id="selectedConnId"
+          :schema="activeMonitorTab?.schema ? selectedConnSchema : undefined"
+          :active="monitorDialogOpen"
+          :fill="monitorFullscreen"
+        />
+      </div>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { ArrowRight, WarningFilled } from '@element-plus/icons-vue'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { ArrowRight, Close, FullScreen, WarningFilled } from '@element-plus/icons-vue'
 import {
   getAdminOverviewHistory,
   type AdminOverviewAI,
@@ -296,10 +388,13 @@ import {
   type OverviewHistoryPoolPoint,
   type OverviewHistoryPoolSeries,
   type OverviewHistoryRange,
-  type PoolSnapshot,
   type PoolStat,
 } from '@/api/admin'
+import { listUserConn, type UserConn } from '@/api/conn'
+import { MONITOR_TABS, type MonitorTabDef } from '@/components/db-tools/components/monitorTabs'
 import { dbIdentityText } from '@/utils/dbType'
+import { handleError } from '@/utils/errorHandler'
+import DbMonitorDetail from './DbMonitorDetail.vue'
 import PoolTrendCard from './PoolTrendCard.vue'
 import RuntimeTrendCharts from './RuntimeTrendCharts.vue'
 import UsageCharts from './UsageCharts.vue'
@@ -337,13 +432,19 @@ const RANGE_OPTIONS: { value: OverviewHistoryRange; label: string }[] = [
 const range = ref<OverviewHistoryRange>('1h')
 const selectedInstanceId = ref('')
 const showOffline = ref(false)
-const selectedPoolId = ref('')
-const poolSearchQuery = ref('')
+const selectedConnId = ref('')
+const monitorDialogOpen = ref(false)
+const monitorFullscreen = ref(false)
+const activeMonitorTab = shallowRef<MonitorTabDef | null>(null)
 const history = ref<AdminOverviewHistory | null>(null)
 const historyLoading = ref(false)
 const historyError = ref('')
 const detailOpen = ref(false)
 let historySeq = 0
+
+// 快捷入口仅展示数据库监控中的常用页签，点击后以对话框形式查看
+const QUICK_MONITOR_TAB_NAMES = ['sessions', 'variables', 'status', 'locks']
+const quickMonitorTabs = MONITOR_TABS.filter((tab) => QUICK_MONITOR_TAB_NAMES.includes(tab.name))
 
 // 默认不列举已离线实例，避免历史实例长期占用标签栏
 const visibleInstances = computed(() => {
@@ -391,14 +492,6 @@ watch(
   { immediate: true },
 )
 
-watch(
-  () => selectedInstance.value?.instanceId ?? '',
-  () => {
-    selectedPoolId.value = ''
-    poolSearchQuery.value = ''
-  },
-)
-
 async function loadHistory(instanceId: string, targetRange: OverviewHistoryRange) {
   const seq = ++historySeq
   const switching =
@@ -432,8 +525,8 @@ function openDetail() {
 
 const detailTitle = computed(() => {
   const inst = selectedInstance.value
-  if (!inst) return '连接池使用趋势'
-  return `连接池使用趋势 · ${inst.hostname || inst.instanceId}`
+  if (!inst) return '运行详情'
+  return `运行详情 · ${inst.hostname || inst.instanceId}`
 })
 
 // 多实例区分色板：按实例顺序循环取色，用于标签、卡片左侧色条与指标块
@@ -467,7 +560,6 @@ interface PoolTrendItem {
   points: OverviewHistoryPoolPoint[]
 }
 
-const selectedPools = computed<PoolSnapshot | undefined>(() => selectedInstance.value?.pools)
 const selectedTopPools = computed<PoolStat[]>(() => topPools(selectedInstance.value))
 
 const allPoolItems = computed<PoolTrendItem[]>(() => {
@@ -500,58 +592,123 @@ const allPoolItems = computed<PoolTrendItem[]>(() => {
   return items
 })
 
-const filteredPoolOptions = computed<PoolTrendItem[]>(() => {
-  const q = poolSearchQuery.value.trim().toLowerCase()
-  if (!q) return allPoolItems.value
-  const tokens = q.split(/\s+/)
-  return allPoolItems.value.filter((item) => {
-    const text = `${item.name} ${item.subtitle}`.toLowerCase()
-    return tokens.every((token) => text.includes(token))
-  })
-})
-
-watch(allPoolItems, (list) => {
-  if (selectedPoolId.value && !list.some((item) => item.id === selectedPoolId.value)) {
-    selectedPoolId.value = ''
-  }
-})
+const pickedPool = computed<PoolTrendItem | null>(
+  () => allPoolItems.value.find((item) => item.id === selectedConnId.value) || null,
+)
 
 const visiblePoolItems = computed<PoolTrendItem[]>(() => {
   const all = allPoolItems.value
+  if (selectedConnId.value) return pickedPool.value ? [pickedPool.value] : []
   if (all.length <= POOL_DEFAULT_LIMIT) return all
-  if (selectedPoolId.value) {
-    const picked = all.find((item) => item.id === selectedPoolId.value)
-    if (picked) return [picked]
-  }
   return all.slice(0, POOL_DEFAULT_LIMIT)
 })
 
-const poolViewHint = computed(() => {
-  const total = allPoolItems.value.length
-  const reported = selectedPools.value?.poolCount ?? total
-  const parts: string[] = []
-  // 旧版本实例心跳只上报前几个连接池，明确提示数量差异，避免总数与图表数量对不上
-  if (reported > total) parts.push(`实例仅上报 ${total} 个，共 ${reported} 个`)
-  if (total > POOL_DEFAULT_LIMIT) {
-    if (selectedPoolId.value) parts.push(`共 ${total} 个，仅展示所选连接池`)
-    else parts.push(`展示使用率最高的前 ${POOL_DEFAULT_LIMIT} 个，共 ${total} 个`)
-  }
-  return parts.join('；')
-})
+const poolPicked = computed(() => !!selectedConnId.value && !!pickedPool.value)
 
 const showPoolSection = computed(() => allPoolItems.value.length > 0)
 
-function filterPool(query: string) {
-  poolSearchQuery.value = query
+// ===== 数据库连接：性能趋势、监控概览、监控快捷对话框与连接池监控共用同一 connId =====
+interface ConnOption {
+  id: string
+  name: string
+  subtitle: string
 }
 
-function onPoolVisibleChange(visible: boolean) {
-  if (!visible) poolSearchQuery.value = ''
+const monitorConns = ref<UserConn[]>([])
+const monitorConnLoading = ref(false)
+const monitorConnError = ref('')
+let monitorLoaded = false
+
+// 下拉选项：优先连接池快照（按使用率排序），补充尚未建池的用户连接
+const connOptions = computed<ConnOption[]>(() => {
+  const map = new Map<string, ConnOption>()
+  for (const item of allPoolItems.value) {
+    map.set(item.id, { id: item.id, name: item.name, subtitle: item.subtitle })
+  }
+  for (const conn of monitorConns.value) {
+    if (map.has(conn.connId)) continue
+    const identity = dbIdentityText(conn.dbType, conn.dbVersion) || conn.dbType || ''
+    map.set(conn.connId, {
+      id: conn.connId,
+      name: conn.name || conn.connId,
+      subtitle: [identity !== '—' ? identity : '', conn.dirName || ''].filter(Boolean).join(' · '),
+    })
+  }
+  return [...map.values()]
+})
+
+// 下拉框宽度贴合当前选中项文本，上限 350px（预留左右内边距、边框与下拉箭头）
+const CONN_SELECT_MAX_WIDTH = 350
+const CONN_SELECT_EXTRA_WIDTH = 40
+let connMeasureCtx: CanvasRenderingContext2D | null = null
+let connMeasureFont = ''
+
+function measureConnLabelWidth(text: string): number {
+  if (!connMeasureCtx) connMeasureCtx = document.createElement('canvas').getContext('2d')
+  if (!connMeasureCtx) return 0
+  if (!connMeasureFont) {
+    connMeasureFont = `12px ${getComputedStyle(document.body).fontFamily || 'sans-serif'}`
+  }
+  connMeasureCtx.font = connMeasureFont
+  return connMeasureCtx.measureText(text).width
 }
 
-function onPoolSelect(id?: string) {
-  selectedPoolId.value = id || ''
+function connOptionLabel(opt: ConnOption): string {
+  return `${opt.name}${opt.subtitle ? ` · ${opt.subtitle}` : ''}`
 }
+
+const selectedConnLabel = computed(() => {
+  const opt = connOptions.value.find((item) => item.id === selectedConnId.value)
+  return opt ? connOptionLabel(opt) : '选择数据库连接…'
+})
+
+const connSelectWidth = computed(() => {
+  const width = Math.ceil(measureConnLabelWidth(selectedConnLabel.value)) + CONN_SELECT_EXTRA_WIDTH
+  return `${Math.min(CONN_SELECT_MAX_WIDTH, width)}px`
+})
+
+// 会话终止 / 状态重置等操作需要携带连接默认库名
+const selectedConnSchema = computed(() => {
+  const conn = monitorConns.value.find((item) => item.connId === selectedConnId.value)
+  return conn?.dbSchema || ''
+})
+
+function openMonitorDialog(tab: MonitorTabDef) {
+  if (!selectedConnId.value) return
+  activeMonitorTab.value = tab
+  monitorFullscreen.value = false
+  monitorDialogOpen.value = true
+}
+
+async function loadMonitorConnections() {
+  monitorConnLoading.value = true
+  try {
+    const res = await listUserConn({ skipGlobalError: true })
+    const list = Array.isArray(res.data?.data) ? (res.data.data as UserConn[]) : []
+    monitorConns.value = list
+    monitorConnError.value = ''
+    monitorLoaded = true
+  } catch (e) {
+    monitorConnError.value = handleError(e, '加载数据库连接', { silent: true })
+  } finally {
+    monitorConnLoading.value = false
+  }
+}
+
+// 首次打开抽屉时再加载连接列表，避免概览页无谓请求
+watch(detailOpen, (open) => {
+  if (open && !monitorLoaded && !monitorConnLoading.value) void loadMonitorConnections()
+})
+
+// 抽屉打开且选项就绪后默认选中首个连接（优先使用率最高的连接池对应连接）
+watch([detailOpen, connOptions], () => {
+  if (!detailOpen.value) return
+  const opts = connOptions.value
+  if (opts.length === 0) return
+  if (!selectedConnId.value || !opts.some((o) => o.id === selectedConnId.value)) {
+    selectedConnId.value = opts[0].id
+  }
+})
 
 interface MetricTile {
   key: string
@@ -763,14 +920,14 @@ function poolItemPercent(p: PoolStat): number {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 /* 管理库监控与近 7 日操作趋势并排 */
 .runtime-top {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px;
+  gap: 10px;
   align-items: stretch;
 }
 
@@ -780,7 +937,7 @@ function poolItemPercent(p: PoolStat): number {
 
 .runtime-card {
   min-width: 0;
-  padding: 12px 14px;
+  padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);
@@ -816,8 +973,8 @@ function poolItemPercent(p: PoolStat): number {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px 14px;
-  padding: 8px 10px;
+  gap: 4px 12px;
+  padding: 6px 10px;
   border-radius: 8px;
   border: 1px solid var(--border-secondary);
   background: var(--bg-secondary);
@@ -866,7 +1023,7 @@ function poolItemPercent(p: PoolStat): number {
 }
 
 .shared-trend {
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
 /* 实例切换与时间范围 */
@@ -1042,8 +1199,8 @@ function poolItemPercent(p: PoolStat): number {
 
 /* 实例详情 */
 .inst-detail {
-  margin-top: 10px;
-  padding: 12px 14px;
+  margin-top: 8px;
+  padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--inst-accent, var(--border-secondary)) 26%, var(--border-secondary));
   border-left: 3px solid var(--inst-accent, var(--admin-accent));
@@ -1148,16 +1305,16 @@ function poolItemPercent(p: PoolStat): number {
 .metric-tiles {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 10px;
+  gap: 6px;
+  margin-top: 8px;
 }
 
 .metric-tile {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
-  padding: 8px 10px;
+  padding: 6px 9px;
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--inst-accent, var(--border-secondary)) 18%, var(--border-secondary));
   background: color-mix(in srgb, var(--bg-primary) 74%, var(--inst-accent, var(--admin-accent)) 5%);
@@ -1215,73 +1372,91 @@ function poolItemPercent(p: PoolStat): number {
 }
 
 .inst-trends {
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
 /* 连接池：按连接展示高占比池的独立趋势 */
 .inst-pools {
-  margin-top: 12px;
-  padding-top: 10px;
+  margin-top: 10px;
+  padding-top: 8px;
   border-top: 1px dashed var(--border-secondary);
 }
 
 .detail-pools {
   margin-top: 0;
-  padding: 12px 14px;
+  padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);
 }
 
-.pools-head {
+/* 共享数据库连接选择条 */
+.detail-conn-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: 6px 12px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
 }
 
-.pools-head-main {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 2px 8px;
+.detail-conn-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
 }
 
-.pools-title {
+.detail-conn-label {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
-  flex-shrink: 0;
-}
-
-.pools-count {
-  font-size: 11.5px;
-  color: var(--text-tertiary);
   white-space: nowrap;
 }
 
-.pools-hint {
-  font-size: 11.5px;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-}
-
-.pools-head-right {
+/* 数据库监控快捷入口：居右显示在连接选择框右侧 */
+.detail-monitor-actions {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
   margin-left: auto;
 }
 
-.pool-select {
-  width: 220px;
-  max-width: 220px;
+.monitor-entry {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
-.pool-select :deep(.el-select__wrapper) {
+.monitor-entry:hover:not(:disabled) {
+  border-color: var(--admin-accent-border);
+  background: var(--admin-accent-soft);
+  color: var(--admin-accent);
+}
+
+.monitor-entry:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.conn-select {
+  width: var(--conn-select-w, 280px);
+  min-width: 120px;
+  max-width: 350px;
+}
+
+.conn-select :deep(.el-select__wrapper) {
   min-height: 28px;
   padding: 0 8px;
   border-radius: 8px;
@@ -1291,14 +1466,25 @@ function poolItemPercent(p: PoolStat): number {
   font-size: 12px;
 }
 
-.pool-select :deep(.el-select__wrapper:hover),
-.pool-select :deep(.el-select__wrapper.is-focused) {
+.conn-select :deep(.el-select__wrapper:hover),
+.conn-select :deep(.el-select__wrapper.is-focused) {
   border-color: var(--admin-accent-border);
   box-shadow: none;
 }
 
-.pool-select :deep(.el-select__placeholder) {
+.conn-select :deep(.el-select__placeholder) {
   color: var(--text-secondary);
+}
+
+.pool-empty {
+  margin-top: 10px;
+  padding: 18px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-secondary);
+  background: var(--bg-secondary);
+  color: var(--text-tertiary);
+  font-size: 12px;
+  text-align: center;
 }
 
 .pools-stats {
@@ -1394,12 +1580,17 @@ function poolItemPercent(p: PoolStat): number {
 .pool-trends {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 8px;
+  gap: 8px;
+  margin-top: 6px;
 }
 
-/* 连接池使用趋势抽屉 */
-.runtime-detail-drawer :deep(.el-drawer__header) {
+/* 指定连接池后单卡占满整行并放大图表 */
+.pool-trends.is-picked {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 运行详情抽屉：抽屉被 Teleport 到 body 且不继承父组件 scopeId，需用 :global 命中 */
+:global(.runtime-detail-drawer .el-drawer__header) {
   margin-bottom: 0;
   padding: 14px 18px 12px;
   border-bottom: 1px solid var(--border-secondary);
@@ -1408,7 +1599,7 @@ function poolItemPercent(p: PoolStat): number {
   font-weight: 600;
 }
 
-.runtime-detail-drawer :deep(.el-drawer__body) {
+:global(.runtime-detail-drawer .el-drawer__body) {
   padding: 12px 18px 20px;
   overflow-y: auto;
 }
@@ -1416,7 +1607,123 @@ function poolItemPercent(p: PoolStat): number {
 .detail-body {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+
+/* 数据库监控：性能趋势 / 监控概览 */
+.detail-monitor {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+}
+
+.detail-monitor-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 140px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  text-align: center;
+}
+
+.detail-monitor-placeholder .el-icon {
+  color: var(--admin-accent-border);
+}
+
+.detail-monitor-placeholder.is-error .el-icon {
+  color: var(--danger-color, #f56c6c);
+}
+
+/* 监控快捷对话框：与运行详情抽屉保持一致的头部与全屏布局 */
+:global(.runtime-monitor-dialog .el-dialog__header) {
+  margin-right: 0;
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+:global(.runtime-monitor-dialog .el-dialog__body) {
+  padding: 12px 18px 16px;
+}
+
+:global(.runtime-monitor-dialog.is-fullscreen) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+:global(.runtime-monitor-dialog.is-fullscreen .el-dialog__body) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.rm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
+  min-width: 0;
+}
+
+.rm-header-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.rm-header-conn {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.rm-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.rm-body {
+  /* 将 db-tools 变量映射到管理员主题令牌，与驾驶舱视觉保持一致 */
+  --db-accent: var(--admin-accent);
+  --db-card-bg: var(--bg-primary);
+  --db-card-border: var(--border-primary);
+  --db-card-shadow: none;
+  --db-text-primary: var(--text-primary);
+  --db-text-secondary: var(--text-secondary);
+  --db-text-tertiary: var(--text-tertiary);
+  --db-bg-secondary: var(--bg-secondary);
+  --db-bg-hover: var(--admin-accent-soft);
+  --db-border-light: var(--border-primary);
+  --db-code-bg: var(--bg-secondary);
+  --db-code-border: var(--border-primary);
+  --db-success: var(--success-color, #67c23a);
+  --db-warning: var(--warning-color, #e6a23c);
+  --db-danger: var(--danger-color, #f56c6c);
+  --db-info: var(--text-tertiary);
+  min-width: 0;
+}
+
+.rm-body.is-fullscreen {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 @media (max-width: 1279px) {
@@ -1444,13 +1751,19 @@ function poolItemPercent(p: PoolStat): number {
     margin-left: 0;
   }
 
-  .pools-head-right {
+  .detail-conn-field {
+    flex: 1 1 100%;
+  }
+
+  .detail-monitor-actions {
+    flex: 1 1 100%;
     margin-left: 0;
   }
 
-  .pool-select {
-    width: 100%;
-    max-width: 100%;
+  .conn-select {
+    flex: 1 1 auto;
+    width: auto;
+    max-width: none;
   }
 
   .pool-usage {

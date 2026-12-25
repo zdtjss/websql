@@ -58,3 +58,18 @@ func IsUniqueConstraint(err error) bool {
 func IsTableNotExistOrNoRows(err error) bool {
 	return IsTableNotExist(err) || IsNoRows(err)
 }
+
+// IsPrivilegeDenied 判断错误是否为权限不足。
+// Oracle 对无 SELECT 权限的固定视图（v$xxx）返回 ORA-00942（table or view does not exist），
+// 因此与 ORA-01031（insufficient privileges）一并视为权限问题。
+func IsPrivilegeDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "ora-00942") ||
+		strings.Contains(msg, "ora-01031") ||
+		strings.Contains(msg, "insufficient privileges") ||
+		strings.Contains(msg, "access denied") ||
+		strings.Contains(msg, "command denied")
+}

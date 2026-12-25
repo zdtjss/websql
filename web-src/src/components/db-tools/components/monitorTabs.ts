@@ -4,10 +4,8 @@ import MonitorSessionsTab from './MonitorSessionsTab.vue'
 import MonitorPerformanceTab from './MonitorPerformanceTab.vue'
 import MonitorVariablesTab from './MonitorVariablesTab.vue'
 import MonitorStatusTab from './MonitorStatusTab.vue'
-import MonitorInnodbTab from './MonitorInnodbTab.vue'
 import MonitorLocksTab from './MonitorLocksTab.vue'
 import MonitorSlowTab from './MonitorSlowTab.vue'
-import MonitorTopTablesTab from './MonitorTopTablesTab.vue'
 
 /** 单个监控页签定义 */
 export interface MonitorTabDef {
@@ -21,7 +19,7 @@ export interface MonitorTabDef {
 }
 
 /**
- * 数据库监控页签清单：对话框（DatabaseMonitorPanel）与管理员驾驶舱（AdminDbMonitor）共用，
+ * 数据库监控页签清单：对话框（DatabaseMonitorPanel）与管理员运行详情（RuntimeStatusPanel）共用，
  * 新增页签只需在此登记一次，避免两处维护顺序与标签不一致。
  */
 export const MONITOR_TABS: MonitorTabDef[] = [
@@ -30,10 +28,8 @@ export const MONITOR_TABS: MonitorTabDef[] = [
   { name: 'performance', label: '性能趋势', component: MonitorPerformanceTab, schema: true },
   { name: 'variables', label: '服务器变量', component: MonitorVariablesTab },
   { name: 'status', label: '状态指标', component: MonitorStatusTab, schema: true },
-  { name: 'innodb', label: 'InnoDB状态', component: MonitorInnodbTab, dbTypes: ['mysql', 'mariadb'] },
   { name: 'locks', label: '锁与等待', component: MonitorLocksTab },
   { name: 'slow', label: '慢查询分析', component: MonitorSlowTab },
-  { name: 'topTables', label: '表统计', component: MonitorTopTablesTab, schema: true },
 ]
 
 /**

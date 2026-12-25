@@ -8,8 +8,11 @@
     role="region"
     aria-label="服务器变量"
   >
-    <!-- 不支持提示（如 Oracle 10g 以下、SQLite），来自后端方言适配结果 -->
-    <el-alert v-if="unsupported" :title="unsupported" type="warning" :closable="false" show-icon />
+    <!-- 不可用提示（如 Oracle 10g 以下、SQLite 或 Oracle 账号缺少 v$parameter 查询权限），来自后端降级结果 -->
+    <template v-if="unsupported">
+      <el-alert :title="unsupported" type="warning" :closable="false" show-icon />
+      <el-button size="small" :loading="loading" style="margin-top: 8px;" @click="load">重试</el-button>
+    </template>
     <template v-else>
       <div class="vars-toolbar">
         <el-radio-group v-model="scope" size="small" @change="onScopeChange">

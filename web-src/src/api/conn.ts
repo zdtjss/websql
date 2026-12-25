@@ -294,24 +294,61 @@ export function getMonitorHistory(
   return http.get('/monitor/history', { params: { connId, metric, from, to, interval } })
 }
 
-/** 监控 - 获取 InnoDB 引擎状态，对应 GET /monitor/innodb-status */
-export function getInnodbStatus(connId: string): Promise<AxiosResponse> {
-  return http.get('/monitor/innodb-status', { params: { connId } })
-}
-
 /** 监控 - 获取锁与事务等待，对应 GET /monitor/locks */
 export function getLocks(connId: string): Promise<AxiosResponse> {
   return http.get('/monitor/locks', { params: { connId } })
 }
 
-/** 监控 - 获取慢查询分析，对应 GET /monitor/slow-queries */
-export function getSlowQueries(connId: string, limit = 20): Promise<AxiosResponse> {
-  return http.get('/monitor/slow-queries', { params: { connId, limit } })
+/** 监控 - 慢查询明细（MySQL 取自 performance_schema digest，Oracle 取自 v$sql） */
+export interface MonitorSlowQuery {
+  digestText: string
+  avgMs: number
+  totalMs?: number
+  cpuMs?: number
+  execCount: number
+  rowsExamined?: number
+  rowsSent?: number
+  rowsAffected?: number
+  noIndexUsed?: number
+  bufferGets?: number
+  diskReads?: number
+  firstSeen?: string
+  lastSeen?: string
+  sqlId?: string
+  schemaName?: string
+  module?: string
 }
 
-/** 监控 - 获取表统计 TOP N，对应 GET /monitor/top-tables */
-export function getTopTables(connId: string, schema: string, limit = 20): Promise<AxiosResponse> {
-  return http.get('/monitor/top-tables', { params: { connId, schema, limit } })
+/** 监控 - 慢查询明细查询参数 */
+export interface MonitorSlowQueryParams {
+  page?: number
+  pageSize?: number
+  /** SQL 文本模糊匹配关键字 */
+  keyword?: string
+  /** 发生时间（最后出现时间）起点，格式 YYYY-MM-DD HH:mm:ss */
+  startTime?: string
+  /** 发生时间（最后出现时间）终点，格式 YYYY-MM-DD HH:mm:ss */
+  endTime?: string
+}
+
+/** 监控 - 慢查询分析返回结构 */
+export interface MonitorSlowQueryResult {
+  queries: MonitorSlowQuery[]
+  count: number
+  /** 过滤后的总条数（分页用） */
+  total?: number
+  page?: number
+  pageSize?: number
+  supported: boolean
+  reason?: string
+}
+
+/** 监控 - 获取慢查询分析（支持分页与过滤），对应 GET /monitor/slow-queries */
+export function getSlowQueries(
+  connId: string,
+  params: MonitorSlowQueryParams = {}
+): Promise<AxiosResponse<ApiResponse<MonitorSlowQueryResult>>> {
+  return http.get('/monitor/slow-queries', { params: { connId, ...params } })
 }
 
 // ===== 数据库用户与库管理（仅 MySQL/MariaDB/Oracle；非本地模式仅管理员） =====

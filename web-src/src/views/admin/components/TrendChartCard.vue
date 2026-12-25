@@ -54,7 +54,7 @@ withDefaults(
 <style scoped>
 .trend-card {
   min-width: 0;
-  padding: 12px 14px 10px;
+  padding: 9px 12px 8px;
   border-radius: 10px;
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);

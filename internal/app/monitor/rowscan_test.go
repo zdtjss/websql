@@ -144,60 +144,6 @@ func TestParseNameValueRows(t *testing.T) {
 	}
 }
 
-// TestParseInnodbStatusRows 复现 InnoDB 状态解析：按列名取 Status，兼容追加列。
-func TestParseInnodbStatusRows(t *testing.T) {
-	cases := []struct {
-		name  string
-		query string
-	}{
-		{
-			name:  "standard_columns",
-			query: `SELECT 'InnoDB' AS "Type", '' AS "Name", 'buffer pool status' AS "Status"`,
-		},
-		{
-			name:  "extra_column",
-			query: `SELECT 'InnoDB' AS "Type", '' AS "Name", 'buffer pool status' AS "Status", 'x' AS "Extra"`,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			db := newTestDB(t)
-			rows, err := db.Queryx(tc.query)
-			if err != nil {
-				t.Fatalf("执行构造查询失败: %v", err)
-			}
-			defer rows.Close()
-
-			status, columns, err := parseInnodbStatusRows(rows)
-			if err != nil {
-				t.Fatalf("解析 InnoDB 状态失败: %v (columns=%v)", err, columns)
-			}
-			if status != "buffer pool status" {
-				t.Errorf("Status 期望 %q，实际 %q", "buffer pool status", status)
-			}
-		})
-	}
-}
-
-// TestParseInnodbStatusRows_MissingStatus 缺少 Status 列时必须返回错误并回传列名。
-func TestParseInnodbStatusRows_MissingStatus(t *testing.T) {
-	db := newTestDB(t)
-	rows, err := db.Queryx(`SELECT 'InnoDB' AS "Type", '' AS "Name"`)
-	if err != nil {
-		t.Fatalf("执行构造查询失败: %v", err)
-	}
-	defer rows.Close()
-
-	_, columns, err := parseInnodbStatusRows(rows)
-	if err == nil {
-		t.Fatal("缺少 Status 列时应返回错误")
-	}
-	if len(columns) != 2 {
-		t.Errorf("期望回传 2 个列名用于排障，实际 %v", columns)
-	}
-}
-
 // TestProcessListErrMessage 用户可见文案不得回显驱动原文。
 func TestProcessListErrMessage(t *testing.T) {
 	cases := []struct {

@@ -164,25 +164,6 @@ func parseProcessRows(rows *sqlx.Rows) ([]ProcessInfo, []string, error) {
 	return processes, columns, nil
 }
 
-// parseInnodbStatusRows 解析 SHOW ENGINE INNODB STATUS 的结果集（Type/Name/Status 三列），
-// 按列名取 Status 列，忽略服务端追加的扩展列。
-func parseInnodbStatusRows(rows *sqlx.Rows) (string, []string, error) {
-	records, columns, err := scanAllRows(rows)
-	if err != nil {
-		return "", columns, err
-	}
-
-	idx := columnPositions(columns)
-	statusI := findColumn(idx, "status")
-	if statusI < 0 {
-		return "", columns, fmt.Errorf("结果集缺少 Status 列，无法解析 InnoDB 状态")
-	}
-	if len(records) == 0 {
-		return "", columns, nil
-	}
-	return strAt(records[0], statusI), columns, nil
-}
-
 // parseNameValueRows 解析「名称-值」两列结果（SHOW [SESSION|GLOBAL] VARIABLES 等），
 // 忽略服务端追加的额外列。
 func parseNameValueRows(rows *sqlx.Rows, nameAliases, valueAliases []string) ([]VarInfo, []string, error) {

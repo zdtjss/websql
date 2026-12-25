@@ -71,24 +71,38 @@ type MetricsSnapshot struct {
 	ComInsert         int64   `json:"comInsert"`
 	ComUpdate         int64   `json:"comUpdate"`
 	ComDelete         int64   `json:"comDelete"`
+	// Unavailable 记录当前无法采集的指标及原因（键与快照 JSON 字段一致：qps/tps/connections/slowQueries/lockWaits）。
+	// 前端据此展示提示，避免把不可采集的 0 当作真实值。
+	Unavailable map[string]string `json:"unavailable,omitempty"`
 }
 
+// Unavailable 字段的键：与 MetricsSnapshot / ResourceSnapshot 的 JSON 字段名保持一致，前端直接按字段名取用
+const (
+	unavailableQPS               = "qps"
+	unavailableTPS               = "tps"
+	unavailableConnections       = "connections"
+	unavailableSlowQueries       = "slowQueries"
+	unavailableLockWaits         = "lockWaits"
+	unavailableBufferPoolHitRate = "bufferPoolHitRate"
+)
+
 type ResourceSnapshot struct {
-	Timestamp          string  `json:"timestamp"`
-	DBName             string  `json:"dbName"`
-	DataSize           int64   `json:"dataSize"`
-	IndexSize          int64   `json:"indexSize"`
-	TableCount         int     `json:"tableCount"`
-	TotalRows          int64   `json:"totalRows"`
-	BufferPoolSize     int64   `json:"bufferPoolSize"`
-	BufferPoolUsed     int64   `json:"bufferPoolUsed"`
-	BufferPoolHitRate  float64 `json:"bufferPoolHitRate"`
-	DiskUsage          int64   `json:"diskUsage"`
-	QCacheHitRate      float64 `json:"qCacheHitRate"`
-	InnodbRowsRead     int64   `json:"innodbRowsRead"`
-	InnodbRowsInserted int64   `json:"innodbRowsInserted"`
-	InnodbRowsUpdated  int64   `json:"innodbRowsUpdated"`
-	InnodbRowsDeleted  int64   `json:"innodbRowsDeleted"`
+	Timestamp          string            `json:"timestamp"`
+	DBName             string            `json:"dbName"`
+	DataSize           int64             `json:"dataSize"`
+	IndexSize          int64             `json:"indexSize"`
+	TableCount         int               `json:"tableCount"`
+	TotalRows          int64             `json:"totalRows"`
+	BufferPoolSize     int64             `json:"bufferPoolSize"`
+	BufferPoolUsed     int64             `json:"bufferPoolUsed"`
+	BufferPoolHitRate  float64           `json:"bufferPoolHitRate"`
+	DiskUsage          int64             `json:"diskUsage"`
+	QCacheHitRate      float64           `json:"qCacheHitRate"`
+	InnodbRowsRead     int64             `json:"innodbRowsRead"`
+	InnodbRowsInserted int64             `json:"innodbRowsInserted"`
+	InnodbRowsUpdated  int64             `json:"innodbRowsUpdated"`
+	InnodbRowsDeleted  int64             `json:"innodbRowsDeleted"`
+	Unavailable        map[string]string `json:"unavailable,omitempty"`
 }
 
 type ProcessInfo struct {
@@ -107,8 +121,9 @@ type ProcessInfo struct {
 // 内存版本与 DB 版本功能重叠且不被前端调用，属于冗余设计。
 
 // collectMetricsSnapshot 采集核心监控指标快照（QPS/TPS/连接数/慢查询/锁等待等）。
-// 抽取自 GetMetrics，供 HTTP 接口与后台采集器复用；查询失败仅记录日志、返回部分快照。
-func collectMetricsSnapshot(conn *sqlx.DB, dbType string) MetricsSnapshot {
+// 抽取自 GetMetrics，供 HTTP 接口与后台采集器复用；查询失败仅记录日志、返回部分快照，
+// 失败原因写入 Unavailable 供前端展示提示。
+func collectMetricsSnapshot(connId string, conn *sqlx.DB, dbType string) MetricsSnapshot {
 	snapshot := MetricsSnapshot{
 		Timestamp: time.Now().Format("2006-01-02 15:04:05"),
 	}
@@ -183,16 +198,257 @@ func collectMetricsSnapshot(conn *sqlx.DB, dbType string) MetricsSnapshot {
 
 		snapshot.LockWaits = countLockWaits(conn)
 	} else if dbType == "oracle" {
-		var sessions int
-		conn.Get(&sessions, "SELECT COUNT(*) FROM v$session")
-		snapshot.Connections = sessions
-
-		var activeSessions int
-		conn.Get(&activeSessions, "SELECT COUNT(*) FROM v$session WHERE status='ACTIVE'")
-		snapshot.ActiveConnections = activeSessions
+		collectOracleMetricsSnapshot(connId, conn, &snapshot)
 	}
 
 	return snapshot
+}
+
+// oraCodeRe 提取 Oracle 错误码（如 ORA-00942）
+var oraCodeRe = regexp.MustCompile(`ORA-\d{5}`)
+
+// oracleMetricErrReason 将 Oracle 固定视图查询错误转换为面向用户的不可用原因。
+func oracleMetricErrReason(view string, err error) string {
+	if dberr.IsPrivilegeDenied(err) {
+		if code := oraCodeRe.FindString(err.Error()); code != "" {
+			return fmt.Sprintf("当前账号缺少 %s 查询权限（%s）", view, code)
+		}
+		return fmt.Sprintf("当前账号缺少 %s 查询权限", view)
+	}
+	if code := oraCodeRe.FindString(err.Error()); code != "" {
+		return fmt.Sprintf("查询 %s 失败（%s）", view, code)
+	}
+	return fmt.Sprintf("查询 %s 失败，详见服务端日志", view)
+}
+
+// oracleViewErrMessage 为 Oracle 固定视图访问失败生成可操作提示（用于变量/状态列表降级展示）。
+func oracleViewErrMessage(view string, err error) string {
+	if dberr.IsPrivilegeDenied(err) {
+		code := oraCodeRe.FindString(err.Error())
+		if code == "" {
+			code = "权限不足"
+		}
+		return fmt.Sprintf("当前 Oracle 账号缺少 %s 查询权限（%s），请 DBA 授予 SELECT ANY DICTIONARY 或 SELECT_CATALOG_ROLE 后重试", view, code)
+	}
+	if code := oraCodeRe.FindString(err.Error()); code != "" {
+		return fmt.Sprintf("查询 %s 失败（%s），请查看服务端日志排查", view, code)
+	}
+	return fmt.Sprintf("查询 %s 失败，请查看服务端日志排查", view)
+}
+
+// ===== Oracle 指标采集 =====
+//
+// 视图与口径：
+//   - 连接数 / 活跃会话：v$session（status='ACTIVE' 为活跃）
+//   - QPS / TPS：v$sysstat 为累计值（execute count、user commits + user rollbacks），两次采样差分 / 间隔秒数
+//   - 慢查询：v$sql 中平均执行耗时 ≥ 1 秒的 SQL 数量（30 秒缓存，避免实时轮询反复全视图扫描）
+//   - 锁等待：v$session 中 blocking_session 非空的会话数
+//   - 缓冲池命中率：见 collectOracleBufferPoolStats
+//
+// 以上 v$ 视图需要当前账号具备 SELECT 权限（SELECT ANY DICTIONARY / SELECT_CATALOG_ROLE 或显式授权），
+// 无权限时 Oracle 返回 ORA-00942，采集失败写入 snapshot.Unavailable 由前端展示原因。
+
+const (
+	oracleSlowAvgThresholdUs = 1000000 // 慢查询判定阈值：平均执行耗时 ≥ 1 秒（elapsed_time 单位为微秒）
+	oracleSlowCacheTTL       = 30 * time.Second
+	oracleMinSampleInterval  = 2 * time.Second
+)
+
+// oracleSysstatRow v$sysstat 名称-值行（Oracle NUMBER 用字符串接收后解析，规避驱动类型差异）
+type oracleSysstatRow struct {
+	Name  string  `db:"name"`
+	Value *string `db:"value"`
+}
+
+// parseOracleStatInt 解析 Oracle 统计值字符串。
+// 驱动可能返回整数字符串，也可能返回科学计数法（如 "1.23e+07"），两种都兼容。
+func parseOracleStatInt(s string) int64 {
+	s = strings.TrimSpace(s)
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return n
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		return int64(f)
+	}
+	return 0
+}
+
+// oracleSysstatSample 记录某个连接上次采样的 v$sysstat 累计值与计算出的速率
+type oracleSysstatSample struct {
+	at           time.Time
+	executeCount int64
+	commits      int64
+	rollbacks    int64
+	qps          float64
+	tps          float64
+	hasRate      bool
+}
+
+// oracleSlowEntry 慢查询数量缓存条目（含失败原因，失败同样缓存避免高频重试）
+type oracleSlowEntry struct {
+	at     time.Time
+	count  int
+	reason string
+}
+
+var (
+	oracleSampleMu  sync.Mutex
+	oracleSamples   = map[string]*oracleSysstatSample{}
+	oracleSlowMu    sync.Mutex
+	oracleSlowCache = map[string]oracleSlowEntry{}
+)
+
+// collectOracleMetricsSnapshot 采集 Oracle 连接数、QPS、TPS、慢查询数与锁等待数。
+func collectOracleMetricsSnapshot(connId string, conn *sqlx.DB, snapshot *MetricsSnapshot) {
+	setUnavailable := func(key, reason string) {
+		if reason == "" {
+			return
+		}
+		if snapshot.Unavailable == nil {
+			snapshot.Unavailable = map[string]string{}
+		}
+		snapshot.Unavailable[key] = reason
+	}
+
+	// 连接数与活跃会话数
+	var sessions int
+	if err := conn.Get(&sessions, "SELECT COUNT(*) FROM v$session"); err != nil {
+		logger.Errorf("获取 Oracle 会话数失败: %v", err)
+		setUnavailable(unavailableConnections, oracleMetricErrReason("v$session", err))
+	} else {
+		snapshot.Connections = sessions
+		var activeSessions int
+		if err := conn.Get(&activeSessions, "SELECT COUNT(*) FROM v$session WHERE status='ACTIVE'"); err != nil {
+			logger.Errorf("获取 Oracle 活跃会话数失败: %v", err)
+		} else {
+			snapshot.ActiveConnections = activeSessions
+		}
+	}
+
+	// QPS / TPS：v$sysstat 累计值差分
+	collectOracleRateMetrics(connId, conn, snapshot, setUnavailable)
+
+	// 慢查询数量（平均耗时 ≥ 1 秒的 SQL 数）
+	if count, reason := oracleSlowQueryCount(connId, conn); reason != "" {
+		setUnavailable(unavailableSlowQueries, reason)
+	} else {
+		snapshot.SlowQueries = count
+	}
+
+	// 锁等待：存在阻塞会话的等待会话数
+	var lockWaits int
+	if err := conn.Get(&lockWaits, "SELECT COUNT(*) FROM v$session WHERE blocking_session IS NOT NULL"); err != nil {
+		logger.Errorf("获取 Oracle 锁等待数失败: %v", err)
+		setUnavailable(unavailableLockWaits, oracleMetricErrReason("v$session", err))
+	} else {
+		snapshot.LockWaits = lockWaits
+	}
+}
+
+// collectOracleRateMetrics 通过 v$sysstat 累计值差分计算 QPS / TPS。
+// 首次采样仅记录基线并提示等待第二次采样；短间隔并发请求（实时轮询 + 后台采集）复用上次速率。
+func collectOracleRateMetrics(connId string, conn *sqlx.DB, snapshot *MetricsSnapshot, setUnavailable func(key, reason string)) {
+	var rows []oracleSysstatRow
+	err := conn.Select(&rows, `SELECT name AS "name", value AS "value" FROM v$sysstat
+		WHERE LOWER(name) IN ('execute count', 'user commits', 'user rollbacks')`)
+	if err != nil {
+		logger.Errorf("获取 Oracle 系统统计失败 - connId=%s, err=%v", connId, err)
+		reason := oracleMetricErrReason("v$sysstat", err)
+		setUnavailable(unavailableQPS, reason)
+		setUnavailable(unavailableTPS, reason)
+		return
+	}
+
+	var executeCount, commits, rollbacks int64
+	for _, r := range rows {
+		if r.Value == nil {
+			continue
+		}
+		v := parseOracleStatInt(*r.Value)
+		switch strings.ToLower(r.Name) {
+		case "execute count":
+			executeCount = v
+		case "user commits":
+			commits = v
+		case "user rollbacks":
+			rollbacks = v
+		}
+	}
+
+	now := time.Now()
+	oracleSampleMu.Lock()
+	defer oracleSampleMu.Unlock()
+	prev := oracleSamples[connId]
+	if prev == nil {
+		oracleSamples[connId] = &oracleSysstatSample{
+			at:           now,
+			executeCount: executeCount,
+			commits:      commits,
+			rollbacks:    rollbacks,
+		}
+		setUnavailable(unavailableQPS, "等待第二次采样")
+		setUnavailable(unavailableTPS, "等待第二次采样")
+		return
+	}
+
+	elapsed := now.Sub(prev.at).Seconds()
+	if elapsed < oracleMinSampleInterval.Seconds() {
+		if prev.hasRate {
+			// 高频轮询间隔过短时复用上次速率，避免差分抖动
+			snapshot.QPS = prev.qps
+			snapshot.TPS = prev.tps
+			return
+		}
+		setUnavailable(unavailableQPS, "等待第二次采样")
+		setUnavailable(unavailableTPS, "等待第二次采样")
+		return
+	}
+
+	deltaExec := executeCount - prev.executeCount
+	deltaTx := (commits + rollbacks) - (prev.commits + prev.rollbacks)
+	// 实例重启后累计值归零，负差值按 0 处理
+	if deltaExec < 0 {
+		deltaExec = 0
+	}
+	if deltaTx < 0 {
+		deltaTx = 0
+	}
+	snapshot.QPS = float64(deltaExec) / elapsed
+	snapshot.TPS = float64(deltaTx) / elapsed
+	prev.at = now
+	prev.executeCount = executeCount
+	prev.commits = commits
+	prev.rollbacks = rollbacks
+	prev.qps = snapshot.QPS
+	prev.tps = snapshot.TPS
+	prev.hasRate = true
+}
+
+// oracleSlowQueryCount 统计共享池中平均执行耗时 ≥ 1 秒的 SQL 数量。
+// 查询 v$sql 全视图成本较高，结果（含失败原因）缓存 30 秒。
+func oracleSlowQueryCount(connId string, conn *sqlx.DB) (int, string) {
+	oracleSlowMu.Lock()
+	if entry, ok := oracleSlowCache[connId]; ok && time.Since(entry.at) < oracleSlowCacheTTL {
+		oracleSlowMu.Unlock()
+		return entry.count, entry.reason
+	}
+	oracleSlowMu.Unlock()
+
+	var count int
+	// 阈值常量内联（非绑定参数），避免 go-ora 绑定参数兼容问题
+	query := fmt.Sprintf(`SELECT COUNT(*) FROM v$sql WHERE executions > 0 AND elapsed_time >= %d * executions`, oracleSlowAvgThresholdUs)
+	err := conn.Get(&count, query)
+	reason := ""
+	if err != nil {
+		logger.Errorf("获取 Oracle 慢查询数量失败 - connId=%s, err=%v", connId, err)
+		reason = oracleMetricErrReason("v$sql", err)
+		count = 0
+	}
+
+	oracleSlowMu.Lock()
+	oracleSlowCache[connId] = oracleSlowEntry{at: time.Now(), count: count, reason: reason}
+	oracleSlowMu.Unlock()
+	return count, reason
 }
 
 // bufferPoolStats 缓冲池统计结果，供 GetResources 与后台采集器复用。
@@ -204,12 +460,18 @@ type bufferPoolStats struct {
 	RowsInserted int64
 	RowsUpdated  int64
 	RowsDeleted  int64
+	// Reason 非空表示当前无法采集缓冲池指标（仅 Oracle 查询失败/数据未就绪时填充）
+	Reason string
 }
 
-// collectBufferPoolStats 采集 InnoDB 缓冲池大小/使用/命中率与行操作计数（仅 MySQL/MariaDB）。
+// collectBufferPoolStats 采集缓冲池大小/使用/命中率与行操作计数。
+// MySQL/MariaDB：SHOW GLOBAL STATUS；Oracle：v$sysstat 计算数据块缓存命中率。
 // 抽取自 GetResources，供 HTTP 接口与后台采集器复用；查询失败返回零值结构并记录日志。
 func collectBufferPoolStats(conn *sqlx.DB, dbType string) bufferPoolStats {
 	var s bufferPoolStats
+	if dbType == "oracle" {
+		return collectOracleBufferPoolStats(conn)
+	}
 	if dbType != "mysql" && dbType != "mariadb" {
 		return s
 	}
@@ -252,6 +514,48 @@ func collectBufferPoolStats(conn *sqlx.DB, dbType string) bufferPoolStats {
 	return s
 }
 
+// collectOracleBufferPoolStats 通过 v$sysstat 计算 Oracle 数据块缓存命中率：
+// 命中率 = (1 - physical reads / (db block gets + consistent gets)) * 100
+func collectOracleBufferPoolStats(conn *sqlx.DB) bufferPoolStats {
+	var s bufferPoolStats
+	var rows []oracleSysstatRow
+	err := conn.Select(&rows, `SELECT name AS "name", value AS "value" FROM v$sysstat
+		WHERE LOWER(name) IN ('db block gets', 'consistent gets', 'physical reads')`)
+	if err != nil {
+		logger.Errorf("获取 Oracle 缓冲池统计失败: %v", err)
+		s.Reason = oracleMetricErrReason("v$sysstat", err)
+		return s
+	}
+	var dbBlockGets, consistentGets, physicalReads int64
+	for _, r := range rows {
+		if r.Value == nil {
+			continue
+		}
+		v := parseOracleStatInt(*r.Value)
+		switch strings.ToLower(r.Name) {
+		case "db block gets":
+			dbBlockGets = v
+		case "consistent gets":
+			consistentGets = v
+		case "physical reads":
+			physicalReads = v
+		}
+	}
+	total := dbBlockGets + consistentGets
+	if total <= 0 {
+		s.Reason = "暂无缓冲池统计数据"
+		return s
+	}
+	rate := (1 - float64(physicalReads)/float64(total)) * 100
+	if rate < 0 {
+		rate = 0
+	} else if rate > 100 {
+		rate = 100
+	}
+	s.HitRate = rate
+	return s
+}
+
 // GetMetrics 返回当前数据库的核心监控指标快照，并异步持久化到 t_monitor_metric。
 func GetMetrics(w http.ResponseWriter, r *http.Request) {
 	connId := appctx.GetConnID(r)
@@ -260,11 +564,11 @@ func GetMetrics(w http.ResponseWriter, r *http.Request) {
 	conn := conn.GetConn(connId, authorization)
 	dbType := conn.DriverName()
 
-	snapshot := collectMetricsSnapshot(conn, dbType)
+	snapshot := collectMetricsSnapshot(connId, conn, dbType)
 
 	// 异步将指标持久化到 t_monitor_metric 表，不阻塞 API 响应
 	// 历史趋势查询走 GetMetricHistory（从 DB 读取），无需再维护内存缓存
-	persistMetrics(connId, snapshot, dbType)
+	persistMetrics(connId, snapshot)
 
 	response.WriteOK(w, snapshot)
 }
@@ -336,13 +640,18 @@ func GetResources(w http.ResponseWriter, r *http.Request) {
 			conn.Get(&tables, "SELECT COUNT(*) FROM user_tables")
 			snapshot.TableCount = tables
 		}
+		bp := collectBufferPoolStats(conn, dbType)
+		snapshot.BufferPoolHitRate = bp.HitRate
+		if bp.Reason != "" {
+			snapshot.Unavailable = map[string]string{unavailableBufferPoolHitRate: bp.Reason}
+		}
 	}
 
 	var memStats runtime.MemStats
 	runtime.ReadMemStats(&memStats)
 
-	// 异步持久化缓冲池命中率指标（仅 MySQL/MariaDB 有此指标）
-	if dbType == "mysql" || dbType == "mariadb" {
+	// 异步持久化缓冲池命中率指标（MySQL/MariaDB/Oracle）；采集不可用时跳过写入
+	if (dbType == "mysql" || dbType == "mariadb" || dbType == "oracle") && snapshot.Unavailable[unavailableBufferPoolHitRate] == "" {
 		persistSingleMetric(connId, MetricBufferPoolHitRate, snapshot.BufferPoolHitRate)
 	}
 
@@ -433,36 +742,6 @@ func processListErrMessage(err error) string {
 	default:
 		return "获取进程列表失败，请查看服务端日志排查（已记录连接与错误详情）"
 	}
-}
-
-func GetServerVariables(w http.ResponseWriter, r *http.Request) {
-	connId := appctx.GetConnID(r)
-
-	authorization := appctx.GetAuthorization(r)
-	conn := conn.GetConn(connId, authorization)
-	dbType := conn.DriverName()
-
-	variables := make(map[string]string)
-
-	if dbType == "mysql" || dbType == "mariadb" {
-		type varRow struct {
-			Name  string `db:"Variable_name"`
-			Value string `db:"Value"`
-		}
-		keyVars := []string{"max_connections", "innodb_buffer_pool_size", "version", "character_set_server", "collation_server"}
-
-		for _, key := range keyVars {
-			var v varRow
-			err := conn.Get(&v, "SHOW GLOBAL VARIABLES WHERE Variable_name=?", key)
-			if err == nil {
-				variables[key] = v.Value
-			}
-		}
-	}
-
-	response.WriteOK(w, map[string]any{
-		"variables": variables,
-	})
 }
 
 // ===== 完整服务器变量 / 状态指标（带方言适配 + 版本检测） =====
@@ -606,20 +885,29 @@ func GetAllServerVariables(w http.ResponseWriter, r *http.Request) {
 	case "oracle":
 		result.Supported = true
 		type varRow struct {
-			Name  string `db:"name"`
-			Value string `db:"value"`
+			Name string `db:"name"`
+			// v$parameter.value 可为 NULL（如未设置的 db_domain/remote_listener，
+			// 或 12c+ 某些参数在当前容器下无值），直接扫入 string 会报 Scan error
+			Value *string `db:"value"`
 		}
 		var rows []varRow
 		// v$parameter 包含所有初始化参数（10g+），按名称排序便于前端展示。
 		// Oracle 未加引号的列名会以大写返回（NAME/VALUE），而 sqlx 列名匹配区分大小写，
 		// 故用带引号的小写别名与结构体 db tag 对齐。
 		if err := conn.Select(&rows, `SELECT name AS "name", value AS "value" FROM v$parameter ORDER BY name`); err != nil {
-			logger.Errorf("获取 Oracle 参数失败: %v", err)
-			response.WriteErr(w, 200, 500, "获取 Oracle 参数失败: "+err.Error())
-			return
+			logger.Errorf("获取 Oracle 参数失败 - connId=%s, err=%v", connId, err)
+			// v$parameter 为 SYS 固定视图：普通账号无 SELECT 权限时 Oracle 返回 ORA-00942。
+			// 不返回 500 阻断页面，降级为"无法查看"并给出授权提示；dbType/version 仍回传供前端识别。
+			result.Supported = false
+			result.UnsupportedMessage = oracleViewErrMessage("v$parameter", err)
+			break
 		}
 		for _, r := range rows {
-			result.Items = append(result.Items, VarInfo{Name: r.Name, Value: r.Value})
+			val := ""
+			if r.Value != nil {
+				val = *r.Value
+			}
+			result.Items = append(result.Items, VarInfo{Name: r.Name, Value: val})
 		}
 	default:
 		result.Supported = false
@@ -677,9 +965,11 @@ func GetAllServerStatus(w http.ResponseWriter, r *http.Request) {
 		// v$sysstat 包含所有系统统计信息（10g+），按名称排序便于前端展示。
 		// 同 v$parameter：用小写别名规避 Oracle 大写列名与 sqlx 大小写敏感匹配冲突。
 		if err := conn.Select(&rows, `SELECT name AS "name", value AS "value" FROM v$sysstat ORDER BY name`); err != nil {
-			logger.Errorf("获取 Oracle 状态指标失败: %v", err)
-			response.WriteErr(w, 200, 500, "获取 Oracle 状态指标失败: "+err.Error())
-			return
+			logger.Errorf("获取 Oracle 状态指标失败 - connId=%s, err=%v", connId, err)
+			// 同 v$parameter：无权限时 Oracle 返回 ORA-00942，降级返回提示而非 500
+			result.Supported = false
+			result.UnsupportedMessage = oracleViewErrMessage("v$sysstat", err)
+			break
 		}
 		for _, r := range rows {
 			result.Items = append(result.Items, VarInfo{Name: r.Name, Value: r.Value})
@@ -693,41 +983,7 @@ func GetAllServerStatus(w http.ResponseWriter, r *http.Request) {
 	response.WriteOK(w, result)
 }
 
-// ===== 增强监控：InnoDB 状态 / 锁 / 慢查询 / 表统计 =====
-
-// InnoDBStatusResult InnoDB 引擎状态返回结构
-type InnoDBStatusResult struct {
-	Status    string `json:"status"`
-	Supported bool   `json:"supported"`
-}
-
-// GetInnodbStatus 返回 InnoDB 引擎状态文本（SHOW ENGINE INNODB STATUS），仅 MySQL/MariaDB 支持。
-func GetInnodbStatus(w http.ResponseWriter, r *http.Request) {
-	connId := appctx.GetConnID(r)
-	authorization := appctx.GetAuthorization(r)
-	conn := conn.GetConn(connId, authorization)
-	dbType := conn.DriverName()
-
-	result := InnoDBStatusResult{}
-	if dbType == "mysql" || dbType == "mariadb" {
-		result.Supported = true
-		// SHOW ENGINE INNODB STATUS 需要 PROCESS 权限；失败仅记录日志，返回空文本。
-		// 结果列为 Type/Name/Status（由服务端决定，可能存在扩展列），按列名解析而非 StructScan。
-		rows, err := conn.Queryx("SHOW ENGINE INNODB STATUS")
-		if err != nil {
-			logger.Errorf("获取 InnoDB 引擎状态失败（可能缺少 PROCESS 权限） - connId=%s, dbType=%s, err=%v", connId, dbType, err)
-		} else {
-			status, columns, scanErr := parseInnodbStatusRows(rows)
-			rows.Close()
-			if scanErr != nil {
-				logger.Errorf("解析 InnoDB 引擎状态失败 - connId=%s, dbType=%s, columns=%v, err=%v", connId, dbType, columns, scanErr)
-			} else {
-				result.Status = status
-			}
-		}
-	}
-	response.WriteOK(w, result)
-}
+// ===== 增强监控：锁等待 / 慢查询 =====
 
 // LockInfo 锁与事务等待信息（统一字段，跨数据库通用）
 type LockInfo struct {
@@ -749,6 +1005,7 @@ func GetLocks(w http.ResponseWriter, r *http.Request) {
 	dbType := conn.DriverName()
 
 	locks := make([]LockInfo, 0)
+	reason := ""
 
 	if dbType == "mysql" || dbType == "mariadb" {
 		// 阻塞映射：requesting_trx_id -> blocking_trx_id（best-effort，表缺失则忽略）
@@ -778,6 +1035,7 @@ func GetLocks(w http.ResponseWriter, r *http.Request) {
 			ORDER BY trx_wait_started`)
 		if err != nil {
 			logger.Errorf("获取锁等待事务失败: %v", err)
+			reason = "查询 information_schema.INNODB_TRX 失败，请确认当前账号具备查询权限"
 		} else {
 			for _, r := range rows {
 				q := ""
@@ -811,6 +1069,7 @@ func GetLocks(w http.ResponseWriter, r *http.Request) {
 			ORDER BY seconds_in_wait DESC`)
 		if err != nil {
 			logger.Errorf("获取 Oracle 阻塞会话失败: %v", err)
+			reason = oracleMetricErrReason("v$session", err)
 		} else {
 			for _, r := range rows {
 				evt := ""
@@ -836,25 +1095,44 @@ func GetLocks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	response.WriteOK(w, map[string]any{
+	result := map[string]any{
 		"locks":     locks,
 		"count":     len(locks),
 		"supported": dbType == "mysql" || dbType == "mariadb" || dbType == "oracle",
-	})
+	}
+	if reason != "" {
+		result["reason"] = reason
+	}
+	response.WriteOK(w, result)
 }
 
-// SlowQueryInfo 慢查询统计信息
+// SlowQueryInfo 慢查询明细。
+// MySQL 取自 performance_schema.events_statements_summary_by_digest，
+// Oracle 取自 v$sql；不适用的可选字段为空/0 并在 JSON 中省略。
 type SlowQueryInfo struct {
 	DigestText   string  `json:"digestText"`
 	AvgMs        float64 `json:"avgMs"`
+	TotalMs      float64 `json:"totalMs,omitempty"`
+	CpuMs        float64 `json:"cpuMs,omitempty"`
 	ExecCount    int64   `json:"execCount"`
 	RowsExamined int64   `json:"rowsExamined"`
-	LastSeen     string  `json:"lastSeen"`
+	RowsSent     int64   `json:"rowsSent,omitempty"`
+	RowsAffected int64   `json:"rowsAffected,omitempty"`
+	NoIndexUsed  int64   `json:"noIndexUsed,omitempty"`
+	BufferGets   int64   `json:"bufferGets,omitempty"`
+	DiskReads    int64   `json:"diskReads,omitempty"`
+	FirstSeen    string  `json:"firstSeen,omitempty"`
+	LastSeen     string  `json:"lastSeen,omitempty"`
+	SQLID        string  `json:"sqlId,omitempty"`
+	SchemaName   string  `json:"schemaName,omitempty"`
+	Module       string  `json:"module,omitempty"`
 }
 
-// GetSlowQueries 返回按平均耗时排序的慢查询列表。
-// MySQL: performance_schema.events_statements_summary_by_digest（AVG_TIMER_WAIT 单位皮秒，转 ms）；
-// Oracle: v$sql（elapsed_time 单位微秒，转 ms）；SQLite: 不支持，返回空。
+// GetSlowQueries 返回按平均耗时排序的慢查询明细分页结果。
+// MySQL: performance_schema.events_statements_summary_by_digest（TIMER_WAIT 单位皮秒，转 ms）；
+// Oracle: v$sql（elapsed_time/cpu_time 单位微秒，平均耗时 = elapsed_time/executions）；
+// SQLite: 不支持，返回空。
+// 支持 page/pageSize 分页、keyword（SQL 文本模糊匹配）、startTime/endTime（按最后出现时间筛选）。
 func GetSlowQueries(w http.ResponseWriter, r *http.Request) {
 	connId := appctx.GetConnID(r)
 	authorization := appctx.GetAuthorization(r)
@@ -865,8 +1143,27 @@ func GetSlowQueries(w http.ResponseWriter, r *http.Request) {
 	}
 	dbType := dbConn.DriverName()
 
-	limit := parseLimit(httpx.Query(r, "limit"), 20)
+	// 分页参数：pageSize 缺省时兼容旧调用方传入的 limit
+	pageSize := 20
+	if v := httpx.Query(r, "pageSize"); v != "" {
+		pageSize = parseLimit(v, 20)
+	} else if v := httpx.Query(r, "limit"); v != "" {
+		pageSize = parseLimit(v, 20)
+	}
+	page := 1
+	if v := httpx.Query(r, "page"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			page = n
+		}
+	}
+	offset := (page - 1) * pageSize
+
+	keyword := strings.TrimSpace(httpx.Query(r, "keyword"))
+	startTime := normalizeSlowQueryTime(httpx.Query(r, "startTime"), false)
+	endTime := normalizeSlowQueryTime(httpx.Query(r, "endTime"), true)
+
 	queries := make([]SlowQueryInfo, 0)
+	total := 0
 	supported := false
 	reason := ""
 
@@ -884,32 +1181,72 @@ func GetSlowQueries(w http.ResponseWriter, r *http.Request) {
 			type slowRow struct {
 				DigestText      string  `db:"DIGEST_TEXT"`
 				AvgTimerWait    int64   `db:"AVG_TIMER_WAIT"`
+				SumTimerWait    int64   `db:"SUM_TIMER_WAIT"`
 				CountStar       int64   `db:"COUNT_STAR"`
 				SumRowsExamined int64   `db:"SUM_ROWS_EXAMINED"`
+				SumRowsSent     int64   `db:"SUM_ROWS_SENT"`
+				SumRowsAffected int64   `db:"SUM_ROWS_AFFECTED"`
+				SumNoIndexUsed  int64   `db:"SUM_NO_INDEX_USED"`
+				FirstSeen       *string `db:"FIRST_SEEN"`
 				LastSeen        *string `db:"LAST_SEEN"`
 			}
+			where := []string{"DIGEST_TEXT IS NOT NULL"}
+			args := make([]any, 0, 4)
+			if keyword != "" {
+				// LOCATE 子串匹配，大小写不敏感，且无需处理 LIKE 通配符转义
+				where = append(where, "LOCATE(LOWER(?), LOWER(DIGEST_TEXT)) > 0")
+				args = append(args, keyword)
+			}
+			if startTime != "" {
+				where = append(where, "LAST_SEEN >= ?")
+				args = append(args, startTime)
+			}
+			if endTime != "" {
+				where = append(where, "LAST_SEEN <= ?")
+				args = append(args, endTime)
+			}
+			whereSQL := strings.Join(where, " AND ")
+
 			var rows []slowRow
-			err := dbConn.Select(&rows, `SELECT DIGEST_TEXT, AVG_TIMER_WAIT, COUNT_STAR, SUM_ROWS_EXAMINED, LAST_SEEN
-				FROM performance_schema.events_statements_summary_by_digest
-				WHERE DIGEST_TEXT IS NOT NULL
-				ORDER BY AVG_TIMER_WAIT DESC
-				LIMIT ?`, limit)
+			err := dbConn.Get(&total, "SELECT COUNT(*) FROM performance_schema.events_statements_summary_by_digest WHERE "+whereSQL, args...)
 			if err != nil {
+				total = 0
 				reason = "查询 performance_schema.events_statements_summary_by_digest 失败"
-				logger.Errorf("获取慢查询摘要失败: %v", err)
+				logger.Errorf("统计慢查询摘要失败: %v", err)
 			} else {
-				for _, r := range rows {
-					last := ""
-					if r.LastSeen != nil {
-						last = *r.LastSeen
+				pageArgs := append(append([]any{}, args...), pageSize, offset)
+				err = dbConn.Select(&rows, `SELECT DIGEST_TEXT, AVG_TIMER_WAIT, SUM_TIMER_WAIT, COUNT_STAR,
+					SUM_ROWS_EXAMINED, SUM_ROWS_SENT, SUM_ROWS_AFFECTED, SUM_NO_INDEX_USED, FIRST_SEEN, LAST_SEEN
+					FROM performance_schema.events_statements_summary_by_digest
+					WHERE `+whereSQL+`
+					ORDER BY AVG_TIMER_WAIT DESC
+					LIMIT ? OFFSET ?`, pageArgs...)
+				if err != nil {
+					total = 0
+					reason = "查询 performance_schema.events_statements_summary_by_digest 失败"
+					logger.Errorf("获取慢查询摘要失败: %v", err)
+				} else {
+					for _, r := range rows {
+						first, last := "", ""
+						if r.FirstSeen != nil {
+							first = *r.FirstSeen
+						}
+						if r.LastSeen != nil {
+							last = *r.LastSeen
+						}
+						queries = append(queries, SlowQueryInfo{
+							DigestText:   r.DigestText,
+							AvgMs:        float64(r.AvgTimerWait) / 1e9, // 皮秒 → 毫秒
+							TotalMs:      float64(r.SumTimerWait) / 1e9, // 皮秒 → 毫秒
+							ExecCount:    r.CountStar,
+							RowsExamined: r.SumRowsExamined,
+							RowsSent:     r.SumRowsSent,
+							RowsAffected: r.SumRowsAffected,
+							NoIndexUsed:  r.SumNoIndexUsed,
+							FirstSeen:    first,
+							LastSeen:     last,
+						})
 					}
-					queries = append(queries, SlowQueryInfo{
-						DigestText:   r.DigestText,
-						AvgMs:        float64(r.AvgTimerWait) / 1e9, // 皮秒 → 毫秒
-						ExecCount:    r.CountStar,
-						RowsExamined: r.SumRowsExamined,
-						LastSeen:     last,
-					})
 				}
 			}
 		}
@@ -919,30 +1256,94 @@ func GetSlowQueries(w http.ResponseWriter, r *http.Request) {
 			SQLID       string  `db:"sql_id"`
 			SQLText     *string `db:"sql_text"`
 			ElapsedTime int64   `db:"elapsed_time"`
+			CPUTime     int64   `db:"cpu_time"`
 			Executions  int64   `db:"executions"`
+			RowsSent    int64   `db:"rows_sent"`
+			DiskReads   int64   `db:"disk_reads"`
+			BufferGets  int64   `db:"buffer_gets"`
+			FirstSeen   *string `db:"first_seen"`
+			LastSeen    *string `db:"last_seen"`
+			SchemaName  *string `db:"schema_name"`
+			Module      *string `db:"module"`
+			RN          int64   `db:"rn"`
 		}
+		conds := []string{"executions > 0"}
+		// 关键字与时间已校验/转义，offset/pageSize 为已钳制整数，内联安全；go-ora 占位符约定不一，避免 bind 参数
+		if keyword != "" {
+			conds = append(conds, fmt.Sprintf("INSTR(LOWER(sql_text), LOWER('%s')) > 0", escapeOracleStringLiteral(keyword)))
+		}
+		if startTime != "" {
+			conds = append(conds, fmt.Sprintf("last_active_time >= TO_DATE('%s', 'YYYY-MM-DD HH24:MI:SS')", startTime))
+		}
+		if endTime != "" {
+			conds = append(conds, fmt.Sprintf("last_active_time <= TO_DATE('%s', 'YYYY-MM-DD HH24:MI:SS')", endTime))
+		}
+		condSQL := strings.Join(conds, " AND ")
+
 		var rows []sqlRow
-		// limit 已在 parseLimit 钳制为 [1,100] 整数，内联安全；go-ora 占位符约定不一，避免 bind 参数
-		// Oracle 列名大写，用小写别名匹配结构体 db tag
-		err := dbConn.Select(&rows, fmt.Sprintf(`SELECT * FROM (
-			SELECT sql_id AS "sql_id", sql_text AS "sql_text", elapsed_time AS "elapsed_time", executions AS "executions"
-			FROM v$sql ORDER BY elapsed_time DESC
-		) WHERE ROWNUM <= %d`, limit))
+		err := dbConn.Get(&total, "SELECT COUNT(*) FROM v$sql WHERE "+condSQL)
 		if err != nil {
-			reason = "查询 v$sql 失败"
-			logger.Errorf("获取 Oracle 慢查询失败: %v", err)
+			total = 0
+			reason = oracleMetricErrReason("v$sql", err)
+			logger.Errorf("统计 Oracle 慢查询失败: %v", err)
 		} else {
-			for _, r := range rows {
-				txt := ""
-				if r.SQLText != nil {
-					txt = *r.SQLText
+			// 两层 ROWNUM 嵌套实现分页（兼容 Oracle 11g），Oracle 列名大写，用小写别名匹配结构体 db tag
+			err = dbConn.Select(&rows, fmt.Sprintf(`SELECT * FROM (
+				SELECT page_q.*, ROWNUM AS "rn" FROM (
+					SELECT sql_id AS "sql_id", sql_text AS "sql_text", elapsed_time AS "elapsed_time",
+						cpu_time AS "cpu_time", executions AS "executions", rows_processed AS "rows_sent",
+						disk_reads AS "disk_reads", buffer_gets AS "buffer_gets",
+						first_load_time AS "first_seen",
+						TO_CHAR(last_active_time, 'YYYY-MM-DD HH24:MI:SS') AS "last_seen",
+						parsing_schema_name AS "schema_name", module AS "module"
+					FROM v$sql
+					WHERE %s
+					ORDER BY elapsed_time / executions DESC
+				) page_q WHERE ROWNUM <= %d
+			) WHERE "rn" > %d`, condSQL, offset+pageSize, offset))
+			if err != nil {
+				total = 0
+				reason = oracleMetricErrReason("v$sql", err)
+				logger.Errorf("获取 Oracle 慢查询失败: %v", err)
+			} else {
+				for _, r := range rows {
+					txt := ""
+					if r.SQLText != nil {
+						txt = *r.SQLText
+					}
+					first, last, schemaName, module := "", "", "", ""
+					if r.FirstSeen != nil {
+						first = *r.FirstSeen
+					}
+					if r.LastSeen != nil {
+						last = *r.LastSeen
+					}
+					if r.SchemaName != nil {
+						schemaName = *r.SchemaName
+					}
+					if r.Module != nil {
+						module = *r.Module
+					}
+					avgUs := int64(0)
+					if r.Executions > 0 {
+						avgUs = r.ElapsedTime / r.Executions
+					}
+					queries = append(queries, SlowQueryInfo{
+						DigestText: txt,
+						AvgMs:      float64(avgUs) / 1000,         // 微秒 → 毫秒（平均耗时）
+						TotalMs:    float64(r.ElapsedTime) / 1000, // 微秒 → 毫秒（累计耗时）
+						CpuMs:      float64(r.CPUTime) / 1000,     // 微秒 → 毫秒
+						ExecCount:  r.Executions,
+						RowsSent:   r.RowsSent,
+						DiskReads:  r.DiskReads,
+						BufferGets: r.BufferGets,
+						FirstSeen:  first,
+						LastSeen:   last,
+						SQLID:      r.SQLID,
+						SchemaName: schemaName,
+						Module:     module,
+					})
 				}
-				queries = append(queries, SlowQueryInfo{
-					DigestText: txt,
-					AvgMs:      float64(r.ElapsedTime) / 1000, // 微秒 → 毫秒
-					ExecCount:  r.Executions,
-					LastSeen:   r.SQLID,
-				})
 			}
 		}
 	}
@@ -950,108 +1351,15 @@ func GetSlowQueries(w http.ResponseWriter, r *http.Request) {
 	result := map[string]any{
 		"queries":   queries,
 		"count":     len(queries),
+		"total":     total,
+		"page":      page,
+		"pageSize":  pageSize,
 		"supported": supported,
 	}
 	if reason != "" {
 		result["reason"] = reason
 	}
 	response.WriteOK(w, result)
-}
-
-// TopTableInfo 表统计信息
-type TopTableInfo struct {
-	TableName string `json:"tableName"`
-	Engine    string `json:"engine"`
-	TableRows int64  `json:"tableRows"`
-	DataSize  int64  `json:"dataSize"`
-	IndexSize int64  `json:"indexSize"`
-	DataFree  int64  `json:"dataFree"`
-}
-
-// GetTopTables 返回按总大小排序的 TOP N 表统计。
-// MySQL/MariaDB: information_schema.TABLES（按 DATA_LENGTH+INDEX_LENGTH DESC）；
-// Oracle: user_segments（按 bytes DESC）；SQLite: 不支持，返回空。
-func GetTopTables(w http.ResponseWriter, r *http.Request) {
-	connId := appctx.GetConnID(r)
-	authorization := appctx.GetAuthorization(r)
-	conn := conn.GetConn(connId, authorization)
-	dbType := conn.DriverName()
-
-	schema := httpx.Query(r, "schema")
-	limit := parseLimit(httpx.Query(r, "limit"), 20)
-	tables := make([]TopTableInfo, 0)
-
-	if dbType == "mysql" || dbType == "mariadb" {
-		type tblRow struct {
-			TableName   string  `db:"TABLE_NAME"`
-			Engine      *string `db:"ENGINE"`
-			TableRows   int64   `db:"TABLE_ROWS"`
-			DataLength  int64   `db:"DATA_LENGTH"`
-			IndexLength int64   `db:"INDEX_LENGTH"`
-			DataFree    int64   `db:"DATA_FREE"`
-		}
-		var rows []tblRow
-		var err error
-		if schema != "" {
-			err = conn.Select(&rows, `SELECT TABLE_NAME, ENGINE, TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH, DATA_FREE
-				FROM information_schema.TABLES
-				WHERE TABLE_SCHEMA = ?
-				ORDER BY (DATA_LENGTH + INDEX_LENGTH) DESC
-				LIMIT ?`, schema, limit)
-		} else {
-			// 未指定 schema：排除系统库
-			err = conn.Select(&rows, `SELECT TABLE_NAME, ENGINE, TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH, DATA_FREE
-				FROM information_schema.TABLES
-				WHERE TABLE_SCHEMA NOT IN ('information_schema','mysql','performance_schema','sys')
-				ORDER BY (DATA_LENGTH + INDEX_LENGTH) DESC
-				LIMIT ?`, limit)
-		}
-		if err != nil {
-			logger.Errorf("获取表统计失败: %v", err)
-		} else {
-			for _, r := range rows {
-				eng := ""
-				if r.Engine != nil {
-					eng = *r.Engine
-				}
-				tables = append(tables, TopTableInfo{
-					TableName: r.TableName,
-					Engine:    eng,
-					TableRows: r.TableRows,
-					DataSize:  r.DataLength,
-					IndexSize: r.IndexLength,
-					DataFree:  r.DataFree,
-				})
-			}
-		}
-	} else if dbType == "oracle" {
-		type segRow struct {
-			SegmentName string `db:"segment_name"`
-			Bytes       int64  `db:"bytes"`
-		}
-		var rows []segRow
-		// limit 已钳制为 [1,100] 整数，内联安全；Oracle 列名大写，用小写别名匹配结构体 db tag
-		err := conn.Select(&rows, fmt.Sprintf(`SELECT * FROM (
-			SELECT segment_name AS "segment_name", bytes AS "bytes" FROM user_segments ORDER BY bytes DESC
-		) WHERE ROWNUM <= %d`, limit))
-		if err != nil {
-			logger.Errorf("获取 Oracle 表段统计失败: %v", err)
-		} else {
-			for _, r := range rows {
-				tables = append(tables, TopTableInfo{
-					TableName: r.SegmentName,
-					Engine:    "ORACLE",
-					DataSize:  r.Bytes,
-				})
-			}
-		}
-	}
-
-	response.WriteOK(w, map[string]any{
-		"tables":    tables,
-		"count":     len(tables),
-		"supported": dbType == "mysql" || dbType == "mariadb" || dbType == "oracle",
-	})
 }
 
 // parseLimit 解析 limit 查询参数，默认 def，钳制到 [1, 100]。
@@ -1069,6 +1377,29 @@ func parseLimit(s string, def int) int {
 	return n
 }
 
+// normalizeSlowQueryTime 校验并规范化慢查询时间范围参数（支持 YYYY-MM-DD HH:mm:ss 与 YYYY-MM-DD），非法返回空串。
+func normalizeSlowQueryTime(s string, endOfDay bool) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if t, err := time.ParseInLocation("2006-01-02 15:04:05", s, time.Local); err == nil {
+		return t.Format("2006-01-02 15:04:05")
+	}
+	if t, err := time.ParseInLocation("2006-01-02", s, time.Local); err == nil {
+		if endOfDay {
+			t = t.Add(24*time.Hour - time.Second)
+		}
+		return t.Format("2006-01-02 15:04:05")
+	}
+	return ""
+}
+
+// escapeOracleStringLiteral 转义内联到 Oracle SQL 字符串字面量中的单引号。
+func escapeOracleStringLiteral(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
+}
+
 func parseStrToInt(s string) int {
 	var n int
 	fmt.Sscanf(s, "%d", &n)
@@ -1080,35 +1411,30 @@ func parseStrToInt(s string) int {
 // persistMetrics 异步将指标快照批量写入 t_monitor_metric 表。
 // 使用 safego.GoWithName 异步执行，写入失败不影响监控 API 的正常响应。
 // connId 为空或管理库未初始化时直接跳过。
-func persistMetrics(connId string, snapshot MetricsSnapshot, dbType string) {
+// 采集不可用的指标（Unavailable 中登记）跳过写入，避免历史趋势图出现误导性的 0 值折线。
+func persistMetrics(connId string, snapshot MetricsSnapshot) {
 	if dbaccess.Get() == nil || connId == "" {
 		return
 	}
 	// 采集时间统一取当前时刻，保证一次快照的多个指标时间一致
 	collectedAt := time.Now()
 	metrics := []struct {
-		name  string
+		key   string // snapshot.Unavailable 的键
+		name  string // t_monitor_metric.metric_name
 		value float64
 	}{
-		{MetricQPS, snapshot.QPS},
-		{MetricTPS, snapshot.TPS},
-		{MetricConnections, float64(snapshot.Connections)},
-		{MetricSlowQueries, float64(snapshot.SlowQueries)},
-		{MetricLockWaits, float64(snapshot.LockWaits)},
-	}
-	// Oracle 仅采集到 connections/activeConnections，其余指标为零值；
-	// 跳过零值写入避免历史趋势图显示误导性的全 0 折线
-	if dbType == "oracle" {
-		metrics = []struct {
-			name  string
-			value float64
-		}{
-			{MetricConnections, float64(snapshot.Connections)},
-		}
+		{unavailableQPS, MetricQPS, snapshot.QPS},
+		{unavailableTPS, MetricTPS, snapshot.TPS},
+		{unavailableConnections, MetricConnections, float64(snapshot.Connections)},
+		{unavailableSlowQueries, MetricSlowQueries, float64(snapshot.SlowQueries)},
+		{unavailableLockWaits, MetricLockWaits, float64(snapshot.LockWaits)},
 	}
 	safego.GoWithName("monitor-metric-write", func() {
 		insertSQL := `INSERT INTO t_monitor_metric (conn_id, metric_name, metric_value, collected_at) VALUES (?, ?, ?, ?)`
 		for _, m := range metrics {
+			if snapshot.Unavailable[m.key] != "" {
+				continue
+			}
 			if err := execWithRetry(insertSQL, connId, m.name, m.value, collectedAt); err != nil {
 				// 表不存在时静默跳过（尚未执行初始化脚本），其他错误记录日志
 				if !dberr.IsTableNotExist(err) {
@@ -1393,10 +1719,12 @@ func collectOneConnMetrics(connId, dbType string) {
 	if db == nil {
 		return
 	}
-	persistMetrics(connId, collectMetricsSnapshot(db, dbType), dbType)
-	if dbType == "mysql" || dbType == "mariadb" {
+	persistMetrics(connId, collectMetricsSnapshot(connId, db, dbType))
+	if dbType == "mysql" || dbType == "mariadb" || dbType == "oracle" {
 		bp := collectBufferPoolStats(db, dbType)
-		persistSingleMetric(connId, MetricBufferPoolHitRate, bp.HitRate)
+		if bp.Reason == "" {
+			persistSingleMetric(connId, MetricBufferPoolHitRate, bp.HitRate)
+		}
 	}
 	// 采集成功则解除冷却，尽快恢复该连接的指标记录
 	connFailMu.Lock()
