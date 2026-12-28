@@ -127,7 +127,7 @@ The Web edition targets team collaboration and multi-user permission control; th
 
 | Dimension | Web edition (team default) | Desktop edition (personal / offline) |
 | --- | --- | --- |
-| Access | Browser over HTTP / HTTPS | Wails v3 native window, double-click to run |
+| Access | Browser (TLS terminated by a front nginx in production) | Wails v3 native window, double-click to run |
 | Users & permissions | Password / fingerprint · face / third-party token; four-level RBAC | No login; local mode with full permissions |
 | Connections & audit | Centrally managed, team-shared connections; full audit trail | Connections stored in local SQLite; single local user |
 | Management database | MySQL / MariaDB / SQLite | SQLite (pure Go, zero external dependencies) |
@@ -149,7 +149,7 @@ The Web edition targets team collaboration and multi-user permission control; th
 - PermissionAgent independently reviews every data operation against connection → schema → table → column permissions
 - Risky write operations are interrupted for approval: SQL and original parameters are held by the server, the frontend can only confirm or cancel and cannot alter SQL; multiple risky statements can be selected individually
 - Logins, AI conversations, SQL executions, and write approvals are all audited with independent switches and a 90-day default retention
-- Three authentication methods: password / WebAuthn fingerprint · face / third-party token (WebAuthn requires an HTTPS certificate trusted by the browser); local mode requires no login
+- Three authentication methods: password / WebAuthn fingerprint · face / third-party token (WebAuthn requires an HTTPS certificate trusted by the browser, provided by a front nginx in production); local mode requires no login
 
 ### Smart reports
 

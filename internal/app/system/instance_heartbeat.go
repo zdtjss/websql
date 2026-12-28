@@ -72,7 +72,11 @@ func InstanceID() string {
 }
 
 // SetInstanceAddr 设置本实例监听地址（由启动入口在确定端口后调用）。
+// 已通过环境变量 WEBSQL_INSTANCE_ADDR 显式指定地址时以环境变量为准，不再被监听地址覆盖。
 func SetInstanceAddr(addr string) {
+	if strings.TrimSpace(os.Getenv("WEBSQL_INSTANCE_ADDR")) != "" {
+		return
+	}
 	instanceAddrMu.Lock()
 	instanceAddr = strings.TrimSpace(addr)
 	instanceAddrMu.Unlock()
@@ -116,12 +120,18 @@ func CurrentInstanceMode() string {
 // StartInstanceHeartbeat 启动心跳上报循环（幂等）：立即上报一次并清理过期行。
 func StartInstanceHeartbeat() {
 	heartbeatStartOnce.Do(func() {
-		cleanupExpiredHeartbeats()
-		cleanupExpiredMetricHistory()
-		writeInstanceHeartbeat()
 		stopCh := make(chan struct{})
 		heartbeatStopCh = stopCh
 		safego.GoWithName("instance-heartbeat", func() {
+			// 首次清理与上报在后台执行，避免管理库慢或不可达时阻塞启动关键路径
+			cleanupExpiredHeartbeats()
+			cleanupExpiredMetricHistory()
+			select {
+			case <-stopCh:
+				return
+			default:
+			}
+			writeInstanceHeartbeat()
 			ticker := time.NewTicker(HeartbeatInterval)
 			defer ticker.Stop()
 			cleanupTicker := time.NewTicker(time.Hour)
@@ -207,18 +217,21 @@ func writeInstanceHeartbeat() {
 		uptimeSec = 0
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
 	driver := db.DriverName()
 	var execErr error
 	switch driver {
 	case "mysql", "mariadb":
-		_, execErr = db.Exec(`
+		_, execErr = db.ExecContext(ctx, `
 			INSERT INTO t_instance_heartbeat (instance_id, hostname, addr, pid, mode, started_at, last_seen_at, metrics)
 			VALUES (?, ?, ?, ?, ?, DATE_SUB(NOW(), INTERVAL ? SECOND), NOW(), ?)
 			ON DUPLICATE KEY UPDATE hostname=VALUES(hostname), addr=VALUES(addr), pid=VALUES(pid),
 				mode=VALUES(mode), last_seen_at=NOW(), metrics=VALUES(metrics)`,
 			InstanceID(), host, addr, os.Getpid(), mode, uptimeSec, string(metricsJSON))
 	case "oracle":
-		_, execErr = db.Exec(`
+		_, execErr = db.ExecContext(ctx, `
 			MERGE INTO t_instance_heartbeat t
 			USING (SELECT ? AS instance_id FROM dual) s ON (t.instance_id = s.instance_id)
 			WHEN MATCHED THEN UPDATE SET hostname=?, addr=?, pid=?, mode=?, last_seen_at=SYSTIMESTAMP, metrics=?
@@ -227,7 +240,7 @@ func writeInstanceHeartbeat() {
 			InstanceID(), host, addr, os.Getpid(), mode, string(metricsJSON),
 			InstanceID(), host, addr, os.Getpid(), mode, uptimeSec, string(metricsJSON))
 	default: // sqlite / sqlite3
-		_, execErr = db.Exec(`
+		_, execErr = db.ExecContext(ctx, `
 			INSERT INTO t_instance_heartbeat (instance_id, hostname, addr, pid, mode, started_at, last_seen_at, metrics)
 			VALUES (?, ?, ?, ?, ?, datetime(CURRENT_TIMESTAMP, ?), CURRENT_TIMESTAMP, ?)
 			ON CONFLICT(instance_id) DO UPDATE SET hostname=excluded.hostname, addr=excluded.addr,
@@ -455,6 +468,37 @@ func loadHeartbeatInstances() []SnapshotInstance {
 		})
 	}
 	return instances
+}
+
+// IsPrimaryInstance 判断当前实例是否为多实例部署中的主实例，负责全局唯一的后台任务
+// （如监控指标采集与过期数据清理），避免共享管理库被多实例重复写入与并发清理。
+// 本地/桌面模式为单实例，恒返回 true；远程多实例模式以心跳表中在线实例里运行时间最长
+// （uptime 最大）者为主，运行时间相同则取 instance_id 最小者：各实例读取同一份心跳表得到
+// 一致结论，主实例下线超过 30 秒心跳阈值后由下一个在线实例自动接替，新实例启动不会抢占
+// 健康的主实例。心跳表尚无在线实例（如首次启动尚未写入心跳）或不可用时由当前实例自行承担，
+// 避免后台任务整体停摆（心跳表不可用时采集本身也会失败）。
+func IsPrimaryInstance() bool {
+	cfg := config.Get()
+	if cfg == nil || !cfg.IsRemote {
+		return true
+	}
+	self := InstanceID()
+	primaryID := ""
+	var primaryUptime int64
+	for _, ins := range loadHeartbeatInstances() {
+		if !ins.Online {
+			continue
+		}
+		if primaryID == "" || ins.UptimeSeconds > primaryUptime ||
+			(ins.UptimeSeconds == primaryUptime && ins.InstanceID < primaryID) {
+			primaryID = ins.InstanceID
+			primaryUptime = ins.UptimeSeconds
+		}
+	}
+	if primaryID == "" {
+		return true
+	}
+	return primaryID == self
 }
 
 // buildCurrentInstanceSnapshot 基于本进程内存构造当前实例快照（管理库不可用时仍可返回）。

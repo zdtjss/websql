@@ -212,8 +212,6 @@ func MainRegister(r chi.Router) {
 		r.Post("/system/config/save", system.SaveSystemConfigHandler)
 		r.Get("/system/config/all/get", system.GetAllSystemConfigHandler)
 		r.Post("/system/config/all/save", system.SaveAllSystemConfigHandler)
-		r.Get("/system/config/ai/get", system.GetAIConfigHandler)
-		r.Post("/system/config/ai/save", system.SaveAIConfigHandler)
 		r.Get("/system/config/outterUser/get", system.GetOutterUserHandler)
 		r.Post("/system/config/outterUser/save", system.SaveOutterUserHandler)
 		r.Post("/system/config/outterUser/test", system.TestOutterUserHandler)
@@ -227,8 +225,6 @@ func MainRegister(r chi.Router) {
 		// 用户配置导出：导出系统设置、提示词、目录、连接、审计配置、收藏为 SQL 文件（管理员）
 		r.Get("/system/config/export", configexport.ExportUserConfig)
 
-		r.Post("/ai/config/save", ai.HandleSaveConfig)
-		r.Get("/ai/config/get", ai.HandleGetConfig)
 		r.Post("/ai/config/test", ai.HandleTestConfig)
 
 		// Eino 智能体路由（v2）

@@ -1,62 +1,35 @@
 <template>
   <div class="db-monitor">
-    <!-- 性能趋势：实时采样与历史趋势（优先展示） -->
+    <!-- 性能趋势：历史趋势（优先展示），时间范围复用运行详情顶部切换 -->
     <section class="dm-section">
       <div class="dm-section-head">
         <span class="dm-section-title">性能趋势</span>
         <div class="dm-trend-toolbar">
-          <el-radio-group v-model="mode" size="small" @change="onModeChange">
-            <el-radio-button label="realtime">实时</el-radio-button>
-            <el-radio-button label="history">历史趋势</el-radio-button>
-          </el-radio-group>
-          <template v-if="mode === 'realtime'">
-            <span class="dm-tip">采样间隔 5 秒，保留最近 {{ TREND_MAX }} 个样本</span>
-            <el-button size="small" :type="paused ? 'success' : 'warning'" @click="togglePause">
-              {{ paused ? '继续' : '暂停' }}
-            </el-button>
-            <el-button size="small" @click="clearTrend">清空</el-button>
-          </template>
-          <template v-else>
-            <el-select v-model="historyRange" size="small" class="dm-select dm-range-select" @change="loadHistory">
-              <el-option label="最近 1 小时" value="1h" />
-              <el-option label="最近 24 小时" value="24h" />
-              <el-option label="最近 7 天" value="7d" />
-              <el-option label="最近 30 天" value="30d" />
-            </el-select>
-            <el-button size="small" :loading="historyLoading" @click="loadHistory">刷新</el-button>
-          </template>
+          <el-button size="small" :loading="historyLoading" @click="loadHistory">刷新</el-button>
         </div>
       </div>
 
       <!-- 部分指标无法采集时的原因提示（如 Oracle 账号缺少 v$ 视图权限） -->
       <el-alert v-if="metricsWarning" :title="metricsWarning" type="warning" show-icon :closable="false" />
 
-      <template v-if="mode === 'realtime'">
-        <div v-if="trendHistory.length === 0" class="dm-empty">等待采样数据…</div>
-        <div v-else class="dm-chart dm-realtime-chart">
-          <EChart :option="trendChartOption" height="100%" />
-        </div>
-      </template>
-      <template v-else>
-        <div v-if="historyAllEmpty" class="dm-empty">{{ historyLoading ? '加载中…' : historyUnavailableText }}</div>
-        <div v-else class="dm-history-grid">
-          <div v-for="chart in historyCharts" :key="chart.key" class="dm-history-card">
-            <div class="dm-history-head">
-              <div class="dm-history-title">
-                <span class="dm-tile-legend" :style="{ background: chart.color }"></span>
-                <span>{{ chart.label }}</span>
-              </div>
-              <span v-if="chart.statsText" class="dm-history-stats" :title="chart.statsTitle">
-                {{ chart.statsText }}
-              </span>
+      <div v-if="historyAllEmpty" class="dm-empty">{{ historyLoading ? '加载中…' : historyUnavailableText }}</div>
+      <div v-else class="dm-history-grid">
+        <div v-for="chart in historyCharts" :key="chart.key" class="dm-history-card">
+          <div class="dm-history-head">
+            <div class="dm-history-title">
+              <span class="dm-tile-legend" :style="{ background: chart.color }"></span>
+              <span>{{ chart.label }}</span>
             </div>
-            <div v-if="chart.option" class="dm-chart">
-              <EChart :option="chart.option" height="120px" />
-            </div>
-            <div v-else class="dm-history-empty" :title="chart.emptyText">{{ chart.emptyText }}</div>
+            <span v-if="chart.statsText" class="dm-history-stats" :title="chart.statsTitle">
+              {{ chart.statsText }}
+            </span>
           </div>
+          <div v-if="chart.option" class="dm-chart">
+            <EChart :option="chart.option" height="120px" />
+          </div>
+          <div v-else class="dm-history-empty" :title="chart.emptyText">{{ chart.emptyText }}</div>
         </div>
-      </template>
+      </div>
     </section>
 
     <!-- 监控概览：核心指标组 + 慢查询/锁等待 + 资源与服务器信息 -->
@@ -87,11 +60,6 @@
           </div>
           <span class="dm-tile-value" :class="{ 'is-muted': tile.muted }">{{ tile.value }}</span>
           <span class="dm-tile-hint" :title="tile.hint">{{ tile.hint }}</span>
-          <div v-if="tile.stats" class="dm-tile-stats">
-            <span>最小 {{ tile.stats.min }}</span>
-            <span>最大 {{ tile.stats.max }}</span>
-            <span>平均 {{ tile.stats.avg }}</span>
-          </div>
         </div>
       </div>
 
@@ -180,7 +148,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import type { OverviewHistoryRange } from '@/api/admin'
 import {
   getMonitorAllStatus,
   getMonitorAllVariables,
@@ -222,14 +191,6 @@ interface MonitorResources {
   [key: string]: unknown
 }
 
-interface TrendSample {
-  qps: number | null
-  tps: number | null
-  connections: number | null
-  bufferHitRate: number | null
-  ts: number
-}
-
 type CoreMetricKey = 'qps' | 'tps' | 'connections' | 'bufferHitRate'
 
 interface HistoryPoint {
@@ -245,25 +206,21 @@ interface CoreTile {
   hint: string
   muted: boolean
   tone?: 'warn' | 'danger'
-  stats: { min: string; max: string; avg: string } | null
 }
 
-// 趋势样本上限
-const TREND_MAX = 30
-// 实时采样间隔（毫秒）
-const SAMPLE_INTERVAL = 5000
-
-// 时间范围配置：value → { interval, durationMs }
-const HISTORY_RANGE_CONFIG: Record<string, { interval: 'raw' | '5min' | '1hour'; durationMs: number }> = {
+// 时间范围配置：与运行详情顶部时间范围一致（1 小时 / 6 小时 / 24 小时 / 7 天）
+const HISTORY_RANGE_CONFIG: Record<OverviewHistoryRange, { interval: 'raw' | '5min' | '1hour'; durationMs: number }> = {
   '1h': { interval: 'raw', durationMs: 60 * 60 * 1000 },
+  '6h': { interval: '5min', durationMs: 6 * 60 * 60 * 1000 },
   '24h': { interval: '5min', durationMs: 24 * 60 * 60 * 1000 },
   '7d': { interval: '1hour', durationMs: 7 * 24 * 60 * 60 * 1000 },
-  '30d': { interval: '1hour', durationMs: 30 * 24 * 60 * 60 * 1000 },
 }
 
 const props = defineProps<{
   connId: string
-  /** 抽屉可见时才采样，关闭后停止轮询 */
+  /** 复用运行详情的时间范围（1 小时 / 6 小时 / 24 小时 / 7 天） */
+  range: OverviewHistoryRange
+  /** 抽屉可见时才加载趋势，关闭后停止请求 */
   active: boolean
 }>()
 
@@ -288,14 +245,7 @@ const isMysqlLike = computed(() => dbKind.value === 'mysql')
 const isOracle = computed(() => dbKind.value === 'oracle')
 const isSqlite = computed(() => dbKind.value === 'sqlite')
 
-// 实时模式数据
-const trendHistory = ref<TrendSample[]>([])
-const paused = ref(false)
-let sampleTimer: ReturnType<typeof setInterval> | null = null
-
-// 历史模式数据：按指标 key 缓存时间序列，支持多指标小图并列展示
-const mode = ref<'realtime' | 'history'>('realtime')
-const historyRange = ref('1h')
+// 历史趋势数据：按指标 key 缓存时间序列，支持多指标小图并列展示
 const historySeries = ref<Record<string, HistoryPoint[]>>({})
 const historyLoading = ref(false)
 // 请求序号：范围快速切换时丢弃过期响应
@@ -307,26 +257,20 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0')
 }
 
-// 格式化时间戳为 HH:mm:ss，用于实时趋势 X 轴展示
-function formatTrendTime(ts: number): string {
-  const d = new Date(ts)
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
-}
-
 // 格式化为后端可解析的时间字符串 "YYYY-MM-DD HH:mm:ss"
 function formatDateTime(date: Date): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
 }
 
 // 根据时间范围格式化 X 轴时间标签
-function formatHistoryTime(ts: string, range: string): string {
+function formatHistoryTime(ts: string, range: OverviewHistoryRange): string {
   const d = new Date(ts.replace(/-/g, '/'))
   if (range === '1h') return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
-  if (range === '24h') return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  if (range === '6h' || range === '24h') return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
   return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
 }
 
-// 核心指标定义：概览与性能趋势共用同一份指标与配色
+// 核心指标定义：监控概览使用，指标与配色和性能趋势保持一致
 const coreMetricDefs = computed(() => {
   const p = palette.value
   return [
@@ -357,18 +301,6 @@ const metricsWarning = computed(() => {
   return [...msgs].join('；')
 })
 
-// 实时样本统计：最小 / 最大 / 平均（跳过不可用样本 null）
-function metricStats(key: CoreMetricKey, display: (v: number) => string): { min: string; max: string; avg: string } | null {
-  const values = trendHistory.value
-    .map((h) => h[key])
-    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-  if (values.length === 0) return null
-  const min = Math.min(...values)
-  const max = Math.max(...values)
-  const avg = values.reduce((a, b) => a + b, 0) / values.length
-  return { min: display(min), max: display(max), avg: display(avg) }
-}
-
 const coreTiles = computed<CoreTile[]>(() => {
   const m = metrics.value
   const r = resources.value
@@ -376,11 +308,11 @@ const coreTiles = computed<CoreTile[]>(() => {
   return coreMetricDefs.value.map((def) => {
     if (def.key === 'connections') {
       if (isSqlite.value) {
-        return { ...def, value: '—', hint: '当前数据库不支持', muted: true, stats: null }
+        return { ...def, value: '—', hint: '当前数据库不支持', muted: true }
       }
       const reason = metricUnavailable('connections')
       if (reason) {
-        return { ...def, value: '—', hint: reason, muted: true, stats: null }
+        return { ...def, value: '—', hint: reason, muted: true }
       }
       const parts: string[] = []
       if (m) {
@@ -392,19 +324,18 @@ const coreTiles = computed<CoreTile[]>(() => {
         value: m ? String(m.connections ?? 0) : '—',
         hint: m ? parts.join(' · ') : '暂无数据',
         muted: !m,
-        stats: metricStats('connections', def.display),
       }
     }
     if (def.key === 'bufferHitRate') {
       if (isSqlite.value) {
-        return { ...def, value: '—', hint: notApplicableHint, muted: true, stats: null }
+        return { ...def, value: '—', hint: notApplicableHint, muted: true }
       }
       const reason = resourceUnavailable('bufferPoolHitRate')
       if (reason) {
-        return { ...def, value: '—', hint: reason, muted: true, stats: null }
+        return { ...def, value: '—', hint: reason, muted: true }
       }
       if (!isMysqlLike.value && !isOracle.value) {
-        return { ...def, value: '—', hint: notApplicableHint, muted: true, stats: null }
+        return { ...def, value: '—', hint: notApplicableHint, muted: true }
       }
       const size = r?.bufferPoolSize ?? 0
       const hit = r?.bufferPoolHitRate ?? 0
@@ -420,16 +351,15 @@ const coreTiles = computed<CoreTile[]>(() => {
           : '暂无数据',
         muted: !r,
         tone: r && hit <= 95 ? 'warn' : undefined,
-        stats: metricStats('bufferHitRate', def.display),
       }
     }
     // QPS / TPS：SQLite 不支持；MySQL/MariaDB/Oracle 已支持，采集失败时展示原因
     if (isSqlite.value) {
-      return { ...def, value: '—', hint: notApplicableHint, muted: true, stats: null }
+      return { ...def, value: '—', hint: notApplicableHint, muted: true }
     }
     const reason = metricUnavailable(def.key)
     if (reason) {
-      return { ...def, value: '—', hint: reason, muted: true, stats: null }
+      return { ...def, value: '—', hint: reason, muted: true }
     }
     const val = def.key === 'qps' ? m?.qps ?? 0 : m?.tps ?? 0
     return {
@@ -437,7 +367,6 @@ const coreTiles = computed<CoreTile[]>(() => {
       value: m ? def.display(val) : '—',
       hint: m ? (def.key === 'qps' ? '每秒查询数' : '每秒事务数') : '暂无数据',
       muted: !m,
-      stats: metricStats(def.key, def.display),
     }
   })
 })
@@ -548,101 +477,6 @@ const historyMetrics = computed(() => {
   ]
 })
 
-// ===== 实时趋势图：核心指标多线合并 =====
-const trendChartOption = computed(() => {
-  const p = palette.value
-  const hist = trendHistory.value
-  const showSymbol = hist.length <= 1
-  const hasHitRate = isMysqlLike.value || isOracle.value
-  // SQLite 仅支持连接数；MySQL/MariaDB/Oracle 展示全部核心指标（不可用的样本为 null，不画线）
-  const defs = isSqlite.value ? coreMetricDefs.value.filter((d) => d.key === 'connections') : coreMetricDefs.value
-  const series = defs.map((def, index) => ({
-    name: def.label,
-    type: 'line',
-    yAxisIndex: def.key === 'bufferHitRate' ? 1 : 0,
-    smooth: 0.3,
-    symbol: 'circle',
-    symbolSize: 5,
-    showSymbol,
-    lineStyle: { width: 2, color: def.color },
-    itemStyle: { color: def.color },
-    areaStyle: index === 0 ? { color: areaGradient(def.color, 0.22, 0.01) } : undefined,
-    data: hist.map((h) => [h.ts, h[def.key] == null ? null : Number(h[def.key]) || 0]),
-  }))
-
-  const yAxis: any[] = [
-    {
-      type: 'value',
-      min: 0,
-      splitNumber: 3,
-      axisLine: { show: false },
-      axisTick: { show: false },
-      splitLine: { lineStyle: { color: p.gridSplit, type: 'dashed' } },
-      axisLabel: { color: p.text, fontSize: 10.5 },
-    },
-  ]
-  if (hasHitRate) {
-    yAxis.push({
-      type: 'value',
-      min: 0,
-      max: 100,
-      splitNumber: 2,
-      axisLine: { show: false },
-      axisTick: { show: false },
-      splitLine: { show: false },
-      axisLabel: { color: p.text, fontSize: 10.5, formatter: (v: number) => `${Math.round(v)}%` },
-    })
-  }
-
-  return {
-    animationDuration: 350,
-    grid: { left: 4, right: 12, top: 28, bottom: 2, containLabel: true },
-    legend: {
-      top: 0,
-      right: 0,
-      icon: 'circle',
-      itemWidth: 8,
-      itemHeight: 8,
-      itemGap: 10,
-      textStyle: { color: p.text, fontSize: 11 },
-    },
-    tooltip: {
-      trigger: 'axis',
-      confine: true,
-      backgroundColor: p.tooltipBg,
-      borderColor: p.tooltipBorder,
-      borderWidth: 1,
-      padding: [8, 10],
-      textStyle: { color: p.tooltipText, fontSize: 12 },
-      axisPointer: { type: 'line', lineStyle: { color: p.axis } },
-      formatter: (params: any) => {
-        const arr = Array.isArray(params) ? params : [params]
-        if (!arr.length) return ''
-        const firstVal = arr[0]?.value
-        const ts = Array.isArray(firstVal) ? Number(firstVal[0]) : Number(firstVal)
-        const lines = arr.map((item: any) => {
-          const def = defs.find((d) => d.label === item.seriesName)
-          const raw = Array.isArray(item.value) ? item.value[1] : item.value
-          const value = Number(raw)
-          const text = def && Number.isFinite(value) ? def.display(value) : '—'
-          return `${item.marker || ''}${item.seriesName}: ${text}`
-        })
-        return `<div style="margin-bottom:4px;opacity:0.78">${formatTrendTime(ts)}</div>${lines.join('<br/>')}`
-      },
-    },
-    xAxis: {
-      type: 'time',
-      boundaryGap: false,
-      axisLine: { lineStyle: { color: p.axis } },
-      axisTick: { show: false },
-      axisLabel: { color: p.text, fontSize: 10.5, hideOverlap: true, formatter: (val: number) => formatTrendTime(val) },
-      splitLine: { show: false },
-    },
-    yAxis,
-    series,
-  }
-})
-
 // ===== 历史趋势图：各指标小图 =====
 interface HistoryChartItem {
   key: string
@@ -671,7 +505,7 @@ function buildHistoryOption(
   values: number[],
 ): Record<string, any> {
   const p = palette.value
-  const xData = points.map((pt) => formatHistoryTime(pt.timestamp, historyRange.value))
+  const xData = points.map((pt) => formatHistoryTime(pt.timestamp, props.range))
 
   return {
     animationDuration: 300,
@@ -864,77 +698,15 @@ async function doRefresh() {
   loading.value = false
 }
 
-// 用当前快照记录一个实时样本：采集不可用的指标记为 null，图表不画线
-function recordSample() {
-  const m = metrics.value
-  const r = resources.value
-  const un = m?.unavailable || {}
-  const run = r?.unavailable || {}
-  const sample: TrendSample = {
-    qps: m && !un.qps ? Number(m.qps) || 0 : null,
-    tps: m && !un.tps ? Number(m.tps) || 0 : null,
-    connections: m && !un.connections ? Number(m.connections) || 0 : null,
-    bufferHitRate: r && !run.bufferPoolHitRate ? r.bufferPoolHitRate ?? 0 : null,
-    ts: Date.now(),
-  }
-  trendHistory.value.push(sample)
-  if (trendHistory.value.length > TREND_MAX) trendHistory.value.shift()
-}
-
-// 后台采样：失败保留已有数据，不弹提示
-async function sampleTrend() {
-  if (!props.connId) return
-  try {
-    const res = await getMonitorMetrics(props.connId)
-    if (res.data?.data) metrics.value = res.data.data
-    recordSample()
-  } catch {
-    // 忽略单次采样失败，等待下次采样或手动刷新
-  }
-}
-
-function startSampling() {
-  stopSampling()
-  sampleTimer = setInterval(() => {
-    void sampleTrend()
-  }, SAMPLE_INTERVAL)
-}
-
-function stopSampling() {
-  if (sampleTimer) {
-    clearInterval(sampleTimer)
-    sampleTimer = null
-  }
-}
-
-// 进入实时模式：先刷新一次概览与资源，立即记一个样本后再开启轮询，避免首次空白
-async function startRealtime() {
-  await doRefresh()
-  recordSample()
-  if (props.active && !paused.value && !sampleTimer) startSampling()
-}
-
-function togglePause() {
-  paused.value = !paused.value
-  if (paused.value) stopSampling()
-  else if (props.active) startSampling()
-}
-
-function clearTrend() {
-  trendHistory.value = []
-}
-
 async function refresh() {
   await doRefresh()
-  if (mode.value === 'realtime') recordSample()
-  else await loadHistory()
+  await loadHistory()
 }
 
 // 加载历史趋势数据：并行拉取全部指标，供小图网格展示
 async function loadHistory() {
   if (!props.connId) return
-  const cfg = HISTORY_RANGE_CONFIG[historyRange.value]
-  if (!cfg) return
+  const cfg = HISTORY_RANGE_CONFIG[props.range]
 
   const seq = ++historyRequestSeq
   historyLoading.value = true
@@ -971,42 +743,27 @@ async function loadHistory() {
   }
 }
 
-// 切换实时/历史模式
-function onModeChange(modeVal: string | number | boolean | undefined) {
-  const m = String(modeVal)
-  if (m === 'realtime') {
-    stopSampling()
-    if (props.active && !paused.value) startSampling()
-  } else {
-    stopSampling()
-    void loadHistory()
-  }
-}
-
+// 抽屉打开时加载监控概览数据，范围切换时仅重新加载历史趋势
 watch(
   () => props.active,
   (active) => {
-    if (!active) {
-      stopSampling()
-      return
-    }
-    if (mode.value === 'realtime') {
-      if (!sampleTimer && !paused.value) void startRealtime()
-    } else {
-      void loadHistory()
-    }
+    if (active) void doRefresh()
   },
   { immediate: true },
 )
 
-onUnmounted(() => {
-  stopSampling()
-})
+watch(
+  [() => props.active, () => props.range],
+  ([active]) => {
+    if (active) void loadHistory()
+  },
+  { immediate: true },
+)
 </script>
 
 <style scoped>
 .db-monitor {
-  /* 趋势区统一高度：实时图占满与历史趋势（2 行小图）一致的高度，切换模式不跳动 */
+  /* 趋势区占位高度：与历史趋势（2 行小图）一致 */
   --dm-trend-height: 324px;
   display: flex;
   flex-direction: column;
@@ -1159,20 +916,6 @@ onUnmounted(() => {
   text-overflow: ellipsis;
 }
 
-.dm-tile-stats {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  margin-top: 0;
-  padding-top: 4px;
-  border-top: 1px dashed var(--border-secondary);
-  font-size: 10.5px;
-  color: var(--text-tertiary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
 .dm-resource-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
@@ -1298,26 +1041,8 @@ onUnmounted(() => {
   margin-left: auto;
 }
 
-.dm-tip {
-  font-size: 11.5px;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-}
-
-.dm-select {
-  width: 128px;
-}
-
-.dm-range-select {
-  width: 136px;
-}
-
 .dm-chart {
   min-width: 0;
-}
-
-.dm-realtime-chart {
-  height: var(--dm-trend-height);
 }
 
 /* 历史趋势：多指标小图网格（6 个指标，每行 3 个） */

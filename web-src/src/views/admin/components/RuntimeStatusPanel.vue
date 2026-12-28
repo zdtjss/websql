@@ -89,18 +89,7 @@
           >
             {{ showOffline ? '隐藏离线' : `显示离线 (${offlineCount})` }}
           </button>
-          <div class="range-switch" role="group" aria-label="趋势时间范围">
-            <button
-              v-for="opt in RANGE_OPTIONS"
-              :key="opt.value"
-              type="button"
-              class="range-btn"
-              :class="{ 'is-active': range === opt.value }"
-              @click="range = opt.value"
-            >
-              {{ opt.label }}
-            </button>
-          </div>
+          <RangeSwitch v-model="range" />
           <button type="button" class="detail-link" @click="openDetail">
             运行详情
             <el-icon :size="12"><ArrowRight /></el-icon>
@@ -177,7 +166,8 @@
       :title="detailTitle"
     >
       <div v-if="selectedInstance" class="detail-body">
-        <div class="inst-toolbar">
+        <!-- 抽屉滚动时工具栏吸顶，保证唯一的实例与时间范围切换始终可用 -->
+        <div class="inst-toolbar detail-toolbar">
           <div class="inst-tabs" role="tablist" aria-label="实例切换">
             <button
               v-for="(inst, idx) in visibleInstances"
@@ -210,18 +200,7 @@
             >
               {{ showOffline ? '隐藏离线' : `显示离线 (${offlineCount})` }}
             </button>
-            <div class="range-switch" role="group" aria-label="趋势时间范围">
-              <button
-                v-for="opt in RANGE_OPTIONS"
-                :key="opt.value"
-                type="button"
-                class="range-btn"
-                :class="{ 'is-active': range === opt.value }"
-                @click="range = opt.value"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
+            <RangeSwitch v-model="range" />
           </div>
         </div>
 
@@ -283,6 +262,7 @@
             v-else
             :key="selectedConnId"
             :conn-id="selectedConnId"
+            :range="range"
             :active="detailOpen"
           />
         </section>
@@ -396,6 +376,7 @@ import { dbIdentityText } from '@/utils/dbType'
 import { handleError } from '@/utils/errorHandler'
 import DbMonitorDetail from './DbMonitorDetail.vue'
 import PoolTrendCard from './PoolTrendCard.vue'
+import RangeSwitch from './RangeSwitch.vue'
 import RuntimeTrendCharts from './RuntimeTrendCharts.vue'
 import UsageCharts from './UsageCharts.vue'
 import {
@@ -421,13 +402,6 @@ const props = defineProps<{
   /** 概览每次刷新后变化，用于联动刷新趋势数据 */
   refreshKey?: string
 }>()
-
-const RANGE_OPTIONS: { value: OverviewHistoryRange; label: string }[] = [
-  { value: '1h', label: '1 小时' },
-  { value: '6h', label: '6 小时' },
-  { value: '24h', label: '24 小时' },
-  { value: '7d', label: '7 天' },
-]
 
 const range = ref<OverviewHistoryRange>('1h')
 const selectedInstanceId = ref('')
@@ -1148,42 +1122,6 @@ function poolItemPercent(p: PoolStat): number {
   text-align: center;
 }
 
-.range-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-secondary);
-  flex-shrink: 0;
-}
-
-.range-btn {
-  height: 26px;
-  padding: 0 10px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.range-btn:hover {
-  color: var(--text-primary);
-}
-
-.range-btn.is-active {
-  background: var(--admin-accent);
-  color: var(--admin-on-accent, #ffffff);
-  font-weight: 600;
-  box-shadow: 0 2px 6px color-mix(in srgb, var(--admin-accent) 28%, transparent);
-}
-
 .trend-error {
   display: flex;
   align-items: center;
@@ -1608,6 +1546,16 @@ function poolItemPercent(p: PoolStat): number {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* 抽屉滚动时工具栏吸顶：唯一的实例与时间范围切换在查看连接池趋势时仍可用 */
+.detail-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: -12px -18px -4px;
+  padding: 12px 18px 6px;
+  background: var(--bg-primary);
 }
 
 /* 数据库监控：性能趋势 / 监控概览 */

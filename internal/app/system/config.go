@@ -177,93 +177,43 @@ func ListSystemConfig(configType string) []*SystemConfig {
 
 // GetAIConfigFromDB 返回当前生效的 AI 配置（前端选中的模型）。
 //
-// 前端通过模型列表（ai.modelList + ai.selectedModelId）管理 AI；旧版使用的扁平键
-// ai.provider/ai.model 等会在 GetAllSystemConfigHandler 迁移后被删除（config.go DELETE）。
-// 故这里优先从模型列表读取选中模型；模型列表为空时回退读旧扁平键，兼容尚未迁移的部署。
-// analyze.go / HandleGetConfig 均依赖此函数，必须与前端模型列表保持一致。
+// 前端通过模型列表（ai.modelList + ai.selectedModelId）管理 AI；
+// modeler 等调用方依赖此函数，必须与前端模型列表保持一致。
 func GetAIConfigFromDB() *AIConfig {
-	// 1. 优先从模型列表读取选中模型
 	models := GetAIModelList()
-	if len(models) > 0 {
-		selectedId := GetSelectedModelId()
-		picked := &models[0]
-		for i := range models {
-			if selectedId != "" && models[i].Id == selectedId {
-				picked = &models[i]
-				break
-			}
-		}
-		// Temperature 为 0 视为未设置，回退默认 0.7，与旧路径行为一致
-		temperature := picked.Temperature
-		if temperature == 0 {
-			temperature = 0.7
-		}
-		// 能力集合在此统一解析（显式配置优先，未配置按模型名推断），
-		// 上层（文件上传校验、多模态注入）直接消费，无需感知解析细节。
-		caps, capsSource := ResolveModelCapabilities(*picked)
-		return &AIConfig{
-			Provider:           picked.Provider,
-			BaseURL:            picked.BaseURL,
-			Model:              picked.Model,
-			ApiKey:             picked.ApiKey,
-			Temperature:        temperature,
-			FrequencyPenalty:   picked.FrequencyPenalty,
-			PresencePenalty:    picked.PresencePenalty,
-			MaxContextTokens:   picked.MaxContextTokens,
-			EnableThinking:     picked.EnableThinking,
-			Capabilities:       caps,
-			CapabilitiesSource: capsSource,
-		}
-	}
-
-	// 2. 模型列表为空：回退读旧扁平键（兼容未迁移部署）
-	provider := GetSystemConfigValue("ai.provider")
-	baseUrl := GetSystemConfigValue("ai.baseUrl")
-	model := GetSystemConfigValue("ai.model")
-	apiKey := GetSystemConfigValue("ai.apiKey")
-	temperatureStr := GetSystemConfigValue("ai.temperature")
-	enableThinkingStr := GetSystemConfigValue("ai.enableThinking")
-
-	if provider == "" && baseUrl == "" && model == "" && apiKey == "" {
+	if len(models) == 0 {
 		return nil
 	}
 
-	var temperature float32 = 0.7
-	if temperatureStr != "" {
-		if v, err := strconv.ParseFloat(temperatureStr, 32); err == nil {
-			temperature = float32(v)
+	selectedId := GetSelectedModelId()
+	picked := &models[0]
+	for i := range models {
+		if selectedId != "" && models[i].Id == selectedId {
+			picked = &models[i]
+			break
 		}
 	}
+	// Temperature 为 0 视为未设置，回退默认 0.7
+	temperature := picked.Temperature
+	if temperature == 0 {
+		temperature = 0.7
+	}
+	// 能力集合在此统一解析（显式配置优先，未配置按模型名推断），
+	// 上层（文件上传校验、多模态注入）直接消费，无需感知解析细节。
+	caps, capsSource := ResolveModelCapabilities(*picked)
 	return &AIConfig{
-		Provider:       provider,
-		BaseURL:        baseUrl,
-		Model:          model,
-		ApiKey:         apiKey,
-		Temperature:    temperature,
-		EnableThinking: enableThinkingStr == "true",
+		Provider:           picked.Provider,
+		BaseURL:            picked.BaseURL,
+		Model:              picked.Model,
+		ApiKey:             picked.ApiKey,
+		Temperature:        temperature,
+		FrequencyPenalty:   picked.FrequencyPenalty,
+		PresencePenalty:    picked.PresencePenalty,
+		MaxContextTokens:   picked.MaxContextTokens,
+		EnableThinking:     picked.EnableThinking,
+		Capabilities:       caps,
+		CapabilitiesSource: capsSource,
 	}
-}
-
-func SaveAIConfigToDB(cfg AIConfig) {
-	configs := []SystemConfigSave{
-		{ConfigKey: "ai.provider", ConfigValue: cfg.Provider, ConfigType: "ai", Remark: "AI 服务提供商"},
-		{ConfigKey: "ai.baseUrl", ConfigValue: cfg.BaseURL, ConfigType: "ai", Remark: "AI 服务基础 URL"},
-		{ConfigKey: "ai.model", ConfigValue: cfg.Model, ConfigType: "ai", Remark: "AI 模型名称"},
-		{ConfigKey: "ai.temperature", ConfigValue: fmt.Sprintf("%.1f", cfg.Temperature), ConfigType: "ai", Remark: "生成随机性 0.0-2.0"},
-		{ConfigKey: "ai.enableThinking", ConfigValue: fmt.Sprintf("%t", cfg.EnableThinking), ConfigType: "ai", Remark: "启用思考模式"},
-	}
-
-	if cfg.ApiKey != "" {
-		configs = append(configs, SystemConfigSave{
-			ConfigKey: "ai.apiKey", ConfigValue: cfg.ApiKey, ConfigType: "ai", Remark: "AI API 密钥",
-		})
-	}
-
-	batch := make([]*SystemConfigSave, 0, len(configs))
-	for i := range configs {
-		batch = append(batch, &configs[i])
-	}
-	_ = SaveSystemConfigs(batch)
 }
 
 func GetOutterUserFromDB() string {
@@ -342,38 +292,6 @@ func LoadSystemConfigToMemory() {
 	cfg := config.Get()
 	cfg.OutterUser = GetOutterUserFromDB()
 	cfg.AllowedIP = GetAllowedIPFromDB()
-
-	selectedId := GetSystemConfigValue("ai.selectedModelId")
-	if selectedId != "" {
-		modelListJSON := GetSystemConfigValue("ai.modelList")
-		if modelListJSON != "" && modelListJSON != "[]" {
-			var modelList []AIModelItem
-			err := json.Unmarshal([]byte(modelListJSON), &modelList)
-			if err == nil {
-				for _, m := range modelList {
-					if m.Id == selectedId {
-						cfg.AI.Provider = m.Provider
-						cfg.AI.BaseURL = m.BaseURL
-						cfg.AI.Model = m.Model
-						cfg.AI.ApiKey = m.ApiKey
-						return
-					}
-				}
-			}
-		}
-	}
-
-	modelListJSON := GetSystemConfigValue("ai.modelList")
-	if modelListJSON != "" && modelListJSON != "[]" {
-		var modelList []AIModelItem
-		err := json.Unmarshal([]byte(modelListJSON), &modelList)
-		if err == nil && len(modelList) > 0 {
-			cfg.AI.Provider = modelList[0].Provider
-			cfg.AI.BaseURL = modelList[0].BaseURL
-			cfg.AI.Model = modelList[0].Model
-			cfg.AI.ApiKey = modelList[0].ApiKey
-		}
-	}
 }
 
 func GetSelectedModelConfig(modelId string) *AIConfig {
@@ -507,35 +425,7 @@ func GetAllSystemConfigHandler(w http.ResponseWriter, r *http.Request) {
 			cfg.AIModelList = []AIModelItem{}
 		}
 	} else {
-		// 只读回退：旧版扁平配置尚未迁移时，在内存中组装一个模型项。
-		// 真正的迁移（写 ai.modelList 并删除旧键）由启动时 MigrateLegacyAIConfig 完成，
-		// GET 接口不再产生任何写副作用。
-		provider := GetSystemConfigValue("ai.provider")
-		baseURL := GetSystemConfigValue("ai.baseUrl")
-		model := GetSystemConfigValue("ai.model")
-		apiKey := GetSystemConfigValue("ai.apiKey")
-		temperatureStr := GetSystemConfigValue("ai.temperature")
-		enableThinkingStr := GetSystemConfigValue("ai.enableThinking")
-
-		if provider != "" || baseURL != "" || model != "" {
-			temperature := float32(0.7)
-			if temperatureStr != "" {
-				fmt.Sscanf(temperatureStr, "%f", &temperature)
-			}
-			cfg.AIModelList = []AIModelItem{{
-				Id:             "legacy_" + fmt.Sprintf("%d", time.Now().Unix()),
-				Provider:       provider,
-				BaseURL:        baseURL,
-				Model:          model,
-				ApiKey:         apiKey,
-				Temperature:    temperature,
-				EnableThinking: enableThinkingStr == "true",
-				IsDefault:      true,
-			}}
-			cfg.SelectedModelId = cfg.AIModelList[0].Id
-		} else {
-			cfg.AIModelList = []AIModelItem{}
-		}
+		cfg.AIModelList = []AIModelItem{}
 	}
 
 	version := admin.RoleCapabilityVersion()
@@ -558,44 +448,6 @@ func GetAllSystemConfigHandler(w http.ResponseWriter, r *http.Request) {
 	// 不打印 cfg 全文：其中包含 AI apiKey、Redis 口令等敏感字段
 	logger.PrintErr(fmt.Errorf("返回系统配置：aiModelCount=%d, allowedIPCount=%d", len(cfg.AIModelList), len(cfg.AllowedIP)))
 	response.WriteOK(w, cfg)
-}
-
-// MigrateLegacyAIConfig 在启动时把旧版扁平 AI 配置迁移到模型列表。
-// 独立于 GET 接口，避免任意登录用户通过读取配置触发写库/删键。
-func MigrateLegacyAIConfig() {
-	modelListJSON := GetSystemConfigValue("ai.modelList")
-	if modelListJSON != "" && modelListJSON != "[]" {
-		return
-	}
-	provider := GetSystemConfigValue("ai.provider")
-	baseURL := GetSystemConfigValue("ai.baseUrl")
-	model := GetSystemConfigValue("ai.model")
-	if provider == "" && baseURL == "" && model == "" {
-		return
-	}
-	temperature := float32(0.7)
-	if s := GetSystemConfigValue("ai.temperature"); s != "" {
-		fmt.Sscanf(s, "%f", &temperature)
-	}
-	migrated := []AIModelItem{{
-		Id:             "migrated_" + fmt.Sprintf("%d", time.Now().Unix()),
-		Provider:       provider,
-		BaseURL:        baseURL,
-		Model:          model,
-		ApiKey:         GetSystemConfigValue("ai.apiKey"),
-		Temperature:    temperature,
-		EnableThinking: GetSystemConfigValue("ai.enableThinking") == "true",
-		IsDefault:      true,
-	}}
-	migratedJSON, _ := json.Marshal(migrated)
-	_ = SaveSystemConfigs([]*SystemConfigSave{
-		{ConfigKey: "ai.modelList", ConfigValue: string(migratedJSON), ConfigType: "ai", Remark: "AI 模型配置列表"},
-		{ConfigKey: "ai.selectedModelId", ConfigValue: migrated[0].Id, ConfigType: "ai", Remark: "当前选中的模型ID"},
-	})
-	if db := dbaccess.Get(); db != nil {
-		db.Exec("DELETE FROM t_system_config WHERE config_key IN ('ai.provider', 'ai.baseUrl', 'ai.model', 'ai.apiKey', 'ai.temperature', 'ai.enableThinking')")
-	}
-	logger.PrintErr(errors.New("已将旧 AI 配置迁移到模型列表"))
 }
 
 // systemConfigAllUpdate 部分更新请求：指针字段区分「未提交」与「显式置空」，
@@ -696,37 +548,6 @@ func SaveSystemConfigHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	SaveSystemConfig(cfg)
-	response.WriteOK(w, "")
-}
-
-func GetAIConfigHandler(w http.ResponseWriter, r *http.Request) {
-	// AI 配置包含明文 apiKey，仅管理员可读取（与 SaveAIConfigHandler 保持一致）
-	if !admin.CheckAdminPower(w, r) {
-		return
-	}
-	cfg := GetAIConfigFromDB()
-	if cfg == nil {
-		response.WriteOK(w, map[string]any{
-			"provider": "",
-			"baseUrl":  "",
-			"model":    "",
-			"apiKey":   "",
-		})
-		return
-	}
-	response.WriteOK(w, cfg)
-}
-
-func SaveAIConfigHandler(w http.ResponseWriter, r *http.Request) {
-	if !admin.CheckAdminPower(w, r) {
-		return
-	}
-	cfg := &AIConfig{}
-	if err := jsonutil.UnmarshalJson(r.Body, cfg); err != nil {
-		response.WriteErr(w, http.StatusOK, 400, "请求参数解析失败")
-		return
-	}
-	SaveAIConfigToDB(*cfg)
 	response.WriteOK(w, "")
 }
 

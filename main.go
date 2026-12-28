@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"embed"
 	"errors"
 	"flag"
@@ -13,19 +12,16 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/debug"
-	"strconv"
 	"syscall"
 	"time"
 
 	app "websql/internal/app"
 	connpkg "websql/internal/app/conn"
-	"websql/internal/app/monitor"
 	sqlhand "websql/internal/app/sqleditor"
 	"websql/internal/app/system"
 	"websql/internal/audit"
 	"websql/internal/config"
 	"websql/internal/database"
-	"websql/internal/https"
 	logutils "websql/internal/logger"
 	"websql/internal/migration"
 	"websql/internal/pkg/crypto"
@@ -44,9 +40,8 @@ var migrationFS embed.FS
 var fullInitSQL []byte
 
 var (
-	port    *string
-	isHttps *bool
-	router  chi.Router
+	port   *string
+	router chi.Router
 )
 
 // setProcessTimezone 将进程本地时区固定为中国标准时间（UTC+8）。
@@ -76,7 +71,6 @@ func main() {
 	logutils.Init("./logs", "websql", 7)
 
 	port = flag.String("port", "80", "")
-	isHttps = flag.Bool("https", false, "")
 	flag.Parse()
 
 	router = chi.NewRouter()
@@ -139,12 +133,7 @@ func main() {
 	audit.GetAuditService()
 	audit.StartAuditLogCleaner()
 
-	// 启动监控指标自动清理任务（删除 30 天前的历史数据）
-	monitor.StartMetricCleaner()
-	// 启动后台指标采集任务（每 60 秒采集一次，供历史趋势查询）
-	monitor.StartMetricCollector()
-
-	// 初始化应用基础设施（注入管理库 DB、启动显式生命周期任务）
+	// 初始化应用基础设施（注入管理库 DB、启动显式生命周期任务，含监控指标清理与采集）
 	app.Init(mngtDB)
 
 	// 指标采集器与多实例心跳：管理库与配置就绪后启动，退出时由 app.Close 清理本实例记录
@@ -152,16 +141,10 @@ func main() {
 	sysmetrics.Start()
 	system.StartInstanceHeartbeat()
 
-	// 启动时完成旧版扁平 AI 配置迁移（GET 接口保持只读）
-	system.MigrateLegacyAIConfig()
-
 	// 本地模式自动登录 local 用户
 	app.EnsureLocalUser()
 
-	// https 默认端口 443
-	if *isHttps && *port == "80" {
-		*port = "443"
-	}
+	// TLS 由前置反向代理（如 nginx）终止，本服务只监听 HTTP
 	server := &http.Server{
 		Addr:              ":" + *port,
 		Handler:           router,
@@ -173,7 +156,7 @@ func main() {
 	}
 
 	// 启动服务
-	safego.GoWithName("http-server", func() { startServer(server, isHttps, port) })
+	safego.GoWithName("http-server", func() { startServer(server, port) })
 
 	// 检测是否启动成功（使用 safego 防止 goroutine panic 导致进程退出）
 	safego.GoWithName("startup-check", listenStartStatus)
@@ -199,16 +182,8 @@ func main() {
 	log.Println("服务已关闭")
 }
 
-func startServer(server *http.Server, isHttps *bool, port *string) {
-	var err error
-	if *isHttps {
-		// 初始化TLS 证书
-		https.InitCertificateFile()
-		err = server.ListenAndServeTLS(https.PemName, https.KeyName)
-	} else {
-		err = server.ListenAndServe()
-	}
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+func startServer(server *http.Server, port *string) {
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Println("********************* 启动失败，端口：" + *port + " *********************")
 		log.Println(err)
 		os.Exit(1)
@@ -219,24 +194,15 @@ func startServer(server *http.Server, isHttps *bool, port *string) {
 func listenStartStatus() {
 	client := &http.Client{
 		Timeout: 2 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: true,
-			},
-		},
 	}
-	protocol := "http"
-	if *isHttps {
-		protocol = "https"
-	}
-	url := protocol + "://localhost:" + *port + "/api/healthCheck"
+	url := "http://localhost:" + *port + "/api/healthCheck"
 
 	for {
 		time.Sleep(200 * time.Millisecond)
 		r, err := client.Get(url)
 		if err == nil && r != nil {
 			r.Body.Close()
-			log.Println("==================== 系统已启动完成，端口：" + *port + " ，https：" + strconv.FormatBool(*isHttps) + " ====================")
+			log.Println("==================== 系统已启动完成，端口：" + *port + " ====================")
 			runtime.Goexit()
 		}
 	}

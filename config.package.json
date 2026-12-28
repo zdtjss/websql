@@ -14,11 +14,6 @@
     "password": "",
     "db": 0
   },
-  "https": {
-    "enable": false,
-    "organization": "WebSQL",
-    "commonName": "localhost"
-  },
   "export": {
     "dir": "./exports"
   }

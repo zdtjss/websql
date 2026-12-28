@@ -17,65 +17,6 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
-func SaveAIConfig(cfg system.AIConfig) error {
-	system.SaveAIConfigToDB(cfg)
-	// 配置变更后立即失效 Agent 与 Permission 缓存，避免 admin 改了 AI 配置
-	// 但前端还是用旧的 ChatModel / Agent / Permission Agent 跑业务。
-	// 失效是异步的：当前正在跑的 Run 不受影响（它们持有自己的 ChatModel 引用），
-	// 但下一次 GetOrCreate 会用新配置重建。
-	if factory := agent.GetAgentFactory(); factory != nil {
-		factory.InvalidateAll()
-	}
-	agent.InvalidatePermissionAgentCache()
-	return nil
-}
-
-func GetAIConfig() (*system.AIConfig, error) {
-	cfg := system.GetAIConfigFromDB()
-	if cfg == nil {
-		return nil, nil
-	}
-	return cfg, nil
-}
-
-func HandleSaveConfig(w http.ResponseWriter, r *http.Request) {
-	// 安全：修改全局模型地址/密钥会让所有用户的提示词、表结构与查询结果发往新地址，
-	// 必须仅管理员可操作（与 system.SaveAIConfigHandler 保持一致）
-	if !admin.CheckAdminPower(w, r) {
-		return
-	}
-	var cfg system.AIConfig
-	if err := httpx.DecodeJSON(r, &cfg); err != nil {
-		log.Printf("[AI] 参数解析失败 - err=%v\n", err)
-		response.WriteErr(w, http.StatusOK, 500, "参数解析失败")
-		return
-	}
-	if err := SaveAIConfig(cfg); err != nil {
-		log.Printf("[AI] 保存配置失败 - err=%v\n", err)
-		response.WriteErr(w, http.StatusOK, 500, "保存配置失败")
-		return
-	}
-	response.WriteOK(w, "保存成功")
-}
-
-func HandleGetConfig(w http.ResponseWriter, r *http.Request) {
-	// AI 配置包含明文 apiKey，仅管理员可读取（与 SaveAIConfigHandler 保持一致）
-	if !admin.CheckAdminPower(w, r) {
-		return
-	}
-	cfg, err := GetAIConfig()
-	if err != nil {
-		log.Printf("[AI] 获取配置失败 - err=%v\n", err)
-		response.WriteErr(w, http.StatusOK, 500, "获取配置失败")
-		return
-	}
-	if cfg == nil {
-		response.WriteOK(w, nil)
-		return
-	}
-	response.WriteOK(w, cfg)
-}
-
 // HandleTestConfig 使用 Eino 组件测试 AI 连接，与 Agent 实际运行路径一致
 func HandleTestConfig(w http.ResponseWriter, r *http.Request) {
 	// 安全：连接测试会由服务端向任意 baseUrl 发起请求（可被用作内网探测），仅管理员可用

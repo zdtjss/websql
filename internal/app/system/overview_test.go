@@ -408,6 +408,40 @@ func TestWriteInstanceHeartbeat_UpsertAndRemove(t *testing.T) {
 	}
 }
 
+// TestIsPrimaryInstance 校验多实例选主：本地/桌面恒为主；远程按在线实例运行时间最长者为主，
+// 更老的实例下线后由当前实例接替。
+func TestIsPrimaryInstance(t *testing.T) {
+	db := setupOverviewDB(t)
+	cfg := withRemoteConfig(t)
+
+	// 本地/桌面模式为单实例，恒为主实例
+	cfg.IsRemote = false
+	if !IsPrimaryInstance() {
+		t.Fatal("本地模式应恒为主实例")
+	}
+	cfg.IsRemote = true
+
+	self := InstanceID()
+	mustExec(t, db, `INSERT INTO t_instance_heartbeat (instance_id, hostname, addr, pid, mode, started_at, last_seen_at, metrics)
+		VALUES (?, 'h', '', 1, 'remote', datetime(CURRENT_TIMESTAMP, '-100 seconds'), CURRENT_TIMESTAMP, '')`, self)
+	if !IsPrimaryInstance() {
+		t.Fatal("仅当前实例在线时应为主实例")
+	}
+
+	// 存在运行时间更长的在线实例：主实例为对方
+	mustExec(t, db, `INSERT INTO t_instance_heartbeat (instance_id, hostname, addr, pid, mode, started_at, last_seen_at, metrics)
+		VALUES ('other-older', 'h2', '', 2, 'remote', datetime(CURRENT_TIMESTAMP, '-1000 seconds'), CURRENT_TIMESTAMP, '')`)
+	if IsPrimaryInstance() {
+		t.Fatal("存在运行时间更长的在线实例时当前实例不应为主实例")
+	}
+
+	// 更老的实例离线后由当前实例接替
+	mustExec(t, db, `UPDATE t_instance_heartbeat SET last_seen_at = datetime(CURRENT_TIMESTAMP, '-60 seconds') WHERE instance_id = 'other-older'`)
+	if !IsPrimaryInstance() {
+		t.Fatal("更老的实例离线后应由当前实例接替主实例")
+	}
+}
+
 // TestAdminOverview_DegradedWithoutDB 管理库不可用时降级：计数为 0、db=error、仅返回当前实例。
 func TestAdminOverview_DegradedWithoutDB(t *testing.T) {
 	oldCfg := config.Get()

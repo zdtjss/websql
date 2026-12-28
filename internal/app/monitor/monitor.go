@@ -1605,28 +1605,17 @@ func parseHistoryTime(s string, defaultTime time.Time) (time.Time, bool) {
 // metricRetentionDays 监控指标保留天数，超过此天数的数据自动删除
 const metricRetentionDays = 30
 
-// StartMetricCleaner 启动监控指标自动清理后台任务。
-// 每 24 小时清理一次，删除 collected_at 早于 30 天前的数据。
-// 启动后立即执行一次清理，之后按周期执行。
-func StartMetricCleaner() {
-	safego.GoWithName("monitor-metric-cleaner", func() {
-		// 启动后先清理一次
-		cleanExpiredMetrics()
-		ticker := time.NewTicker(24 * time.Hour)
-		defer ticker.Stop()
-		for range ticker.C {
-			cleanExpiredMetrics()
-		}
-	})
-}
+// metricCleanInterval 监控指标清理周期（每 24 小时清理一次）。
+const metricCleanInterval = 24 * time.Hour
 
 // cleanExpiredMetrics 删除 30 天前的监控指标数据
 func cleanExpiredMetrics() {
-	if dbaccess.Get() == nil {
+	db := dbaccess.GetOrNil()
+	if db == nil {
 		return
 	}
 	cutoff := time.Now().AddDate(0, 0, -metricRetentionDays)
-	result, err := dbaccess.Get().Exec("DELETE FROM t_monitor_metric WHERE collected_at < ?", cutoff)
+	result, err := db.Exec("DELETE FROM t_monitor_metric WHERE collected_at < ?", cutoff)
 	if err != nil {
 		// 表不存在时静默跳过
 		if !dberr.IsTableNotExist(err) {
@@ -1644,24 +1633,15 @@ func cleanExpiredMetrics() {
 // metricCollectorInterval 后台采集周期；粒度与典型监控一致，如需更密可调此常量。
 const metricCollectorInterval = 60 * time.Second
 
-// StartMetricCollector 启动后台指标采集任务。
-// 每 60 秒遍历所有数据库连接，采集核心指标并持久化到 t_monitor_metric，
-// 供"性能趋势 → 历史趋势"查询。启动后立即采集一次。
-func StartMetricCollector() {
-	safego.GoWithName("monitor-metric-collector", func() {
-		collectAllMetrics()
-		ticker := time.NewTicker(metricCollectorInterval)
-		defer ticker.Stop()
-		for range ticker.C {
-			collectAllMetrics()
-		}
-	})
-}
+// collectConcurrency 单轮采集的最大并发连接数，避免连接较多时瞬时打满目标库与管理库。
+const collectConcurrency = 8
 
-// collectAllMetrics 枚举所有连接并采集指标。
+// collectAllMetrics 枚举所有连接并并发采集指标（有界并发）。
 // SQLite 无 QPS/TPS/缓冲池指标，跳过；连接失败（GetConnNoCheck 返回 nil）跳过。
+// 等待本轮全部结束后再返回，轮次之间不会重叠。
 func collectAllMetrics() {
-	if dbaccess.Get() == nil {
+	db := dbaccess.GetOrNil()
+	if db == nil {
 		return
 	}
 	type connRow struct {
@@ -1669,13 +1649,15 @@ func collectAllMetrics() {
 		DbType string `db:"db_type"`
 	}
 	var list []connRow
-	if err := dbaccess.Get().Select(&list, "SELECT id, db_type FROM t_conn"); err != nil {
+	if err := db.Select(&list, "SELECT id, db_type FROM t_conn"); err != nil {
 		// 表不存在时静默跳过（与 cleanExpiredMetrics 一致）
 		if !dberr.IsTableNotExist(err) {
 			logger.Errorf("采集器查询连接列表失败: %v", err)
 		}
 		return
 	}
+	sem := make(chan struct{}, collectConcurrency)
+	var wg sync.WaitGroup
 	for _, r := range list {
 		if r.DbType == "sqlite" {
 			continue // SQLite 无 QPS/TPS/缓冲池指标
@@ -1683,8 +1665,15 @@ func collectAllMetrics() {
 		if isConnCoolingDown(r.Id) {
 			continue // 近期采集失败的连接冷却中，跳过重试避免高频重连刷日志
 		}
-		collectOneConnMetrics(r.Id, r.DbType)
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(connId, dbType string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			collectOneConnMetrics(connId, dbType)
+		}(r.Id, r.DbType)
 	}
+	wg.Wait()
 }
 
 // connFailSkip 记录采集失败连接的冷却截止时间（connId -> 放行时间）。

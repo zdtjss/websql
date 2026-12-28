@@ -25,7 +25,7 @@ Wails v3 不支持交叉编译，**必须在目标平台原生构建**。运行 
 - 检查端口是否被占用：`netstat -an | grep 8080`
 - 检查防火墙是否放行对应端口
 - 查看日志：`./logs/websql-YYYY-MM-DD.log`（日志按天轮转，保留 7 天）或容器内 `/app/logs/`
-- 若以 `-https` 启动，访问地址应为 `https://host:port`，自签名证书需浏览器手动信任
+- 生产环境经 nginx 反向代理访问时，请按 [部署与构建](deployment.md) 的「nginx 反向代理配置示例」配置代理与 `security.trustedProxies`；本服务仅监听 HTTP，不再内置 HTTPS
 
 ## Q5：`build_release.py` 与 `release.bat` 有何区别？
 

@@ -6,11 +6,6 @@
     "maxOpenConns": 10,
     "maxIdleConns": 3
   },
-  "https": {
-    "enable": false,
-    "organization": "Nway",
-    "commonName": "websql.nway.com"
-  },
   "skill": {
     "maxConcurrent": 4,
     "maxConcurrentPerUser": 2,

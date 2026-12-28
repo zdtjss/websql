@@ -202,11 +202,6 @@ type Config struct {
 		Password string `json:"password"`
 		DB       int    `json:"db"`
 	} `json:"redis"`
-	Https struct {
-		Enable       bool   `json:"enable"`
-		Organization string `json:"organization"`
-		CommonName   string `json:"commonName"`
-	} `json:"https"`
 	OutterUser string   `json:"outterUser"`
 	AllowedIP  []string `json:"allowedIP"`
 	Security   struct {
@@ -217,14 +212,6 @@ type Config struct {
 		// 仅远程模式生效：配置后按 X-Forwarded-For 解析客户端 IP；留空时安全默认只取 TCP 对端地址。
 		TrustedProxies []string `json:"trustedProxies"`
 	} `json:"security"`
-	AI struct {
-		Provider       string  `json:"provider"`
-		BaseURL        string  `json:"baseUrl"`
-		Model          string  `json:"model"`
-		ApiKey         string  `json:"apiKey"`
-		Temperature    float32 `json:"temperature"`
-		EnableThinking bool    `json:"enableThinking"`
-	} `json:"ai"`
 	// Skill 技能脚本（Python 子进程）的执行资源约束。
 	// 留 0 时使用默认值：maxConcurrent=min(2×CPU,16)、maxConcurrentPerUser=2、
 	// queueMaxWaitSec=60；executor=auto（常驻 worker 池可用则用之，否则回退 one-shot）。

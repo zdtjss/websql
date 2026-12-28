@@ -514,11 +514,6 @@ func LoadConfigFromDB() {
 
 	loadSystemConfigValue("system.outterUser", &config.Get().OutterUser)
 	loadSystemConfigValue("system.allowedIP", &config.Get().AllowedIP)
-	loadSystemConfigValue("ai.provider", &config.Get().AI.Provider)
-	loadSystemConfigValue("ai.baseUrl", &config.Get().AI.BaseURL)
-	loadSystemConfigValue("ai.model", &config.Get().AI.Model)
-	loadSystemConfigValue("ai.apiKey", &config.Get().AI.ApiKey)
-
 }
 
 func loadSystemConfigValue(key string, target any) {

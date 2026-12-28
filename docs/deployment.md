@@ -11,7 +11,7 @@ WebSQL 提供 **Web 版**与 **桌面版** 两种部署形态，共享同一套 
 | 维度        | Web 版                          | 桌面版                                     |
 | --------- | ------------------------------ | --------------------------------------- |
 | **部署形态**  | 解压即用的单服务，部署于服务器                | 原生桌面窗口，双击即用                             |
-| **访问方式**  | 浏览器访问 HTTP / HTTPS             | Wails v3 WebView2 原生窗口                  |
+| **访问方式**  | 浏览器访问 HTTP / HTTPS（TLS 由前置代理终止） | Wails v3 WebView2 原生窗口                  |
 | **用户认证**  | 密码 / 指纹·面容 / 第三方 Token         | 免登录，自动以本地用户身份运行                         |
 | **权限模式**  | 四级 RBAC 权限控制                  | 本地模式，拥有全部权限                             |
 | **管理库**   | MySQL / MariaDB / SQLite       | SQLite（纯 Go 实现，零外部依赖）                    |
@@ -25,7 +25,7 @@ WebSQL 提供 **Web 版**与 **桌面版** 两种部署形态，共享同一套 
 
 - **解压即用，零外部运行时**：纯 Go 编译（`CGO_ENABLED=0`），无 CGO、无 JVM、无 Node 依赖；SQLite 迁移脚本随二进制内嵌，前端静态资源与技能包随发行包分发；标准报告导出不依赖 Python
 - **跨平台编译**：支持在任意平台交叉编译 Windows / Linux / macOS（amd64 / arm64）产物
-- **HTTPS 开箱可用**：`-https` 启动即自动生成自签名证书（有效期 10 年，证书信息取自 `config.json`），浏览器首次访问需手动信任
+- **TLS 由前置反向代理终止**：生产环境建议由 nginx 提供 HTTPS（受信任证书、HTTP→HTTPS 跳转、HSTS），本服务仅监听 HTTP，配置见下方「nginx 反向代理配置示例」
 - **容器化友好**：仓库内置 `Dockerfile`，一条命令构建镜像
 
 ### 桌面版
@@ -187,9 +187,6 @@ cd websql
 # 启动服务（默认端口 80，可通过 -port 指定）
 ./WebSql -port 8080
 
-# 启用 HTTPS（默认端口 443，自签名证书自动生成于程序同目录）
-./WebSql -https
-
 # 后台运行（Linux）
 nohup ./WebSql -port 8080 > websql.log 2>&1 &
 
@@ -227,11 +224,65 @@ mysql -u root -p websql < migrations/mysql_full.sql
 
 - `db.connectTimeoutSec`：受管数据库连接超时（秒），默认 10
 - `db.queryTimeoutSec`：受管数据库语句超时（秒），默认 300
-- `https.enable` / `https.organization` / `https.commonName`：自签名证书信息
 - `security.aesKey`：非本地（远程）模式必填，base64 编码的 16 / 24 / 32 字节密钥，缺失时拒绝启动
 - `security.trustedProxies`：远程模式经反向代理部署时的受信代理 IP/CIDR 列表（如 `["127.0.0.1/32", "::1/128"]`）。配置后按 `X-Forwarded-For` 解析客户端 IP；留空时安全默认只取 TCP 对端地址（忽略转发头，防止伪造 IP 绕过白名单与限流）
 
 只读标记与 SSH 跳板机配置保存在管理库 `t_system_config`（key 前缀分别为 `conn.readOnly.`、`conn.ssh.`），不新增表 / 列，升级无需额外迁移。
+
+### nginx 反向代理配置示例（生产推荐）
+
+本服务仅监听 HTTP，不再内置 HTTPS；生产环境由 nginx 终止 TLS，并承担证书管理、HTTP→HTTPS 跳转与 HSTS。假设 WebSQL 监听 `8080`，示例配置如下：
+
+```nginx
+# /etc/nginx/conf.d/websql.conf
+server {
+    listen 80;
+    server_name websql.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name websql.example.com;
+
+    ssl_certificate     /etc/nginx/ssl/websql.crt;
+    ssl_certificate_key /etc/nginx/ssl/websql.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_session_cache   shared:SSL:10m;
+
+    # 确认 HTTPS 稳定后可开启 HSTS
+    # add_header Strict-Transport-Security "max-age=31536000" always;
+
+    # 与后端上传请求体硬上限（100MB）对齐
+    client_max_body_size 100m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+
+        # 必须保留原始 Host：远程模式跨站校验用 Host 与 Origin 比对，改写 Host 会误拒 POST
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # SSE 流式接口（AI 对话、树流式加载、导出等）不能缓冲；
+        # 读超时需覆盖后端 10 分钟的 WriteTimeout，避免长任务被提前断开
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+}
+```
+
+部署要点：
+
+- **配置 `security.trustedProxies`**：如 `["127.0.0.1/32", "::1/128"]`（Docker 场景填 nginx 所在容器网段，如 `["172.18.0.0/16"]`）。不配置时服务会忽略 `X-Forwarded-For`，登录限流、IP 白名单与审计日志里的客户端 IP 全部变成 nginx 地址。
+- **只对外暴露 443**：后端端口（如 `8080`）仅允许 nginx 访问（防火墙 / 安全组限制）。服务本身不校验 `X-Forwarded-Proto`，无法阻止绕过代理直连明文端口。
+- **WebAuthn 指纹 / 面容登录**要求浏览器信任的 HTTPS 证书，需使用受信任 CA 签发（公网 CA 或内网受信 CA），自签证书无法使用该功能。
+- **Docker 场景**：`proxy_pass` 指向宿主机映射端口（如 `http://127.0.0.1:8080`）或同一 Docker 网络内的服务名（如 `http://websql:80`），其余指令相同。
 
 ***
 
@@ -306,11 +357,6 @@ Redis 配置只从 `config.json`（或 `config.docker.json`）读取，不再读
     "addr": "redis:6379",
     "password": "",
     "db": 0
-  },
-  "https": {
-    "enable": false,
-    "organization": "WebSQL",
-    "commonName": "localhost"
   },
   "export": {
     "dir": "./exports"

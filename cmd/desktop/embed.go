@@ -8,7 +8,7 @@ import "embed"
 //go:embed all:static
 var staticFS embed.FS
 
-// configData 嵌入桌面版专用配置，确保 isRemote=false、https.enable=false。
+// configData 嵌入桌面版专用配置，确保 isRemote=false。
 //
 //go:embed config.desktop.json
 var configData []byte

@@ -43,7 +43,7 @@ func ModelCapabilities(modelID string) map[string]bool {
 	if len(cfg.Capabilities) > 0 {
 		return capabilitySet(cfg.Capabilities)
 	}
-	// 3. 兜底：按模型名再推断一次（例如旧扁平键配置路径未填充能力字段时）
+	// 3. 兜底：按模型名再推断一次（例如模型配置缺少能力字段时）
 	return capabilitySet(system.CapabilitiesForModelName(cfg.Model))
 }
 

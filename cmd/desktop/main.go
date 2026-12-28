@@ -15,7 +15,6 @@ import (
 
 	app "websql/internal/app"
 	connpkg "websql/internal/app/conn"
-	"websql/internal/app/monitor"
 	sqlhand "websql/internal/app/sqleditor"
 	"websql/internal/app/system"
 	"websql/internal/audit"
@@ -72,7 +71,7 @@ func main() {
 	}
 	logutils.Init(logDir, "websql", 7)
 
-	// 桌面模式：从内嵌的 config.desktop.json 加载配置（isRemote=false, https.enable=false）
+	// 桌面模式：从内嵌的 config.desktop.json 加载配置（isRemote=false）
 	cfg, err := config.ParseFromBytes(configData)
 	if err != nil {
 		log.Fatalf("[Desktop] 解析内嵌配置失败: %v", err)
@@ -189,8 +188,6 @@ func main() {
 
 	audit.GetAuditService()
 	audit.StartAuditLogCleaner()
-	monitor.StartMetricCleaner()
-	monitor.StartMetricCollector()
 
 	app.Init(mngtDB)
 

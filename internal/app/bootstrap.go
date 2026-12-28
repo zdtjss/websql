@@ -8,6 +8,7 @@ import (
 	admin "websql/internal/app/admin"
 	"websql/internal/app/conn"
 	"websql/internal/app/dbops"
+	"websql/internal/app/monitor"
 	"websql/internal/app/permission"
 	"websql/internal/app/sqleditor"
 	"websql/internal/app/system"
@@ -47,6 +48,7 @@ func Init(db *sqlx.DB) {
 	admin.StartLifecycle()
 	permission.StartLifecycle()
 	dbops.StartLifecycle()
+	monitor.StartLifecycle()
 	sqleditor.StartHistoryWriter()
 	agent.StartLifecycle()
 
@@ -69,6 +71,7 @@ func Close() {
 	admin.StopPermissionRevisionWatcher()
 	agent.ShutdownLifecycle()
 	dbops.ShutdownLifecycle()
+	monitor.ShutdownLifecycle()
 	permission.ShutdownLifecycle()
 	admin.ShutdownLifecycle()
 	store.ShutdownCacheCleanup()

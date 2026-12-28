@@ -787,8 +787,10 @@ func metricRetentionDays(db *sqlx.DB) int {
 	if db == nil {
 		return defaultMetricRetentionDays
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
 	var raw string
-	if err := db.Get(&raw, "SELECT config_value FROM t_system_config WHERE config_key = ?", metricRetentionConfigKey); err != nil {
+	if err := db.GetContext(ctx, &raw, "SELECT config_value FROM t_system_config WHERE config_key = ?", metricRetentionConfigKey); err != nil {
 		return defaultMetricRetentionDays
 	}
 	days, err := strconv.Atoi(strings.TrimSpace(raw))
