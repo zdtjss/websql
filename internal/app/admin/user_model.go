@@ -7,7 +7,7 @@ type User struct {
 	LoginName string    `json:"loginName" db:"login_name"`
 	Name      string    `json:"name"`
 	Pwd       string    `json:"pwd"`
-	Bio       string    `json:"bio"`
+	Bio       string    `json:"-" db:"bio"`
 }
 
 type UserPower struct {

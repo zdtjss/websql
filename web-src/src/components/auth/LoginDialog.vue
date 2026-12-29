@@ -18,17 +18,25 @@
 </template>
 
 <script setup>
-import { useLogin } from '@/composables/useLogin'
 import { getPublicConfig } from '@/api/system'
+import { loginByBio as loginByBioApi } from '@/api/auth'
 import http from '@/api/index'
 import { ElMessage } from 'element-plus'
-import { client, server } from '@passwordless-id/webauthn'
 import { reactive, ref, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { resetDefaultHomepageCache } from '@/router'
 import { readStoredUser, resolveLandingPath } from '@/router/landing'
 import { useStorage, restoreFromBackend } from '@/composables/useStorage'
 import { useAuthStore } from '@/stores/auth'
+import {
+  bioSkipAutoLoginKey,
+  createBioAssertion,
+  handleBioCredentialMissing,
+  isBioCancelError,
+  isPlatformAuthenticatorAvailable,
+  readStoredBioCredential,
+  saveStoredBioCredential,
+} from '@/utils/bioAuth'
 
 const router = useRouter()
 const storage = useStorage()
@@ -52,12 +60,18 @@ const loginRules = reactive({
   ]
 })
 
-const bioLocalStorageKey = 'nway_websql_bio_credential_id'
+// 生物识别自动登录失败/取消后需要回落到密码表单，避免 watch 再次触发自动登录形成循环
+let suppressAutoLogin = false
+// 自动登录（含平台认证器检测）进行中：避免重复触发产生并发的生物识别弹框
+let autoLoginPending = false
 
 watch(dialogVisible, (newVal) => {
-  if (newVal) {
-    tryAutoLogin()
+  if (!newVal) return
+  if (suppressAutoLogin) {
+    suppressAutoLogin = false
+    return
   }
+  tryAutoLogin()
 })
 
 function handleClose() {
@@ -151,20 +165,18 @@ function loginByToken(token) {
 }
 
 async function loginBio() {
-  const credential = window.localStorage.getItem(bioLocalStorageKey)
-  let authentication = await client.authenticate({
-    allowCredentials: credential == null ? [] : [JSON.parse(credential)],
-    challenge: server.randomChallenge()
-  })
-
-  const params = new URLSearchParams()
-  params.append('key', authentication.id)
-  params.append('loginType', 'bio')
-  http.post('/login', params).then((resp) => {
+  try {
+    const params = await createBioAssertion()
+    const resp = await loginByBioApi(params)
     if (resp.data.code == 200) {
       const token = resp.headers.get('authentication')
       if (token) authStore.setToken(token)
       authStore.setUser(resp.data.data)
+      const stored = readStoredBioCredential()
+      saveStoredBioCredential({
+        id: params.key,
+        transports: stored?.id === params.key ? stored.transports : [],
+      })
       loginForm.value = {}
       logining.value = false
       dialogVisible.value = false
@@ -172,28 +184,50 @@ async function loginBio() {
       ElMessage('登录成功')
       navigateAfterLogin()
     } else {
-      console.error('[LoginDialog] bio登录失败 - code:', resp.data.code)
-      ElMessage.error(resp.data.msg || '登录失败')
+      const msg = resp.data.msg || '登录失败'
+      if (handleBioCredentialMissing(msg)) {
+        ElMessage.error('本机指纹/面容凭证已失效，请使用密码登录后重新注册')
+      } else {
+        ElMessage.error(msg)
+      }
+      suppressAutoLogin = true
       dialogVisible.value = true
     }
-  }).catch((error) => {
+  } catch (error) {
+    // 用户取消系统验证框时静默返回并回到密码登录
+    if (isBioCancelError(error)) {
+      suppressAutoLogin = true
+      dialogVisible.value = true
+      return
+    }
     console.error('[LoginDialog] bio登录异常:', error)
-    ElMessage.error('登录失败')
+    if (!error?.response) {
+      ElMessage.error(error?.message || '登录失败')
+    }
+    suppressAutoLogin = true
     dialogVisible.value = true
-  })
+  }
 }
 
-function tryAutoLogin() {
+async function tryAutoLogin() {
+  if (autoLoginPending) return
   const searchParams = new URLSearchParams(window.location.search)
   const authorization = searchParams.get('authorization')
   if (authorization) {
     loginByToken(authorization)
-  } else {
-    const credentialId = window.localStorage.getItem(bioLocalStorageKey)
-    if (credentialId && client.isAvailable()) {
-      dialogVisible.value = false
-      loginBio()
-    }
+    return
+  }
+  // 显式退出登录后（成功登录前）：只展示密码登录，不自动唤起生物识别
+  if (sessionStorage.getItem(bioSkipAutoLoginKey)) return
+  const credential = readStoredBioCredential()
+  if (!credential) return
+  autoLoginPending = true
+  try {
+    if (!(await isPlatformAuthenticatorAvailable())) return
+    dialogVisible.value = false
+    await loginBio()
+  } finally {
+    autoLoginPending = false
   }
 }
 

@@ -1,6 +1,5 @@
 import { ref, type Ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { client, server } from '@passwordless-id/webauthn'
 import { type AxiosHeaders } from 'axios'
 import {
   loginByPassword,
@@ -9,8 +8,13 @@ import {
   type CurrentUser,
 } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
-
-const bioLocalStorageKey = 'nway_websql_bio_credential_id'
+import {
+  createBioAssertion,
+  handleBioCredentialMissing,
+  isBioCancelError,
+  readStoredBioCredential,
+  saveStoredBioCredential,
+} from '@/utils/bioAuth'
 
 export interface UseLoginResult {
   login: (name: string, password: string) => Promise<CurrentUser | null>
@@ -83,24 +87,37 @@ export function useLogin(): UseLoginResult {
     loading.value = true
     error.value = null
     try {
-      const credential = window.localStorage.getItem(bioLocalStorageKey)
-      const authentication = await client.authenticate({
-        allowCredentials: credential == null ? [] : [JSON.parse(credential)],
-        challenge: server.randomChallenge(),
-      })
-      const resp = await loginByBioApi(authentication.id)
+      const params = await createBioAssertion()
+      const resp = await loginByBioApi(params)
       if (resp.data.code !== 200) {
-        error.value = resp.data.msg || '登录失败'
+        const msg = resp.data.msg || '登录失败'
+        if (handleBioCredentialMissing(msg)) {
+          error.value = '本机指纹/面容凭证已失效，请使用密码登录后重新注册'
+        } else {
+          error.value = msg
+        }
         ElMessage.error(error.value)
         return null
       }
       const token = (resp.headers as AxiosHeaders).get('authentication') as string
       authStore.setToken(token)
       authStore.setUser(resp.data.data)
+      const stored = readStoredBioCredential()
+      saveStoredBioCredential({
+        id: params.key,
+        transports: stored?.id === params.key ? stored.transports : [],
+      })
       return resp.data.data
-    } catch {
-      error.value = '登录失败'
-      ElMessage.error('登录失败')
+    } catch (e: any) {
+      // 用户取消系统验证框时静默返回，不提示错误
+      if (isBioCancelError(e)) {
+        return null
+      }
+      const msg = e?.response?.data?.msg || e?.message || '登录失败'
+      error.value = msg
+      if (!e?.response) {
+        ElMessage.error(msg)
+      }
       return null
     } finally {
       loading.value = false

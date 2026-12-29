@@ -61,6 +61,25 @@ INSERT IGNORE INTO t_user (id, login_name, name, pwd, bio) VALUES ('825683877312
 -- local 用户，用于本地/桌面模式自动登录，密码是 1，属于 admin 角色
 INSERT IGNORE INTO t_user (id, login_name, name, pwd, bio) VALUES ('825683877312860161', 'local', 'local', '7e2e1f2e1eb71a6f7915a96201237ff0','');
 
+-- 生物识别（WebAuthn）凭证表：服务端保存公钥、签名计数器等，登录时必须验签
+create table if not exists t_user_bio_credential (
+    id varchar(36) primary key,
+    user_id varchar(36) not null,
+    client_type varchar(16) not null default 'pc',
+    user_handle varchar(128) not null default '',
+    credential_id varchar(1400) not null,
+    credential_id_hash char(64) not null,
+    public_key varchar(2048) not null,
+    algorithm varchar(16) not null,
+    sign_count bigint not null default 0,
+    transports varchar(128) default '',
+    is_valid tinyint not null default 1,
+    created_at datetime default current_timestamp,
+    updated_at datetime default current_timestamp on update current_timestamp,
+    unique key uk_bio_credential_hash (credential_id_hash),
+    unique key uk_bio_user_client (user_id, client_type)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+
 create table if not exists t_user_role (
 	id varchar(36) primary key,
 	user_id varchar(36),
@@ -247,7 +266,8 @@ INSERT IGNORE INTO t_schema_migration (version, description, checksum) VALUES
 ('0013_config_revision', 'applied via full init', ''),
 ('0014_instance_metric_history', 'applied via full init', ''),
 ('0015_instance_pool_history', 'applied via full init', ''),
-('0016_instance_metric_history_host_mem', 'applied via full init', '');
+('0016_instance_metric_history_host_mem', 'applied via full init', ''),
+('0018_user_bio_credential', 'applied via full init', '');
 
 -- 全局权限修订号（单行表）：角色/权限变更与 Revision 同事务提交
 CREATE TABLE IF NOT EXISTS t_permission_revision (

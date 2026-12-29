@@ -228,4 +228,11 @@ type Config struct {
 		WorkerIdleTTLSec     int    `json:"workerIdleTTLSec"`
 		WorkerMaxJobs        int    `json:"workerMaxJobs"`
 	} `json:"skill"`
+	// WebAuthn 指纹/面容登录配置：默认按请求 Origin 推导 RP ID 并做同源校验，适合同域部署；
+	// 若前端经独立域名访问或反向代理改写 Origin，需显式配置 rpId 与 allowedOrigins。
+	WebAuthn struct {
+		RPID                string `json:"rpId"`
+		AllowedOrigins      string `json:"allowedOrigins"`
+		ChallengeTTLSeconds int    `json:"challengeTtlSeconds"`
+	} `json:"webauthn"`
 }

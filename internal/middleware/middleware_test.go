@@ -49,7 +49,7 @@ func TestAuthMiddlewareRemoteMode(t *testing.T) {
 	h := AuthMiddleware()(next)
 
 	// 非 API 与跳过路径直接放行
-	for _, path := range []string{"/index.html", "/api/login", "/api/healthCheck", "/api/system/config/public"} {
+	for _, path := range []string{"/index.html", "/api/login", "/api/login/bio/challenge", "/api/healthCheck", "/api/system/config/public"} {
 		called = false
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))

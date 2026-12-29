@@ -18,7 +18,7 @@ var ErrUserNotFound = errors.New("用户不存在")
 // UserRepo 定义用户数据访问接口，所有 SQL 查询均在此实现
 type UserRepo interface {
 	FindByLoginName(loginName string) (*User, error)
-	FindByBio(hashedBioKey string) (*User, error)
+	FindById(id string) (*User, error)
 	FindByLoginNameForToken(loginName any) (*User, error)
 	FindUserPower(userId string) []string
 	FindUserPowerDetails(userId string) []*PowerDetail
@@ -30,7 +30,6 @@ type UserRepo interface {
 	GetPassword(userId string) (string, error)
 	CheckUserExist(user *User) error
 	Save(user *User) error
-	SaveUserBio(userId, hashedBioKey string) error
 	ChangePassword(userId, hashedPwd string) error
 	InitUser(userId, name, loginName, hashedPwd string) error
 	Delete(id string) error
@@ -58,9 +57,9 @@ func (r *userRepo) FindByLoginName(loginName string) (*User, error) {
 	return &users[0], nil
 }
 
-func (r *userRepo) FindByBio(hashedBioKey string) (*User, error) {
+func (r *userRepo) FindById(id string) (*User, error) {
 	var users []User
-	err := r.db.Select(&users, "select id,login_name,name from t_user where bio = ?", hashedBioKey)
+	err := r.db.Select(&users, "select id,login_name,name from t_user where id = ? limit 1", id)
 	if err != nil {
 		return nil, err
 	}
@@ -310,12 +309,6 @@ func (r *userRepo) Save(user *User) error {
 	}
 	syncRevisionAfterCommit()
 	return nil
-}
-
-func (r *userRepo) SaveUserBio(userId, hashedBioKey string) error {
-	stmt, _ := r.db.Prepare("update t_user set bio = ? where id = ?")
-	_, err := stmt.Exec(hashedBioKey, userId)
-	return err
 }
 
 func (r *userRepo) ChangePassword(userId, hashedPwd string) error {

@@ -10,11 +10,35 @@ import (
 	"websql/internal/store"
 )
 
+type loginRequest struct {
+	Name         string           `json:"name"`
+	Password     string           `json:"password"`
+	Key          string           `json:"key"`
+	LoginType    string           `json:"loginType"`
+	ClientType   string           `json:"clientType"`
+	ChallengeId  string           `json:"challengeId"`
+	BioAssertion *bioAssertionDTO `json:"bioAssertion"`
+}
+
 func Login(w http.ResponseWriter, r *http.Request) {
-	loginName := httpx.PostForm(r, "name")
-	pwd := httpx.PostForm(r, "password")
-	key := httpx.PostForm(r, "key")
-	loginType := httpx.PostForm(r, "loginType")
+	req := loginRequest{}
+	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+		if err := httpx.DecodeJSON(r, &req); err != nil {
+			response.WriteErr(w, 200, 400, "请求参数解析失败")
+			return
+		}
+	} else {
+		req.Name = httpx.PostForm(r, "name")
+		req.Password = httpx.PostForm(r, "password")
+		req.Key = httpx.PostForm(r, "key")
+		req.LoginType = httpx.PostForm(r, "loginType")
+		req.ClientType = httpx.PostForm(r, "clientType")
+		req.ChallengeId = httpx.PostForm(r, "challengeId")
+	}
+	loginName := req.Name
+	pwd := req.Password
+	key := req.Key
+	loginType := req.LoginType
 
 	var user *User
 	switch loginType {
@@ -39,17 +63,32 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		}
 		user.LoginName = loginName
 	case "bio":
-		u, err := findByBio(key)
+		credential, err := verifyBioLogin(r, bioLoginInput{
+			Key:         key,
+			ClientType:  req.ClientType,
+			ChallengeId: req.ChallengeId,
+			Assertion:   req.BioAssertion,
+		})
+		if err != nil {
+			if biz, ok := asBioBizError(err); ok {
+				response.WriteErr(w, 200, 400, biz.msg)
+			} else {
+				log.Printf("生物识别登录失败: %v", err)
+				response.WriteErr(w, 200, 500, "操作失败")
+			}
+			return
+		}
+		u, err := findByID(credential.UserId)
 		if err != nil {
 			log.Printf("查询用户失败: %v", err)
 			response.WriteErr(w, 200, 500, "操作失败")
 			return
 		}
-		user = u
-		if user == nil {
-			response.WriteErr(w, 200, 400, "无效的指纹/面容信息")
+		if u == nil {
+			response.WriteErr(w, 200, 400, "无法获取用户信息")
 			return
 		}
+		user = u
 	case "token":
 		u, err := findByToken(key)
 		if err != nil {

@@ -36,7 +36,7 @@
           </el-button>
           <el-button v-if="registered" type="danger" :loading="removing" @click="remove">
             <el-icon><Delete /></el-icon>
-            删除生物识别
+            解绑生物识别
           </el-button>
         </el-form-item>
       </el-form>
@@ -48,16 +48,17 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete, User } from '@element-plus/icons-vue'
-import { client, parsers, server } from '@passwordless-id/webauthn'
-import { saveUserBio } from '@/api/auth'
+import { getBioStatus, unbindBio } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
-import { useStorage } from '@/composables/useStorage'
-
-const bioLocalStorageKey = 'nway_websql_bio_credential_id'
+import {
+  clearStoredBioCredential,
+  isBioCancelError,
+  isPlatformAuthenticatorAvailable,
+  performBioRegistration,
+} from '@/utils/bioAuth'
 
 const visible = defineModel<boolean>({ default: false })
 const authStore = useAuthStore()
-const storage = useStorage()
 
 const supported = ref(false)
 const registered = ref(false)
@@ -69,23 +70,35 @@ const currentUserId = computed(() => currentUser.value?.id || '')
 const userName = computed(() => currentUser.value?.name || currentUser.value?.id || '')
 const isCurrentUserAdmin = computed(() => !!currentUser.value?.isAdmin && authStore.isRemote)
 
-function refreshState() {
-  supported.value = client.isAvailable()
-  registered.value = !!localStorage.getItem(bioLocalStorageKey)
+function showBioError(error: any, fallback: string) {
+  // http 拦截器已对 HTTP 错误弹过提示，仅客户端本地异常或业务 code 需要兜底展示
+  if (!error?.response) {
+    ElMessage(error?.message || fallback)
+  }
+}
+
+async function refreshState() {
+  supported.value = await isPlatformAuthenticatorAvailable()
+  try {
+    const resp = await getBioStatus('pc')
+    registered.value = resp.data?.code === 200 && resp.data?.data?.bound === true
+  } catch {
+    registered.value = false
+  }
 }
 
 // 兼容按需挂载（v-if）时组件带着 visible=true 首次挂载，open 事件不会补发
 watch(
   visible,
   (opened) => {
-    if (opened) refreshState()
+    if (opened) void refreshState()
   },
   { immediate: true }
 )
 
 async function register() {
   if (!supported.value) {
-    ElMessage.error('您的设备不支持生物识别')
+    ElMessage.error('您的设备不支持指纹/面容识别')
     return
   }
   if (!currentUser.value?.id) {
@@ -94,43 +107,37 @@ async function register() {
   }
   registering.value = true
   try {
-    const registration = await client.register({
-      challenge: server.randomChallenge(),
-      user: { id: currentUser.value.id, name: currentUser.value.name || currentUser.value.id },
-    })
-    const parsed = parsers.parseRegistration(registration)
-    storage.setItem(
-      bioLocalStorageKey,
-      JSON.stringify({ id: parsed.credential.id, transports: parsed.credential.transports }),
-    )
-    const resp = await saveUserBio(parsed.credential.id)
-    if (resp.data.code === 200) {
-      ElMessage.success('注册成功')
-      refreshState()
-    } else {
-      ElMessage.error('注册失败')
-    }
+    await performBioRegistration()
+    ElMessage.success('注册成功')
+    await refreshState()
   } catch (e: any) {
-    if (e?.name !== 'AbortError' && e?.name !== 'NotAllowedError') {
-      ElMessage.error('注册失败')
+    if (isBioCancelError(e)) {
+      ElMessage('已取消生物识别注册')
+      return
     }
+    showBioError(e, '注册失败')
   } finally {
     registering.value = false
   }
 }
 
-function remove() {
+async function remove() {
   removing.value = true
   try {
-    storage.removeItem(bioLocalStorageKey)
-    ElMessage.success('删除成功')
-    refreshState()
+    const resp = await unbindBio('pc')
+    if (resp.data?.code !== 200) {
+      ElMessage.error(resp.data?.msg || '解绑失败')
+      return
+    }
+    clearStoredBioCredential()
+    ElMessage.success('已解绑生物识别')
+    await refreshState()
+  } catch (e: any) {
+    showBioError(e, '解绑失败')
   } finally {
     removing.value = false
   }
 }
-
-void visible
 </script>
 
 <style scoped>

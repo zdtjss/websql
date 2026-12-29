@@ -26,13 +26,12 @@ import (
 // UserService 封装用户相关的业务逻辑：密码哈希、校验、审计记录等
 type UserService interface {
 	FindByLoginName(loginName string) (*User, error)
-	FindByBio(bioKey string) (*User, error)
+	FindById(id string) (*User, error)
 	FindByToken(token string) (*User, error)
 	FindUserBase(loginName, key string) ([]*SharedUser, error)
 	FindUser(roleId, name, loginName, key string, userIdList []string) ([]*User, error)
 	FindUserPage(roleId, name, loginName, key string, page, pageSize int) ([]*User, int, error)
 	Save(user *User, currentUserId, currentUserName string) error
-	SaveUserBio(userId, bioKey string) error
 	ChangePassword(userId, oldPwd, newPwd string) error
 	ResetPassword(userId, newPwd, currentUserId, currentUserName string) error
 	InitUser() error
@@ -73,9 +72,9 @@ func (s *userService) FindByLoginName(loginName string) (*User, error) {
 	return s.repo.FindByLoginName(loginName)
 }
 
-// FindByBio 按指纹/面容信息查询用户
-func (s *userService) FindByBio(bioKey string) (*User, error) {
-	return s.repo.FindByBio(Md5sum(bioKey))
+// FindById 按用户 ID 查询用户
+func (s *userService) FindById(id string) (*User, error) {
+	return s.repo.FindById(id)
 }
 
 // FindByToken 通过外部 token 服务校验并返回本地用户
@@ -239,11 +238,6 @@ func (s *userService) Save(user *User, currentUserId, currentUserName string) er
 	authCache.InvalidateByUserId(user.Id)
 	recordPermissionAudit("save_user", fmt.Sprintf("用户 %s (id=%s, loginName=%s) 保存", user.Name, user.Id, user.LoginName), currentUserId, currentUserName)
 	return nil
-}
-
-// SaveUserBio 保存用户指纹/面容信息
-func (s *userService) SaveUserBio(userId, bioKey string) error {
-	return s.repo.SaveUserBio(userId, Md5sum(bioKey))
 }
 
 // ChangePassword 修改密码，包含旧密码校验
@@ -442,8 +436,8 @@ func findByLoginName(loginName string) (*User, error) {
 	return getDefaultUserService().FindByLoginName(loginName)
 }
 
-func findByBio(bioKey string) (*User, error) {
-	return getDefaultUserService().FindByBio(bioKey)
+func findByID(id string) (*User, error) {
+	return getDefaultUserService().FindById(id)
 }
 
 func findByToken(token string) (*User, error) {

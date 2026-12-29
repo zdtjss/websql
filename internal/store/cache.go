@@ -99,6 +99,27 @@ func (s *shardedStore) get(key string, dist any) {
 	_ = json.Unmarshal(data, dist)
 }
 
+// take 原子读取并删除缓存条目，供一次性凭证（如 WebAuthn challenge）使用。
+func (s *shardedStore) take(key string, dist any) bool {
+	if key == "" {
+		return false
+	}
+	sh := s.getShard(key)
+	now := time.Now()
+	sh.mu.Lock()
+	item, ok := sh.data[key]
+	if !ok {
+		sh.mu.Unlock()
+		return false
+	}
+	delete(sh.data, key)
+	sh.mu.Unlock()
+	if now.After(item.expiresAt) {
+		return false
+	}
+	return json.Unmarshal(item.data, dist) == nil
+}
+
 func (s *shardedStore) cleanExpired() {
 	now := time.Now()
 	for i := range numShards {
@@ -185,6 +206,20 @@ func Remove(key string) {
 		rdb.Del(ctx, key)
 	}
 	localStore.remove(key)
+}
+
+// Take 原子读取并删除一次性缓存条目；Redis 可用时使用 GETDEL 保证多实例下只能消费一次。
+func Take(key string, dist any) bool {
+	if key == "" {
+		return false
+	}
+	if rdb := currentRedis(); rdb != nil {
+		val, err := rdb.GetDel(ctx, key).Result()
+		if err == nil {
+			return json.Unmarshal([]byte(val), dist) == nil
+		}
+	}
+	return localStore.take(key, dist)
 }
 
 func Get(key string, dist any) {

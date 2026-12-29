@@ -166,6 +166,12 @@ func MainRegister(r chi.Router) {
 
 		r.Post("/login", admin.Login)
 		r.Post("/logout", admin.Logout)
+		// 生物识别（WebAuthn）：登录 challenge 匿名签发，其余需登录
+		r.Post("/login/bio/challenge", admin.BioLoginChallenge)
+		r.Post("/login/bio/register/challenge", admin.BioRegisterChallenge)
+		r.Post("/login/bio/register", admin.BioRegister)
+		r.Post("/login/bio/unbind", admin.BioUnbind)
+		r.Get("/login/bio/status", admin.BioStatus)
 
 		r.Post("/saveRole", admin.SaveRole)
 		r.Post("/delRole", admin.DelRole)
@@ -198,7 +204,6 @@ func MainRegister(r chi.Router) {
 		r.Post("/resetUserPassword", admin.ResetUserPassword)
 		r.Post("/delUser", admin.DelUser)
 
-		r.Post("/saveUserBio", admin.SaveUserBio)
 		r.Post("/changePassword", admin.ChangePassword)
 
 		r.Get("/listBackupData", admin.ListBackupData)

@@ -24,6 +24,51 @@ export interface LoginByPasswordParams {
   password: string
 }
 
+/** WebAuthn 登录断言（navigator.credentials.get 结果） */
+export interface BioAssertion {
+  id: string
+  rawId: string
+  clientDataJSON: string
+  authenticatorData: string
+  signature: string
+  userHandle?: string
+}
+
+/** 生物识别登录参数 */
+export interface LoginByBioParams {
+  key: string
+  clientType: string
+  challengeId: string
+  bioAssertion: BioAssertion
+}
+
+/** 生物识别 challenge 响应 */
+export interface BioChallengeResponse {
+  challenge: string
+  challengeId: string
+  rpId: string
+}
+
+/** 生物识别注册 challenge 响应 */
+export interface BioRegisterChallengeResponse extends BioChallengeResponse {
+  userId: string
+  userName: string
+  displayName: string
+}
+
+/** 生物识别注册提交参数 */
+export interface BioRegistrationPayload {
+  clientType: string
+  challengeId: string
+  credentialId: string
+  rawId: string
+  clientDataJSON: string
+  authenticatorData: string
+  publicKey: string
+  publicKeyAlgorithm: number
+  transports: string[]
+}
+
 /** 系统模式信息 */
 export interface SysModeInfo {
   isRemote: boolean
@@ -76,17 +121,50 @@ export function loginByToken(token: string): Promise<AxiosResponse<ApiResponse<C
 
 /**
  * 生物识别登录
- * 对应 POST /login，token 从响应头 authentication 获取
+ * 对应 POST /login（JSON），提交服务端 challenge 与完整 WebAuthn 断言；token 从响应头 authentication 获取
  */
-export function loginByBio(key: string): Promise<AxiosResponse<ApiResponse<CurrentUser>>> {
-  const body = new URLSearchParams()
-  body.append('key', key)
-  body.append('loginType', 'bio')
-  return http.post('/login', body, {
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded'
-    }
+export function loginByBio(params: LoginByBioParams): Promise<AxiosResponse<ApiResponse<CurrentUser>>> {
+  return http.post('/login', {
+    key: params.key,
+    loginType: 'bio',
+    clientType: params.clientType,
+    challengeId: params.challengeId,
+    bioAssertion: params.bioAssertion,
   })
+}
+
+/** 获取生物识别登录 challenge（匿名接口） */
+export function getBioLoginChallenge(
+  clientType = 'pc',
+  credentialId?: string,
+): Promise<AxiosResponse<ApiResponse<BioChallengeResponse>>> {
+  return http.post('/login/bio/challenge', { clientType, credentialId })
+}
+
+/** 获取生物识别注册 challenge（需登录） */
+export function getBioRegisterChallenge(
+  clientType = 'pc',
+): Promise<AxiosResponse<ApiResponse<BioRegisterChallengeResponse>>> {
+  return http.post('/login/bio/register/challenge', { clientType })
+}
+
+/** 提交生物识别注册响应（需登录） */
+export function registerBio(
+  payload: BioRegistrationPayload,
+): Promise<AxiosResponse<ApiResponse<unknown>>> {
+  return http.post('/login/bio/register', payload)
+}
+
+/** 解绑当前终端的生物识别凭证（需登录） */
+export function unbindBio(clientType = 'pc'): Promise<AxiosResponse<ApiResponse<unknown>>> {
+  return http.post('/login/bio/unbind', { clientType })
+}
+
+/** 查询当前终端是否已绑定生物识别凭证（需登录） */
+export function getBioStatus(
+  clientType = 'pc',
+): Promise<AxiosResponse<ApiResponse<{ bound: boolean }>>> {
+  return http.get('/login/bio/status', { params: { clientType } })
 }
 
 /** 登出，对应 POST /logout */
@@ -103,16 +181,6 @@ export function changePassword(oldPassword: string, newPassword: string): Promis
   body.append('oldPassword', oldPassword)
   body.append('newPassword', newPassword)
   return http.post('/changePassword', body)
-}
-
-/**
- * 保存用户生物识别凭证
- * 对应 POST /saveUserBio，使用 URLSearchParams 传参
- */
-export function saveUserBio(bioKey: string): Promise<AxiosResponse<ApiResponse<unknown>>> {
-  const body = new URLSearchParams()
-  body.append('bioKey', bioKey)
-  return http.post('/saveUserBio', body)
 }
 
 /** 获取系统模式（是否远程模式），对应 GET /sysMode */

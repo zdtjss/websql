@@ -124,19 +124,6 @@ func ResetUserPassword(w http.ResponseWriter, r *http.Request) {
 	response.WriteOK(w, "密码重置成功")
 }
 
-func SaveUserBio(w http.ResponseWriter, r *http.Request) {
-	bioKey := httpx.PostForm(r, "bioKey")
-	authorization := appctx.GetAuthorization(r)
-	user := GetUser(authorization)
-	err := getDefaultUserService().SaveUserBio(user.Id, bioKey)
-	if err != nil {
-		log.Printf("保存用户失败: %v", err)
-		response.WriteErr(w, 200, 500, "操作失败")
-		return
-	}
-	response.WriteOK(w, "设置成功")
-}
-
 func ChangePassword(w http.ResponseWriter, r *http.Request) {
 	authorization := appctx.GetAuthorization(r)
 	user := GetUser(authorization)

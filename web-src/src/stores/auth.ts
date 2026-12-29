@@ -7,6 +7,7 @@ import {
   loginByToken as loginByTokenApi,
   logout as logoutApi,
 } from '@/api/auth'
+import { bioSkipAutoLoginKey } from '@/utils/bioAuth'
 
 export interface CurrentUser {
   id: string
@@ -37,6 +38,8 @@ export const useAuthStore = defineStore('auth', () => {
   function setToken(t: string) {
     token.value = t
     sessionStorage.setItem('authentication', t)
+    // 登录成功即解除“显式退出登录”标记，恢复后续登录页的生物识别自动登录
+    sessionStorage.removeItem(bioSkipAutoLoginKey)
   }
 
   function setUser(user: CurrentUser) {
@@ -92,6 +95,8 @@ export const useAuthStore = defineStore('auth', () => {
   async function logout(): Promise<void> {
     const resp = await logoutApi()
     ElMessage(resp.data.data)
+    // 标记显式退出登录：登录入口只展示密码登录，不自动唤起生物识别
+    sessionStorage.setItem(bioSkipAutoLoginKey, '1')
     clearAuth()
   }
 

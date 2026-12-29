@@ -275,6 +275,15 @@ import { buildSelectSQL } from '@/utils/sqlHelper'
 import { isUnauthorizedError } from '@/utils/errorHandler'
 import { resetDefaultHomepageCache } from '@/router'
 import { readStoredUser, resolveLandingPath } from '@/router/landing'
+import {
+  bioSkipAutoLoginKey,
+  createBioAssertion,
+  handleBioCredentialMissing,
+  isBioCancelError,
+  isPlatformAuthenticatorAvailable,
+  readStoredBioCredential,
+  saveStoredBioCredential,
+} from '@/utils/bioAuth'
 
 import ConnectionSwitcherPopover from './components/ConnectionSwitcherPopover.vue'
 import ClassicalObjectPanel from './components/ClassicalObjectPanel.vue'
@@ -375,14 +384,6 @@ const {
   open: openDbMgntDialogPanel,
 } = createLazyDialog(() => import('@/components/db-tools/DbUserSchemaManager.vue'))
 
-let webauthnModulePromise = null
-function loadWebauthn() {
-  if (!webauthnModulePromise) {
-    webauthnModulePromise = import('@passwordless-id/webauthn')
-  }
-  return webauthnModulePromise
-}
-
 // ── 工作区 / 对象 / 页签 ──
 const workspace = useClassicalWorkspace()
 const connections = workspace.connections
@@ -426,8 +427,6 @@ function parseCurrentUser() {
   return { id: '', name: '', isAdmin: false, ...user }
 }
 const currentUser = ref(parseCurrentUser())
-
-const bioLocalStorageKey = 'nway_websql_bio_credential_id'
 
 const loginRules = reactive({
   name: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
@@ -1163,6 +1162,9 @@ function submitChangePassword() {
   })
 }
 
+// 生物识别登录（含平台认证器检测）进行中：避免重复触发产生并发的生物识别弹框
+let bioLoginPending = false
+
 async function toLogin() {
   const searchParams = new URLSearchParams(window.location.search)
   const authorization = searchParams.get('authorization')
@@ -1170,16 +1172,24 @@ async function toLogin() {
     loginByToken(authorization)
     return
   }
-  const credentialId = window.localStorage.getItem(bioLocalStorageKey)
-  if (credentialId) {
+  // 显式退出登录后（成功登录前）：只展示密码登录，不自动唤起生物识别
+  if (sessionStorage.getItem(bioSkipAutoLoginKey)) {
+    loginDialogVisible.value = true
+    return
+  }
+  if (bioLoginPending) return
+  const credential = readStoredBioCredential()
+  if (credential) {
+    bioLoginPending = true
     try {
-      const { client } = await loadWebauthn()
-      if (client.isAvailable()) {
-        loginBio()
+      if (await isPlatformAuthenticatorAvailable()) {
+        // 唤起系统生物识别前先关闭密码登录框，避免两者同时出现
+        loginDialogVisible.value = false
+        await loginBio()
         return
       }
-    } catch {
-      // 生物识别模块加载失败时降级为账号密码登录
+    } finally {
+      bioLoginPending = false
     }
   }
   loginDialogVisible.value = true
@@ -1240,39 +1250,46 @@ function login() {
 }
 
 async function loginBio() {
-  const credential = window.localStorage.getItem(bioLocalStorageKey)
   try {
-    const { client, parsers, server } = await loadWebauthn()
-    const authentication = await client.authenticate({
-      allowCredentials: credential == null ? [] : [JSON.parse(credential)],
-      challenge: server.randomChallenge(),
-    })
-    const authenticationParsed = await parsers.parseAuthentication(authentication)
-    loginByBioApi(authenticationParsed.credentialId).then((resp) => {
-      if (resp.data.code == 200) {
-        currentUser.value = resp.data.data
-        const token = resp.headers.get('authentication')
-        if (token) authStore.setToken(token)
-        authStore.setUser(resp.data.data)
-        authStore.setRemote(sessionStorage.getItem('isRemote') === 'true')
-        loginForm.value = {}
-        logining.value = false
-        loginSucc.value = true
-        loginDialogVisible.value = false
-        ElMessage('登录成功')
-        afterAuthChanged()
-        navigateAfterLogin()
+    const params = await createBioAssertion()
+    const resp = await loginByBioApi(params)
+    if (resp.data.code == 200) {
+      currentUser.value = resp.data.data
+      const token = resp.headers.get('authentication')
+      if (token) authStore.setToken(token)
+      authStore.setUser(resp.data.data)
+      authStore.setRemote(sessionStorage.getItem('isRemote') === 'true')
+      const stored = readStoredBioCredential()
+      saveStoredBioCredential({
+        id: params.key,
+        transports: stored?.id === params.key ? stored.transports : [],
+      })
+      loginForm.value = {}
+      logining.value = false
+      loginSucc.value = true
+      loginDialogVisible.value = false
+      ElMessage('登录成功')
+      afterAuthChanged()
+      navigateAfterLogin()
+    } else {
+      const msg = resp.data.msg || '登录失败'
+      if (handleBioCredentialMissing(msg)) {
+        ElMessage.error('本机指纹/面容凭证已失效，请使用密码登录后重新注册')
       } else {
-        console.error('[ClassicalView] bio登录失败 - code:', resp.data.code)
-        ElMessage('登录失败')
-        loginDialogVisible.value = true
+        ElMessage.error(msg)
       }
-    }).catch((error) => {
-      console.error('[ClassicalView] bio登录异常:', error)
-      ElMessage('登录失败')
-    })
+      loginDialogVisible.value = true
+    }
   } catch (error) {
+    // 用户取消系统验证框时静默返回并回到密码登录
+    if (isBioCancelError(error)) {
+      loginDialogVisible.value = true
+      return
+    }
     console.error('[ClassicalView] 生物识别认证异常:', error)
+    if (!error?.response) {
+      ElMessage.error(error?.message || '登录失败')
+    }
     loginDialogVisible.value = true
   }
 }
@@ -1282,6 +1299,8 @@ function logout() {
     currentUser.value = { id: '', name: '', isAdmin: false }
     loginSucc.value = false
     ElMessage(resp.data.data)
+    // 标记显式退出登录：下次打开登录框不自动唤起生物识别
+    sessionStorage.setItem(bioSkipAutoLoginKey, '1')
     authStore.clearAuth()
     clearPendingSync()
     // 退出登录只重置本地状态，不再重新拉取连接/对象（凭证已失效，请求必然 401）

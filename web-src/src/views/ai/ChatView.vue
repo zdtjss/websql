@@ -400,6 +400,7 @@ import { logout as logoutApi, getSysMode } from '@/api/auth'
 import { ensureClassicViewPermission } from '@/router'
 import { unwrapResponse } from '@/utils/dbMetadata'
 import { useTheme } from '@/utils/useTheme'
+import { bioSkipAutoLoginKey } from '@/utils/bioAuth'
 import { clearPendingSync } from '@/composables/useStorage'
 import { useAuthStore } from '@/stores/auth'
 import { useMarkdownRenderer } from './composables/useMarkdownRenderer'
@@ -1272,6 +1273,8 @@ function logout(): void {
     loginSucc.value = false
     canUseClassicView.value = false
     ElMessage(resp.data.data)
+    // 标记显式退出登录：下次打开登录框不自动唤起生物识别
+    sessionStorage.setItem(bioSkipAutoLoginKey, '1')
     authStore.clearAuth()
     clearPendingSync()
     // 保留 isRemote/isDesktop：部署模式不随登录态变化

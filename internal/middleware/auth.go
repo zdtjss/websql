@@ -41,7 +41,7 @@ func AuthMiddleware() func(http.Handler) http.Handler {
 
 			// 白名单必须精确匹配：使用 HasPrefix 会让 /api/loginXYZ、/api/sysModeAnything 绕过鉴权
 			switch path {
-			case "/api/login", "/api/logout", "/api/healthCheck", "/api/sysMode",
+			case "/api/login", "/api/logout", "/api/login/bio/challenge", "/api/healthCheck", "/api/sysMode",
 				// 仅包含 defaultHomepage 等非敏感字段，登录前路由守卫也需要读取
 				"/api/system/config/public":
 				next.ServeHTTP(w, r)

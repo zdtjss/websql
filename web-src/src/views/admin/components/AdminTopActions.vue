@@ -97,6 +97,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ChatDotRound, DocumentChecked, Grid, HomeFilled, Loading, Refresh, Setting, SwitchButton } from '@element-plus/icons-vue'
 import { logout as logoutApi } from '@/api/auth'
+import { bioSkipAutoLoginKey } from '@/utils/bioAuth'
 import { clearPendingSync } from '@/composables/useStorage'
 import { useAuthStore } from '@/stores/auth'
 import { preloadRoute, prefetchClassicViewPermission } from '@/router'
@@ -190,6 +191,8 @@ async function handleLogout() {
   } catch {
     // 登出接口失败时仍清理本地会话，避免停留在管理员页面
   } finally {
+    // 标记显式退出登录：回登录入口只展示密码登录，不自动唤起生物识别
+    sessionStorage.setItem(bioSkipAutoLoginKey, '1')
     authStore.clearAuth()
     clearPendingSync()
     loggingOut.value = false
