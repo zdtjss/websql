@@ -743,6 +743,19 @@ export function useSqlExecution(options: UseSqlExecutionOptions) {
         executeCurrentStatement()
     }
 
+    /** 刷新结果：优先重跑上次执行的查询，避免光标移动后刷新成别的语句 */
+    function refreshResult() {
+        if (exectingSql.value) {
+            stopExec()
+            return
+        }
+        if (!isBatchMode.value && lastPageSql) {
+            exec(false, lastPageSql)
+            return
+        }
+        execSmart()
+    }
+
     // loadMoreResults 结果集「继续加载」：按当前 offset 向 /query/page 拉取下一页并追加。
     async function loadMoreResults() {
         if (!hasMoreResults.value || loadingMore.value || !lastPageSql) return
@@ -1081,6 +1094,7 @@ export function useSqlExecution(options: UseSqlExecutionOptions) {
         // methods
         exec,
         execSmart,
+        refreshResult,
         execBatch,
         executeCurrentStatement,
         stopExec,

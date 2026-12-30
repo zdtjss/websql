@@ -240,7 +240,8 @@ func ExecSQL(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		rspData := &TableDataList{Columns: columnList, Data: data, CanEdit: len(keyIdx) != 0, Keys: keys}
+		// 复合主键必须全部列都在结果中才允许内联编辑，否则 WHERE 不完整会误改多行
+		rspData := &TableDataList{Columns: columnList, Data: data, CanEdit: len(keys) > 0 && len(keyIdx) == len(keys), Keys: keys}
 
 		recordEditorAudit(w, r, user, connId, schema, sqlStr, "success", len(data), startTime, "")
 		response.WriteOK(w, rspData)
@@ -317,7 +318,22 @@ const backupSnapshotTimeout = 10 * time.Second
 // 快照可能变成“修改后”的数据，导致历史备份根本无法用于回滚）。
 // tx 非空时在事务内取快照，保证与同批次先前的写入一致。
 func snapshotWriteBackup(parentCtx context.Context, db *sqlx.DB, tx *sqlx.Tx, ddlSql string, user *admin.User, connId string) {
-	operationType, backupSQL := buildBackupSQL(ddlSql)
+	// 多语句批次逐条解析备份 SQL，避免把后续语句拼进 select 的 where 后面导致快照失效
+	parts := splitSQLRespectQuotes(ddlSql)
+	if len(parts) == 0 {
+		parts = []string{strings.TrimSpace(ddlSql)}
+	}
+	operationType := ""
+	backupSQLs := make([]string, 0, len(parts))
+	for _, part := range parts {
+		opType, backupSQL := buildBackupSQL(strings.TrimSpace(part))
+		if operationType == "" && opType != "" {
+			operationType = opType
+		}
+		if backupSQL != "" {
+			backupSQLs = append(backupSQLs, backupSQL)
+		}
+	}
 
 	userName := ""
 	if user != nil {
@@ -332,15 +348,32 @@ func snapshotWriteBackup(parentCtx context.Context, db *sqlx.DB, tx *sqlx.Tx, dd
 		ExecSql:       ddlSql,
 	}
 
-	if backupSQL != "" {
-		data, truncated, dataErr := readBackupSnapshot(parentCtx, db, tx, backupSQL, backupSnapshotRowLimit)
-		if dataErr != nil {
-			logger.Errorf("历史备份快照读取失败 - connId=%s, err=%v", connId, dataErr)
-		} else {
-			if truncated {
-				logger.Errorf("历史备份快照已截断 - connId=%s, limit=%d", connId, backupSnapshotRowLimit)
+	if len(backupSQLs) > 0 {
+		merged := make([]map[string]any, 0)
+		truncatedAny := false
+		readFailed := false
+		for _, backupSQL := range backupSQLs {
+			remaining := backupSnapshotRowLimit - len(merged)
+			if remaining <= 0 {
+				truncatedAny = true
+				break
 			}
-			record.Data = string(jsonutil.ToJsonString(data))
+			data, truncated, dataErr := readBackupSnapshot(parentCtx, db, tx, backupSQL, remaining)
+			if dataErr != nil {
+				logger.Errorf("历史备份快照读取失败 - connId=%s, err=%v", connId, dataErr)
+				readFailed = true
+				continue
+			}
+			if truncated {
+				truncatedAny = true
+			}
+			merged = append(merged, data...)
+		}
+		if truncatedAny {
+			logger.Errorf("历史备份快照已截断 - connId=%s, limit=%d", connId, backupSnapshotRowLimit)
+		}
+		if !readFailed || len(merged) > 0 {
+			record.Data = string(jsonutil.ToJsonString(merged))
 		}
 	}
 
@@ -378,6 +411,10 @@ func readBackupSnapshot(parentCtx context.Context, db *sqlx.DB, tx *sqlx.Tx, que
 // buildBackupSQL 解析 update/delete 语句，返回操作类型与可用于备份的查询 SQL。
 // 当无法可靠提取表名或 where 条件时，backupSQL 为空（历史照常记录，仅无备份数据）。
 func buildBackupSQL(ddlSql string) (operationType, backupSQL string) {
+	// 多语句时只解析第一条（调用方应按语句拆分后逐条调用）
+	if parts := splitSQLRespectQuotes(ddlSql); len(parts) > 0 {
+		ddlSql = parts[0]
+	}
 	lowerSql := strings.ToLower(ddlSql)
 	buf := bytes.NewBufferString("select * from ")
 
@@ -402,12 +439,83 @@ func buildBackupSQL(ddlSql string) (operationType, backupSQL string) {
 	}
 	buf.WriteString(tableName)
 
-	whereIdx := strings.Index(lowerSql, " where ")
+	whereIdx := findTopLevelWhere(ddlSql)
 	if whereIdx == -1 {
 		return operationType, ""
 	}
 	buf.WriteString(ddlSql[whereIdx:])
 	return operationType, buf.String()
+}
+
+// findTopLevelWhere 查找第一个不在引号/注释内的 " where " 关键字位置，避免 SET 值里的
+// 字面量 " where " 被误当成 WHERE 子句导致备份查询拼接错误。
+func findTopLevelWhere(sql string) int {
+	lower := strings.ToLower(sql)
+	inSingle, inDouble, inBacktick := false, false, false
+	inLineComment, inBlockComment := false, false
+	for i := 0; i < len(lower); i++ {
+		c := lower[i]
+		if inLineComment {
+			if c == '\n' {
+				inLineComment = false
+			}
+			continue
+		}
+		if inBlockComment {
+			if c == '*' && i+1 < len(lower) && lower[i+1] == '/' {
+				inBlockComment = false
+				i++
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				if i+1 < len(lower) && lower[i+1] == '\'' {
+					i++
+				} else {
+					inSingle = false
+				}
+			} else if c == '\\' && i+1 < len(lower) {
+				i++
+			}
+			continue
+		}
+		if inDouble {
+			if c == '"' {
+				if i+1 < len(lower) && lower[i+1] == '"' {
+					i++
+				} else {
+					inDouble = false
+				}
+			}
+			continue
+		}
+		if inBacktick {
+			if c == '`' {
+				inBacktick = false
+			}
+			continue
+		}
+		switch {
+		case c == '\'':
+			inSingle = true
+		case c == '"':
+			inDouble = true
+		case c == '`':
+			inBacktick = true
+		case c == '-' && i+1 < len(lower) && lower[i+1] == '-':
+			inLineComment = true
+			i++
+		case c == '#':
+			inLineComment = true
+		case c == '/' && i+1 < len(lower) && lower[i+1] == '*':
+			inBlockComment = true
+			i++
+		case c == ' ' && strings.HasPrefix(lower[i:], " where "):
+			return i
+		}
+	}
+	return -1
 }
 
 // detectWriteType 识别非常规换行/制表符写法下的 update/delete 类型，无法识别时返回空串。
@@ -812,7 +920,8 @@ func execQuerySQL(result *SQLResultItem, sqlStr string, conn *sqlx.DB, tx *sqlx.
 	result.Status = "success"
 	result.Columns = columnList
 	result.Data = data
-	result.CanEdit = len(keyIdx) != 0
+	// 复合主键必须全部列都在结果中才允许内联编辑
+	result.CanEdit = len(keys) > 0 && len(keyIdx) == len(keys)
 	result.Keys = keys
 }
 

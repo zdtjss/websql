@@ -83,8 +83,10 @@ export function useDataQuery(params: DataQueryParams) {
   function getRowKey(row: Record<string, any>): string {
     if (row._rowUid) return '_new_' + row._rowUid
     if (pkColumns.value.length > 0) {
-      return pkColumns.value.map((k) => row[k]).join('_')
+      // 用 JSON 序列化主键值，避免值里含分隔符导致不同行撞键
+      return JSON.stringify(pkColumns.value.map((k) => row[k] ?? null))
     }
+    if (row._rowKey) return row._rowKey
     return JSON.stringify(row)
   }
 
@@ -155,23 +157,25 @@ export function useDataQuery(params: DataQueryParams) {
           comment: col.comment || '',
           type: col.type || '',
         }))
-      if (data.keys && data.keys.length > 0) {
-        pkColumns.value = data.keys
-      } else {
-        const colNames = dataColumns.value.map((c) => c.name)
-        const idCol = colNames.find((n) => n.toLowerCase() === 'id')
-        pkColumns.value = idCol ? [idCol] : colNames.slice(0, 1)
-      }
+      // 只认真实主键；无主键表保持为空，保存/删除时改用整行原始值定位（不能拿第一列冒充主键）
+      pkColumns.value = data.keys && data.keys.length > 0 ? data.keys : []
     }
 
     const rawRows = data?.data ?? []
     const columnTypes = new Map(dataColumns.value.map((c) => [c.name, c.type]))
-    rows.value = rawRows.map((row: Record<string, any>) => {
+    rows.value = rawRows.map((row: Record<string, any>, idx: number) => {
       const filtered = { ...row }
       delete filtered.RN
       // 后端大数/高精度数值带有 "s:" 精度标记，落库与展示前必须剥离
       Object.keys(filtered).forEach((k) => {
         filtered[k] = stripBigNumberMarker(filtered[k], columnTypes.get(k))
+      })
+      // 无主键表用稳定的非枚举行键做 row-key / changedRows 键，不参与 Object.keys / 展开
+      Object.defineProperty(filtered, '_rowKey', {
+        value: '__rk_' + idx,
+        enumerable: false,
+        writable: true,
+        configurable: true,
       })
       return filtered
     })

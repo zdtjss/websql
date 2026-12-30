@@ -110,6 +110,18 @@ func TestBuildBackupSQL(t *testing.T) {
 			wantType: "update",
 			wantSQL:  "",
 		},
+		{
+			// SET 值里的字面量 " where " 不能被误识别为 WHERE 子句
+			sql:      "update t_user set name='x where y' where id=1",
+			wantType: "update",
+			wantSQL:  "select * from t_user where id=1",
+		},
+		{
+			// 多语句只取第一条做备份，避免把后续语句拼进 where
+			sql:      "update t_user set name='a' where id=1; update t_user set name='b' where id=2",
+			wantType: "update",
+			wantSQL:  "select * from t_user where id=1",
+		},
 	}
 	for _, tc := range cases {
 		gotType, gotSQL := buildBackupSQL(tc.sql)

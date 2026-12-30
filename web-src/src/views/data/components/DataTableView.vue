@@ -98,7 +98,7 @@
                 v-else-if="props.isDateColumn(col.name)"
                 v-model="editor.editingValue.value"
                 type="datetime"
-                value-format="YYYY-MM-DDTHH:mm:ss"
+                value-format="YYYY-MM-DD HH:mm:ss"
                 placeholder="选择日期"
                 size="small"
                 class="inline-edit-input"
@@ -239,6 +239,13 @@ function getSortIconComponent(colName: string) {
   if (props.sortColumn !== colName) return Sort
   return props.sortOrder === 'ascending' ? ArrowUp : ArrowDown
 }
+
+/** 供父组件在刷新/翻页/排序等会重载数据的操作前确认是否丢弃未保存的内联修改 */
+function hasPendingInlineChanges(): boolean {
+  return editor.hasInlineChanges.value
+}
+
+defineExpose({ hasPendingInlineChanges })
 </script>
 
 <style scoped>

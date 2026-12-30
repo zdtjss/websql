@@ -226,8 +226,9 @@ const totalColumnWidth = computed(() => {
 const editingCellRow = ref(-1)
 const editingCellCol = ref('')
 const editingCellValue = ref('')
-const editingCellOriginalValue = ref<any>(null)
 const inlineChanges = ref(new Map<string, any>())
+/** 每个待保存单元格对应的原始值（键同 inlineChanges），用于生成 WHERE 与回退 */
+const inlineOriginals = ref(new Map<string, any>())
 const savingInline = ref(false)
 
 const inlineChangeCount = computed(() => inlineChanges.value.size)
@@ -483,6 +484,10 @@ function isCellChanged(rowIndex: number, colKey: string) {
 function startInlineEdit(rowIndex: number, colKey: string, event: MouseEvent) {
     if (!props.canInlineEdit) return
     if (props.tableKeys.length === 0) return
+    if (props.tableKeys.includes(colKey)) {
+        ElMessage({ message: '主键列不支持在表格中内联修改，请使用 SQL 编辑器修改', type: 'warning' })
+        return
+    }
     if (isBinaryOrLobColumnType(colTypeOf(colKey))) {
         ElMessage({ message: '二进制/LOB 列不支持在表格中编辑，请使用 SQL 编辑器修改', type: 'warning' })
         return
@@ -493,8 +498,28 @@ function startInlineEdit(rowIndex: number, colKey: string, event: MouseEvent) {
     editingCellRow.value = rowIndex
     editingCellCol.value = colKey
     const rawVal = props.result[rowIndex]?.[colKey]
-    editingCellOriginalValue.value = rawVal
     editingCellValue.value = rawVal != null ? String(rawVal) : ''
+}
+
+/** 判断两个单元格值是否等价（数值/字符串归一；时间列忽略 T/空格 分隔与未改动时的小数秒） */
+function isSameCellValue(origVal: any, newVal: any, colKey?: string): boolean {
+    if (origVal === null || origVal === undefined) {
+        return newVal === '' || newVal === null || newVal === undefined
+    }
+    if (newVal === null || newVal === undefined) {
+        return origVal === ''
+    }
+    const origText = String(origVal)
+    const newText = String(newVal)
+    if (origText === newText) return true
+    if (colKey && (isDateType(colTypeOf(colKey)) || isDateOnlyType(colTypeOf(colKey)))) {
+        const origNorm = origText.replace('T', ' ')
+        const newNorm = newText.replace('T', ' ')
+        if (origNorm === newNorm) return true
+        // 未改动到秒以下时保留原始小数秒，不视为修改
+        if (newNorm.length === 19 && origNorm.startsWith(newNorm + '.')) return true
+    }
+    return false
 }
 
 function commitInlineEdit() {
@@ -504,16 +529,35 @@ function commitInlineEdit() {
     }
     const rowIdx = editingCellRow.value
     const colKey = editingCellCol.value
-    const newVal = editingCellValue.value
-    const origVal = editingCellOriginalValue.value
-    if (origVal === null && newVal === '') {
+    let newVal = editingCellValue.value
+    if (isDateType(colTypeOf(colKey))) {
+        newVal = newVal.replace('T', ' ')
+    }
+    const row = props.result[rowIdx]
+    if (!row) {
         cancelInlineEdit()
         return
     }
-    if (String(origVal ?? '') !== newVal) {
-        const changeKey = rowIdx + '::' + colKey
+    const changeKey = rowIdx + '::' + colKey
+    const pending = inlineChanges.value.has(changeKey)
+    // 输入框无法表达 NULL：已通过粘贴设为 NULL 且未输入内容时保持原状
+    if (pending && row[colKey] === null && newVal === '') {
+        cancelInlineEdit()
+        return
+    }
+    const origVal = pending ? inlineOriginals.value.get(changeKey) : row[colKey]
+    if (isSameCellValue(origVal, newVal, colKey)) {
+        if (pending) {
+            inlineChanges.value.delete(changeKey)
+            inlineOriginals.value.delete(changeKey)
+            row[colKey] = origVal
+        }
+    } else {
+        if (!pending) {
+            inlineOriginals.value.set(changeKey, row[colKey])
+        }
         inlineChanges.value.set(changeKey, newVal)
-        props.result[rowIdx][colKey] = newVal
+        row[colKey] = newVal
     }
     cancelInlineEdit()
 }
@@ -524,35 +568,70 @@ function cancelInlineEdit() {
     editingCellValue.value = ''
 }
 
+/** 表引用引用化：支持 schema.table 及已带引号的标识符，避免保留字/特殊字符表名报错 */
+function quoteTableRef(name: string, dbType: string): string {
+    const trimmed = String(name || '').trim()
+    if (!trimmed) return trimmed
+    return trimmed
+        .split('.')
+        .map((part) => {
+            const p = part.trim()
+            if (!p) return p
+            if ((p.startsWith('`') && p.endsWith('`')) || (p.startsWith('"') && p.endsWith('"'))) {
+                return p
+            }
+            return quoteId(p, dbType)
+        })
+        .join('.')
+}
+
 function saveInlineChanges() {
     if (inlineChanges.value.size === 0) return
-
-    savingInline.value = true
-
-    const groupedByRow = new Map<number, Map<string, string>>()
-    inlineChanges.value.forEach((newVal, key) => {
-        const [rowStr, colKey] = key.split('::')
-        const rowIdx = parseInt(rowStr)
-        if (!groupedByRow.has(rowIdx)) {
-            groupedByRow.set(rowIdx, new Map())
-        }
-        groupedByRow.get(rowIdx)!.set(colKey, newVal)
-    })
 
     // 列类型用于生成 WHERE：MySQL JSON 列必须 CAST 成 JSON 才能参与比较
     const colTypes: Record<string, string> = {}
     props.rawColumns.forEach((c: any) => {
         colTypes[c.name] = c.type
     })
+    if (props.tableKeys.some((k) => isBinaryOrLobColumnType(colTypes[k]))) {
+        ElMessage({ message: '主键包含二进制/LOB 列，不支持在表格中内联保存，请使用 SQL 编辑器修改', type: 'error' })
+        return
+    }
 
-    const promises: Promise<any>[] = []
+    const groupedByRow = new Map<number, Map<string, any>>()
+    inlineChanges.value.forEach((newVal, key) => {
+        const sep = key.indexOf('::')
+        if (sep < 0) return
+        const rowIdx = parseInt(key.slice(0, sep), 10)
+        const colKey = key.slice(sep + 2)
+        if (!groupedByRow.has(rowIdx)) {
+            groupedByRow.set(rowIdx, new Map())
+        }
+        groupedByRow.get(rowIdx)!.set(colKey, newVal)
+    })
+
+    const tableRef = quoteTableRef(props.currentSelectTable, props.effectiveDbType)
+    const statements: { rowIdx: number; sql: string }[] = []
+    let aborted = false
+
     groupedByRow.forEach((colMap, rowIdx) => {
         const row = props.result[rowIdx]
         if (!row) return
 
-        const pkConditions = props.tableKeys
-            .filter((k) => k in row)
-            .map((k) => buildWhereCondition(k, row[k], props.effectiveDbType, colTypes[k]))
+        const missingKey = props.tableKeys.find((k) => !(k in row))
+        if (missingKey) {
+            ElMessage({
+                message: `结果集缺少主键列 ${missingKey}，无法定位要修改的行，请补充主键列后重试`,
+                type: 'error',
+            })
+            aborted = true
+            return
+        }
+
+        const originalValue = (k: string) => {
+            const changeKey = rowIdx + '::' + k
+            return inlineOriginals.value.has(changeKey) ? inlineOriginals.value.get(changeKey) : row[k]
+        }
 
         const setClauses: string[] = []
         colMap.forEach((newVal, colKey) => {
@@ -560,49 +639,56 @@ function saveInlineChanges() {
                 quoteId(colKey, props.effectiveDbType) + ' = ' + fmtVal(newVal, props.effectiveDbType, colTypes[colKey])
             )
         })
-
         if (setClauses.length === 0) return
 
-        let sql: string
-        if (pkConditions.length > 0 && props.canEdit) {
-            sql =
-                'update ' +
-                props.currentSelectTable +
-                ' set ' +
-                setClauses.join(', ') +
-                ' where ' +
-                pkConditions.join(' and ')
-        } else {
-            const allWhereCols = Object.keys(row).filter(
-                (k: string) => k !== 'col-idx' && colMap.has(k)
-            )
-            const whereConditions = allWhereCols.map((k: string) =>
-                buildWhereCondition(k, row[k], props.effectiveDbType, colTypes[k])
-            )
-            sql =
-                'update ' +
-                props.currentSelectTable +
-                ' set ' +
-                setClauses.join(', ') +
-                ' where ' +
-                whereConditions.join(' and ')
-        }
-
-        promises.push(
-            execSQL({
-                connId: props.connId,
-                schema: props.schema,
-                sql,
-                maxLine: props.maxLine,
-                tableName: props.currentSelectTable,
-            })
+        const whereCols =
+            props.tableKeys.length > 0 && props.canEdit
+                ? props.tableKeys
+                : Object.keys(row).filter((k: string) => k !== 'col-idx' && !isBinaryOrLobColumnType(colTypes[k]))
+        const whereConditions = whereCols.map((k: string) =>
+            buildWhereCondition(k, originalValue(k), props.effectiveDbType, colTypes[k])
         )
+        if (whereConditions.length === 0) return
+
+        statements.push({
+            rowIdx,
+            sql: 'update ' + tableRef + ' set ' + setClauses.join(', ') + ' where ' + whereConditions.join(' and '),
+        })
     })
 
-    Promise.all(promises)
-        .then(() => {
-            ElMessage.success('已保存成功')
+    if (aborted) return
+    if (statements.length === 0) {
+        ElMessage({ message: '没有可保存的修改', type: 'warning' })
+        return
+    }
+
+    savingInline.value = true
+    // 多条 UPDATE 合并为一次请求，后端在单个事务中执行，避免部分成功
+    const batchSql = statements.map((s) => s.sql).join('; ')
+    execSQL({
+        connId: props.connId,
+        schema: props.schema,
+        sql: batchSql,
+        maxLine: props.maxLine,
+        tableName: props.currentSelectTable,
+    })
+        .then((resp) => {
+            const rows = (resp.data?.data as any)?.data
+            const missed = Array.isArray(rows)
+                ? statements.filter((_, idx) => Number(rows[idx]?.['受影响行数'] ?? 1) === 0).length
+                : 0
             inlineChanges.value = new Map()
+            inlineOriginals.value = new Map()
+            pasteSnapshot2.value = null
+            if (missed > 0) {
+                ElMessage({
+                    message: `已保存，但有 ${missed} 条修改未命中目标行（可能已被删除或修改）`,
+                    type: 'warning',
+                    duration: 5000,
+                })
+            } else {
+                ElMessage.success('已保存成功')
+            }
             emit('execRefresh', true)
         })
         .catch((err) => {
@@ -616,12 +702,18 @@ function saveInlineChanges() {
 
 function discardInlineChanges() {
     inlineChanges.value = new Map()
+    inlineOriginals.value = new Map()
+    pasteSnapshot2.value = null
+    cancelInlineEdit()
     emit('execRefresh', true)
 }
 
 // ── 粘贴与键盘 ──
 
 function handlePaste2(event: ClipboardEvent) {
+    if (!props.canInlineEdit) return
+    // 单元格编辑态由输入框自行处理粘贴
+    if (editingCellRow.value >= 0) return
     const text = event.clipboardData?.getData('text/plain')
     if (!text) return
 
@@ -638,9 +730,6 @@ function handlePaste2(event: ClipboardEvent) {
         startColIdx = bounds.colMin + 1
         targetRowCount = bounds.rowMax - bounds.rowMin + 1
         targetColCount = bounds.colMax - bounds.colMin + 1
-    } else if (editingCellRow.value >= 0 && editingCellCol.value) {
-        startRowIdx = editingCellRow.value
-        startColIdx = colKeys.indexOf(editingCellCol.value)
     } else if (activeCellRow2.value >= 0 && activeCellCol2.value) {
         startRowIdx = activeCellRow2.value
         startColIdx = colKeys.indexOf(activeCellCol2.value)
@@ -648,14 +737,13 @@ function handlePaste2(event: ClipboardEvent) {
 
     if (startRowIdx < 0 || startColIdx < 0) return
 
-    const lines = text.split('\n')
-    let grid: string[][] = []
-    for (const line of lines) {
-        const trimmed = line.trim()
-        if (trimmed) {
-            grid.push(trimmed.split('\t'))
-        }
+    // 保留空单元格与空行，避免整行 trim 导致列错位；Excel 复制末尾的换行产生的空行单独丢弃
+    const normalizedText = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+    const lines = normalizedText.split('\n')
+    if (lines.length > 0 && lines[lines.length - 1] === '') {
+        lines.pop()
     }
+    let grid: string[][] = lines.map((line) => line.split('\t'))
     if (grid.length === 0) return
 
     event.preventDefault()
@@ -680,6 +768,7 @@ function handlePaste2(event: ClipboardEvent) {
 
     const snapshot: any = {
         inlineChanges: new Map(inlineChanges.value),
+        inlineOriginals: new Map(inlineOriginals.value),
         restoredCells: [] as { rowIdx: number; colKey: string; oldVal: any }[],
     }
 
@@ -697,18 +786,26 @@ function handlePaste2(event: ClipboardEvent) {
             if (colKey === 'col-idx' || props.tableKeys.includes(colKey)) continue
             if (isBinaryOrLobColumnType(colTypeOf(colKey))) continue
 
-            const newVal = grid[ri][ci].trim()
+            const rawVal = grid[ri][ci] ?? ''
+            // \N 视为 NULL（与表数据视图复制格式一致）
+            const newVal: any = rawVal === '\\N' ? null : rawVal
 
             const changeKey = targetRowIdx + '::' + colKey
-            const oldChanged = inlineChanges.value.get(changeKey)
-            const oldVal = oldChanged !== undefined ? oldChanged : targetRow[colKey]
-            snapshot.restoredCells.push({ rowIdx: targetRowIdx, colKey, oldVal })
+            const pending = inlineChanges.value.has(changeKey)
+            const oldDisplayVal = targetRow[colKey]
+            const origVal = pending ? inlineOriginals.value.get(changeKey) : oldDisplayVal
+            snapshot.restoredCells.push({ rowIdx: targetRowIdx, colKey, oldVal: oldDisplayVal })
 
-            if (
-                String(targetRow[colKey] ?? '') !== newVal &&
-                !(targetRow[colKey] === null && newVal === '') &&
-                !(targetRow[colKey] === '' && newVal === '\\N')
-            ) {
+            if (isSameCellValue(origVal, newVal, colKey)) {
+                if (pending) {
+                    inlineChanges.value.delete(changeKey)
+                    inlineOriginals.value.delete(changeKey)
+                    targetRow[colKey] = origVal
+                }
+            } else {
+                if (!pending) {
+                    inlineOriginals.value.set(changeKey, oldDisplayVal)
+                }
                 inlineChanges.value.set(changeKey, newVal)
                 targetRow[colKey] = newVal
             }
@@ -721,13 +818,14 @@ function handlePaste2(event: ClipboardEvent) {
 }
 
 function onTableKeydown2(event: KeyboardEvent) {
+    // 编辑态交给输入框自身处理（含撤销/重做）
+    if (editingCellRow.value >= 0) return
     if ((event.ctrlKey || event.metaKey) && event.key === 'z') {
         if (pasteSnapshot2.value) {
             event.preventDefault()
             undoPaste2()
         }
     }
-    if (editingCellRow.value >= 0) return
     if ((event.ctrlKey || event.metaKey) && event.key === 'c') {
         const sel = window.getSelection()
         if (sel && sel.toString().length > 0) return
@@ -742,8 +840,12 @@ function undoPaste2() {
     const snapshot = pasteSnapshot2.value
     if (!snapshot) return
 
-    inlineChanges.value.clear()
+    inlineChanges.value = new Map()
     snapshot.inlineChanges.forEach((v: any, k: string) => inlineChanges.value.set(k, v))
+    inlineOriginals.value = new Map()
+    if (snapshot.inlineOriginals) {
+        snapshot.inlineOriginals.forEach((v: any, k: string) => inlineOriginals.value.set(k, v))
+    }
 
     for (const cell of snapshot.restoredCells) {
         const { rowIdx, colKey, oldVal } = cell
@@ -1067,7 +1169,14 @@ function rebuildColumns() {
 
 watch(
     () => props.rawColumns,
-    () => rebuildColumns(),
+    () => {
+        // 列元数据变化意味着结果集已切换（重新执行 / 切换批量页签），旧的行号键不再有效
+        inlineChanges.value = new Map()
+        inlineOriginals.value = new Map()
+        pasteSnapshot2.value = null
+        cancelInlineEdit()
+        rebuildColumns()
+    },
     { immediate: true }
 )
 

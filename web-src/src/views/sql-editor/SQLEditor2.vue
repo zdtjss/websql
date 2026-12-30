@@ -66,7 +66,7 @@
                             @update:active-result-tab="activeResultTab = $event"
                             @batch-tab-change="onBatchTabChange"
                             @open-data-details="openDataDetails"
-                            @exec-refresh="execSmart"
+                            @exec-refresh="refreshResult"
                             @load-more="loadMoreResults"
                             @export="handleExportResult"
                             @toggle-maximize="toggleResultMaximize"
@@ -317,7 +317,7 @@ const {
     result, rawColumns, tableKeys, canEdit, sqlError, executionTime, exectingSql,
     isBatchMode, activeResultTab, currentSelectTable, batchDisplayTabs, canInlineEdit,
     hasMoreResults, loadingMore, loadMoreResults,
-    exec, execSmart, execFile, onBatchTabChange, handleExportResult,
+    exec, execSmart, refreshResult, execFile, onBatchTabChange, handleExportResult,
 } = useSqlExecution({
     connId: connIdRef, schema: schemaRef, maxLine, getEditorView, canModify, effectiveDbType,
 })

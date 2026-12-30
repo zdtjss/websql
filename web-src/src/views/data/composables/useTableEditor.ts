@@ -1,7 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import http from '@/api/index'
-import { buildWhereCondition, fmtVal, isBinaryOrLobColumnType, quoteId } from '@/utils/sqlHelper.ts'
+import { buildWhereCondition, fmtVal, isBinaryOrLobColumnType, isDateColumnType, quoteId } from '@/utils/sqlHelper.ts'
 import type { Ref } from 'vue'
 import type { DataColumn } from './useDataQuery'
 
@@ -289,43 +289,73 @@ export function useTableEditor(params: TableEditorParams) {
     }, 0)
   }
 
+  /** 判断两个单元格值是否等价（数值/字符串归一；时间列忽略 T/空格 分隔与未改动时的小数秒） */
+  function isSameCellValue(origVal: any, newVal: any, colName: string): boolean {
+    if (origVal === null || origVal === undefined) {
+      return newVal === '' || newVal === null || newVal === undefined
+    }
+    if (newVal === null || newVal === undefined) {
+      return origVal === ''
+    }
+    const origText = String(origVal)
+    const newText = String(newVal)
+    if (origText === newText) return true
+    const col = dataColumns.value.find((c) => c.name === colName)
+    if (col && isDateColumnType(col.type)) {
+      const origNorm = origText.replace('T', ' ')
+      const newNorm = newText.replace('T', ' ')
+      if (origNorm === newNorm) return true
+      // 未改动到秒以下时保留原始小数秒，不视为修改
+      if (newNorm.length === 19 && origNorm.startsWith(newNorm + '.')) return true
+    }
+    return false
+  }
+
   function commitInlineEdit() {
     if (!editingCell.value) return
     detachInputPasteHandler()
     const { rowKey, colName } = editingCell.value
-    const newVal = editingValue.value
-    const origVal = editingOriginalValue.value
+    let newVal: any = editingValue.value
+    const col = dataColumns.value.find((c) => c.name === colName)
+    if (col && isDateColumnType(col.type)) {
+      newVal = String(newVal ?? '').replace('T', ' ')
+    }
 
-    if (
-      newVal === origVal ||
-      (newVal === '' && origVal === null) ||
-      (newVal === null && origVal === '')
-    ) {
-      // No actual change
-      if (changedRows.value[rowKey]) {
-        delete changedRows.value[rowKey][colName]
-        if (Object.keys(changedRows.value[rowKey]).length === 0) {
-          delete changedRows.value[rowKey]
+    const rowIdx = rows.value.findIndex((r) => getRowKey(r) === rowKey)
+    const row = rowIdx >= 0 ? rows.value[rowIdx] : undefined
+    const isNewRowKey = rowKey.startsWith('_new_')
+    const origRow = originalRows.value[rowKey]
+    // 基线必须是数据库原始值（而不是当前待保存值），否则二次打开确认会误删已有修改
+    const dbOrigVal = origRow && colName in origRow ? origRow[colName] : row?.[colName]
+    const unchanged = isNewRowKey
+      ? newVal === (row ? row[colName] : '')
+      : isSameCellValue(dbOrigVal, newVal, colName)
+
+    const pendingRow = changedRows.value[rowKey]
+    const hadPending = !!pendingRow && colName in pendingRow
+    const prevPendingVal = hadPending ? pendingRow[colName] : undefined
+
+    // 输入框无法表达 NULL：已有待保存 NULL 且未输入内容时保持原状
+    const keepPendingNull = hadPending && prevPendingVal === null && newVal === ''
+    if (!keepPendingNull) {
+      if (unchanged) {
+        if (hadPending) {
+          pushUndoSnapshot()
+          delete changedRows.value[rowKey][colName]
+          if (Object.keys(changedRows.value[rowKey]).length === 0) {
+            delete changedRows.value[rowKey]
+          }
         }
-      }
-    } else {
-      pushUndoSnapshot()
-      if (!changedRows.value[rowKey]) {
-        changedRows.value[rowKey] = {}
-      }
-      if (origVal === null && newVal === '') {
-        // User cleared a NULL field — treat as no change
-        delete changedRows.value[rowKey][colName]
-        if (Object.keys(changedRows.value[rowKey]).length === 0) {
-          delete changedRows.value[rowKey]
+      } else if (!hadPending || prevPendingVal !== newVal) {
+        pushUndoSnapshot()
+        if (!changedRows.value[rowKey]) {
+          changedRows.value[rowKey] = {}
         }
-      } else {
         changedRows.value[rowKey][colName] = newVal
       }
     }
 
     // Move focus to the committed cell for keyboard nav
-    const rowIdx = rows.value.findIndex((r) => getRowKey(r) === rowKey)
     const colIdx = dataColumns.value.findIndex((c) => c.name === colName)
     if (rowIdx >= 0 && colIdx >= 0) {
       activeCellIndex.value = rowIdx
@@ -401,7 +431,10 @@ export function useTableEditor(params: TableEditorParams) {
     const rowKey = getRowKey(row)
     const origVal = originalRows.value[rowKey] ? originalRows.value[rowKey][colName] : undefined
     const origIsNull = origVal === null || origVal === undefined
-    const isChanged = !(newVal === origVal || (newVal === '' && origIsNull) || (newVal === null && origIsNull))
+    // 新增行以行内初始值为基线，显式设为 NULL 需要记录为修改
+    const isChanged = isNewRow(row)
+      ? newVal !== row[colName]
+      : !(newVal === origVal || (newVal === '' && origIsNull) || (newVal === null && origIsNull))
 
     if (isChanged) {
       if (!changedRows.value[rowKey]) changedRows.value[rowKey] = {}
@@ -435,7 +468,9 @@ export function useTableEditor(params: TableEditorParams) {
         const origVal = originalRows.value[rowKey] ? originalRows.value[rowKey][colName] : undefined
         const newVal = ''
         const origIsNull = origVal === null || origVal === undefined
-        const isChanged = !(newVal === origVal || (newVal === '' && origIsNull))
+        const isChanged = isNewRow(row)
+          ? newVal !== row[colName]
+          : !(newVal === origVal || (newVal === '' && origIsNull))
         if (isChanged) {
           if (!changedRows.value[rowKey]) changedRows.value[rowKey] = {}
           changedRows.value[rowKey][colName] = newVal
@@ -471,7 +506,9 @@ export function useTableEditor(params: TableEditorParams) {
         const newVal = sourceVal ?? ''
         const origIsNull = origVal === null || origVal === undefined
         const newIsNull = newVal === null || newVal === undefined
-        const isChanged = !(newVal === origVal || (newIsNull && origIsNull) || (newIsNull && origVal === '') || (newVal === '' && origIsNull))
+        const isChanged = isNewRow(row)
+          ? newVal !== row[colName]
+          : !(newVal === origVal || (newIsNull && origIsNull) || (newIsNull && origVal === '') || (newVal === '' && origIsNull))
         if (isChanged) {
           if (!changedRows.value[rowKey]) changedRows.value[rowKey] = {}
           changedRows.value[rowKey][colName] = newVal
@@ -521,16 +558,20 @@ export function useTableEditor(params: TableEditorParams) {
         if (targetColIdx >= dataColumns.value.length) break
         const colName = dataColumns.value[targetColIdx].name
         if (isBinaryColumnName(colName)) continue
-        const newVal: any = grid[ri][ci]
+        const rawCell = grid[ri][ci] ?? ''
+        // \N 视为 NULL（与复制格式保持一致）
+        const newVal: any = rawCell === '\\N' ? null : rawCell
         const origVal = originalRows.value[rowKey] ? originalRows.value[rowKey][colName] : undefined
         const newIsNull = newVal === null || newVal === undefined
         const origIsNull = origVal === null || origVal === undefined
-        const isChanged = !(
-          newVal === origVal ||
-          (newIsNull && origIsNull) ||
-          (newIsNull && origVal === '') ||
-          (newVal === '' && origIsNull)
-        )
+        const isChanged = isNewRow(targetRow)
+          ? newVal !== targetRow[colName]
+          : !(
+              newVal === origVal ||
+              (newIsNull && origIsNull) ||
+              (newIsNull && origVal === '') ||
+              (newVal === '' && origIsNull)
+            )
         if (isChanged) {
           if (!changedRows.value[rowKey]) changedRows.value[rowKey] = {}
           changedRows.value[rowKey][colName] = newVal
@@ -669,7 +710,8 @@ export function useTableEditor(params: TableEditorParams) {
       if (!row) continue
       const line = cols
         .map((c) => {
-          const val = row[c.name]
+          // 复制显示值（含待保存修改），NULL 以 \N 表示，粘贴时还原为 NULL
+          const val = getRowValue(row, c.name)
           return val != null ? String(val) : '\\N'
         })
         .join('\t')
@@ -701,22 +743,7 @@ export function useTableEditor(params: TableEditorParams) {
   }
 
   function onTableKeydown(event: KeyboardEvent) {
-    // Ctrl+Z / Ctrl+Y: undo/redo
-    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key === 'z') {
-      event.preventDefault()
-      undo()
-      return
-    }
-    if (
-      (event.ctrlKey || event.metaKey) &&
-      (event.key === 'y' || (event.shiftKey && event.key === 'Z') || (event.shiftKey && event.key === 'z'))
-    ) {
-      event.preventDefault()
-      redo()
-      return
-    }
-
-    // If inline editing, handle Tab/Enter navigation within the editor
+    // 单元格编辑态优先：Tab/Enter 提交并跳转，Escape 取消，其余（含 Ctrl+Z/Y）交给输入框自身
     if (editingCell.value) {
       if (event.key === 'Tab') {
         event.preventDefault()
@@ -739,6 +766,21 @@ export function useTableEditor(params: TableEditorParams) {
         cancelInlineEdit()
         return
       }
+      return
+    }
+
+    // Ctrl+Z / Ctrl+Y: undo/redo
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key === 'z') {
+      event.preventDefault()
+      undo()
+      return
+    }
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      (event.key === 'y' || (event.shiftKey && event.key === 'Z') || (event.shiftKey && event.key === 'z'))
+    ) {
+      event.preventDefault()
+      redo()
       return
     }
 
@@ -902,7 +944,8 @@ export function useTableEditor(params: TableEditorParams) {
       if (pkColumns.value.includes(col.name)) {
         copied[col.name] = ''
       } else {
-        copied[col.name] = row[col.name] !== undefined ? row[col.name] : ''
+        const val = getRowValue(row, col.name)
+        copied[col.name] = val !== undefined ? val : ''
       }
     })
     rows.value.push(copied)
@@ -912,7 +955,8 @@ export function useTableEditor(params: TableEditorParams) {
     const changed: Record<string, any> = {}
     dataColumns.value.forEach((col) => {
       const val = copied[col.name]
-      if (val !== '' && val !== null && val !== undefined && !pkColumns.value.includes(col.name)) {
+      // 保留显式 NULL（后续 INSERT 会写入 NULL 而不是省略该列）
+      if (val !== '' && val !== undefined && !pkColumns.value.includes(col.name)) {
         changed[col.name] = val
       }
     })
@@ -985,7 +1029,7 @@ export function useTableEditor(params: TableEditorParams) {
         const rowKey = getRowKey(row)
         const origVal = originalRows.value[rowKey] ? originalRows.value[rowKey][colName] : undefined
         const origIsNull = origVal === null || origVal === undefined
-        if (!origIsNull) {
+        if (isNewRow(row) || !origIsNull) {
           if (!changedRows.value[rowKey]) changedRows.value[rowKey] = {}
           changedRows.value[rowKey][colName] = null
         } else {
@@ -1014,6 +1058,7 @@ export function useTableEditor(params: TableEditorParams) {
 
   function ctxInsertRowAbove() {
     closeContextMenu()
+    pushUndoSnapshot()
     const bounds = selectionBounds.value
     const idx = bounds ? bounds.rowMin : activeCellIndex.value >= 0 ? activeCellIndex.value : rows.value.length
     insertBlankRowAt(idx, clampInsertCount(insertAboveCount.value))
@@ -1021,6 +1066,7 @@ export function useTableEditor(params: TableEditorParams) {
 
   function ctxInsertRowBelow() {
     closeContextMenu()
+    pushUndoSnapshot()
     const bounds = selectionBounds.value
     const idx = bounds ? bounds.rowMax + 1 : activeCellIndex.value >= 0 ? activeCellIndex.value + 1 : rows.value.length
     insertBlankRowAt(idx, clampInsertCount(insertBelowCount.value))
@@ -1033,6 +1079,7 @@ export function useTableEditor(params: TableEditorParams) {
       if (activeCellIndex.value >= 0) {
         const row = rows.value[activeCellIndex.value]
         if (row && isNewRow(row)) {
+          pushUndoSnapshot()
           removeNewRow(row)
         } else if (row) {
           pushUndoSnapshot()
@@ -1063,7 +1110,10 @@ export function useTableEditor(params: TableEditorParams) {
     const bounds = selectionBounds.value
     const rowIdx = bounds ? bounds.rowMin : activeCellIndex.value
     const row = rows.value[rowIdx]
-    if (row) copyRow(row)
+    if (row) {
+      pushUndoSnapshot()
+      copyRow(row)
+    }
   }
 
   function ctxUndo() {
@@ -1077,6 +1127,62 @@ export function useTableEditor(params: TableEditorParams) {
   }
 
   // ===== Save / Discard =====
+  type SaveStatement = { sql: string; kind: 'insert' | 'update' | 'delete'; rowKey: string }
+
+  /** 已成功执行的语句：从待保存状态移除并同步到本地行数据，避免重试时重复执行 */
+  function applySucceededStatements(stmts: SaveStatement[]) {
+    for (const stmt of stmts) {
+      if (stmt.kind === 'insert') {
+        const rowUid = Number(stmt.rowKey.slice(5))
+        const idx = rows.value.findIndex((r) => r._rowUid === rowUid)
+        if (idx >= 0) rows.value.splice(idx, 1)
+        const nextSet = new Set(newRowUids.value)
+        nextSet.delete(rowUid)
+        newRowUids.value = nextSet
+        delete changedRows.value[stmt.rowKey]
+        delete originalRows.value[stmt.rowKey]
+      } else if (stmt.kind === 'update') {
+        const changed = changedRows.value[stmt.rowKey]
+        const orig = originalRows.value[stmt.rowKey]
+        const row = rows.value.find((r) => getRowKey(r) === stmt.rowKey)
+        if (row && changed) {
+          Object.keys(changed).forEach((k) => {
+            row[k] = changed[k]
+          })
+        }
+        if (orig && changed) {
+          Object.keys(changed).forEach((k) => {
+            orig[k] = changed[k]
+          })
+        }
+        delete changedRows.value[stmt.rowKey]
+      } else if (stmt.kind === 'delete') {
+        const idx = rows.value.findIndex((r) => getRowKey(r) === stmt.rowKey)
+        if (idx >= 0) rows.value.splice(idx, 1)
+        const nextSet = new Set(pendingDeleteKeys.value)
+        nextSet.delete(stmt.rowKey)
+        pendingDeleteKeys.value = nextSet
+        delete originalRows.value[stmt.rowKey]
+      }
+    }
+  }
+
+  /** 构造定位行的 WHERE 列：有真实主键用主键（需全部可用），无主键用全部非二进制列 */
+  function resolveWhereCols(orig: Record<string, any>, colTypes: Record<string, string>): { cols: string[]; reason?: string } {
+    if (pkColumns.value.length > 0) {
+      const badPk = pkColumns.value.filter((k) => !(k in orig) || isBinaryOrLobColumnType(colTypes[k]))
+      if (badPk.length > 0) {
+        return { cols: [], reason: `主键列 ${badPk.join(', ')} 为二进制/LOB 或缺失，无法定位该行` }
+      }
+      return { cols: [...pkColumns.value] }
+    }
+    const cols = Object.keys(orig).filter((k) => !isBinaryOrLobColumnType(colTypes[k]))
+    if (cols.length === 0) {
+      return { cols: [], reason: '该行没有可用于定位的非二进制字段' }
+    }
+    return { cols }
+  }
+
   async function saveInlineChanges(): Promise<void> {
     const rowKeys = Object.keys(changedRows.value)
     const newKeys = rowKeys.filter((k) => k.startsWith('_new_'))
@@ -1085,120 +1191,147 @@ export function useTableEditor(params: TableEditorParams) {
 
     savingInline.value = true
     try {
-      const sqlStatements: string[] = []
+      const dbType = params.effectiveDbType()
+      const tableRef = quoteId(params.tableName() || '', dbType)
       // 列类型用于生成 WHERE：MySQL JSON 列必须 CAST 成 JSON 才能参与比较
       const colTypes: Record<string, string> = {}
       dataColumns.value.forEach((c) => {
         colTypes[c.name] = c.type
       })
 
+      const statements: SaveStatement[] = []
+      const skipped: string[] = []
+
+      // 1) 新增行：保留显式修改（含 NULL / 空字符串），仅省略未填写的空白列
       for (const rowKey of newKeys) {
-        const changed = changedRows.value[rowKey]
         const row = rows.value.find((r) => getRowKey(r) === rowKey)
         if (!row) continue
-        const merged: Record<string, any> = {}
-        if (changed) {
-          Object.keys(changed).forEach((k) => {
-            merged[k] = changed[k]
-          })
-        }
-        dataColumns.value.forEach((col) => {
-          if (merged[col.name] === undefined && row[col.name] !== '' && row[col.name] !== null && row[col.name] !== undefined) {
-            merged[col.name] = row[col.name]
-          }
-        })
+        const changed = changedRows.value[rowKey]
+        const explicitKeys = new Set(changed ? Object.keys(changed) : [])
         const insertCols = dataColumns.value.filter((col) => {
-          const val = merged[col.name]
+          if (isBinaryOrLobColumnType(col.type)) return false
+          if (explicitKeys.has(col.name)) return true
+          const val = getRowValue(row, col.name)
           return val !== null && val !== undefined && val !== ''
         })
         if (insertCols.length === 0) continue
-        const colList = insertCols.map((c) => quoteId(c.name, params.effectiveDbType())).join(', ')
-        const valList = insertCols.map((c) => fmtVal(merged[c.name], params.effectiveDbType(), c.type)).join(', ')
-        sqlStatements.push(
-          'INSERT INTO ' + quoteId(params.tableName() || '', params.effectiveDbType()) + ' (' + colList + ') VALUES (' + valList + ')',
-        )
+        const colList = insertCols.map((c) => quoteId(c.name, dbType)).join(', ')
+        const valList = insertCols.map((c) => fmtVal(getRowValue(row, c.name), dbType, c.type)).join(', ')
+        statements.push({
+          sql: 'INSERT INTO ' + tableRef + ' (' + colList + ') VALUES (' + valList + ')',
+          kind: 'insert',
+          rowKey,
+        })
       }
 
+      // 2) 更新
       for (const rowKey of existingKeys) {
         const changed = changedRows.value[rowKey]
         const orig = originalRows.value[rowKey]
-        if (!orig) continue
-        const pkCols = pkColumns.value.length > 0 ? pkColumns.value : Object.keys(orig).slice(0, 1)
-        const setClauses = Object.keys(changed)
-          .map((k) => quoteId(k, params.effectiveDbType()) + ' = ' + fmtVal(changed[k], params.effectiveDbType(), colTypes[k]))
+        if (!orig || !changed) continue
+        const changedCols = Object.keys(changed)
+        if (changedCols.length === 0) continue
+        const setClauses = changedCols
+          .map((k) => quoteId(k, dbType) + ' = ' + fmtVal(changed[k], dbType, colTypes[k]))
           .join(', ')
-        // 二进制/LOB 列无法用字符串字面量比较（Oracle 会报 ORA-00932），不能进 WHERE
-        const allWhereCols = [...pkCols, ...Object.keys(changed).filter((k) => !pkCols.includes(k))].filter(
-          (k) => !isBinaryOrLobColumnType(colTypes[k]),
-        )
-        if (allWhereCols.length === 0) continue
-        const whereClauses = allWhereCols
-          .map((k) => buildWhereCondition(k, orig[k], params.effectiveDbType(), colTypes[k]))
+        const { cols: whereCols, reason } = resolveWhereCols(orig, colTypes)
+        if (reason) {
+          skipped.push(reason)
+          continue
+        }
+        const whereClauses = whereCols
+          .map((k) => buildWhereCondition(k, orig[k], dbType, colTypes[k]))
           .join(' AND ')
-        sqlStatements.push(
-          'UPDATE ' + quoteId(params.tableName() || '', params.effectiveDbType()) + ' SET ' + setClauses + ' WHERE ' + whereClauses,
-        )
+        statements.push({
+          sql: 'UPDATE ' + tableRef + ' SET ' + setClauses + ' WHERE ' + whereClauses,
+          kind: 'update',
+          rowKey,
+        })
       }
 
+      // 3) 删除
       for (const rowKey of pendingDeleteKeys.value) {
         const orig = originalRows.value[rowKey]
         if (!orig) continue
-        const pkCols = (pkColumns.value.length > 0 ? pkColumns.value : Object.keys(orig).slice(0, 1)).filter(
-          (k) => !isBinaryOrLobColumnType(colTypes[k]),
-        )
-        if (pkCols.length === 0) continue
-        const whereClauses = pkCols
-          .map((k) => buildWhereCondition(k, orig[k], params.effectiveDbType(), colTypes[k]))
+        const { cols: whereCols, reason } = resolveWhereCols(orig, colTypes)
+        if (reason) {
+          skipped.push(reason)
+          continue
+        }
+        const whereClauses = whereCols
+          .map((k) => buildWhereCondition(k, orig[k], dbType, colTypes[k]))
           .join(' AND ')
-        sqlStatements.push(
-          'DELETE FROM ' + quoteId(params.tableName() || '', params.effectiveDbType()) + ' WHERE ' + whereClauses,
-        )
+        statements.push({
+          sql: 'DELETE FROM ' + tableRef + ' WHERE ' + whereClauses,
+          kind: 'delete',
+          rowKey,
+        })
       }
 
-      if (sqlStatements.length === 0) {
-        ElMessage({ message: '没有需要保存的更改', type: 'warning' })
+      if (statements.length === 0) {
+        if (skipped.length > 0) {
+          ElMessage({ message: `无法保存：${skipped[0]}`, type: 'error', duration: 5000 })
+        } else {
+          ElMessage({ message: '没有需要保存的更改', type: 'warning' })
+        }
         return
       }
 
       const batchSize = 100
       let totalSuccess = 0
-      let totalFailed = 0
       let lastError = ''
+      const succeededStmts: SaveStatement[] = []
+      const failedStmts: SaveStatement[] = []
 
-      for (let i = 0; i < sqlStatements.length; i += batchSize) {
-        const batch = sqlStatements.slice(i, i + batchSize)
-        const batchSql = batch.join('; ')
+      for (let i = 0; i < statements.length; i += batchSize) {
+        const batch = statements.slice(i, i + batchSize)
+        const batchSql = batch.map((s) => s.sql).join('; ')
         const urlParams = new URLSearchParams()
         urlParams.append('connId', params.connId() || '')
         urlParams.append('schema', params.schema() || '')
         urlParams.append('sql', batchSql)
         try {
-          const resp = await http.post('/execSQL', urlParams)
-          const respData = resp.data.data
-          if (respData && respData.msg) {
-            totalFailed += batch.length
-            lastError = respData.msg
-          } else {
-            totalSuccess += batch.length
-          }
+          await http.post('/execSQL', urlParams)
+          totalSuccess += batch.length
+          succeededStmts.push(...batch)
         } catch (err: any) {
-          totalFailed += batch.length
           lastError = err?.message || '请求失败'
+          failedStmts.push(...batch)
+          // 后续批次尚未执行，同样保留为待保存
+          if (i + batchSize < statements.length) {
+            failedStmts.push(...statements.slice(i + batchSize))
+          }
+          break
         }
       }
 
-      if (totalFailed === 0) {
-        ElMessage({ message: `成功保存 ${totalSuccess} 条记录`, type: 'success' })
+      // 已成功的条目先从待保存状态移除，失败/未执行条目继续保留
+      applySucceededStatements(succeededStmts)
+
+      if (failedStmts.length === 0) {
+        if (skipped.length > 0) {
+          ElMessage({
+            message: `已保存 ${totalSuccess} 条，${skipped.length} 条被跳过：${skipped[0]}`,
+            type: 'warning',
+            duration: 5000,
+          })
+        } else {
+          ElMessage({ message: `成功保存 ${totalSuccess} 条记录`, type: 'success' })
+        }
+        await loadData()
       } else if (totalSuccess > 0) {
         ElMessage({
-          message: `部分保存: ${totalSuccess} 成功, ${totalFailed} 失败 (${lastError})`,
+          message: `部分保存: ${totalSuccess} 成功, ${failedStmts.length} 失败 (${lastError})，失败的修改已保留，请修正后重试`,
           type: 'warning',
-          duration: 5000,
+          duration: 6000,
         })
       } else {
-        ElMessage({ message: `保存失败: ${lastError}`, type: 'error', duration: 5000 })
+        ElMessage({
+          message: `保存失败: ${lastError}，修改已保留，请修正后重试`,
+          type: 'error',
+          duration: 6000,
+        })
       }
-      await loadData()
     } catch (err) {
       console.error('[DataBrowser] 保存失败:', err)
       ElMessage({ message: '保存失败', type: 'error' })
@@ -1215,6 +1348,8 @@ export function useTableEditor(params: TableEditorParams) {
     newRowUids.value = new Set()
     pendingDeleteKeys.value = new Set()
     changedRows.value = {}
+    undoStack.value = []
+    redoStack.value = []
     rows.value.forEach((row) => {
       if (!row._rowUid) {
         const key = getRowKey(row)
@@ -1244,6 +1379,7 @@ export function useTableEditor(params: TableEditorParams) {
         originalRows.value[getRowKey(row)] = { ...row }
       })
     },
+    { immediate: true },
   )
 
   return {

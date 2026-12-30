@@ -8,7 +8,7 @@
           {{ schema + "." + tableName }}
         </span>
         <el-divider direction="vertical" />
-        <el-button size="small" @click="dataQuery.loadData" :loading="dataQuery.loading.value" :icon="Refresh">刷新</el-button>
+        <el-button size="small" @click="reloadDataWithGuard" :loading="dataQuery.loading.value" :icon="Refresh">刷新</el-button>
         <el-button size="small" :icon="InfoFilled" @click="openTableStructure">表结构</el-button>
         <el-dropdown @command="handleAutoRefresh" style="margin-left: -4px;">
           <el-button size="small" :type="autoRefreshInterval > 0 ? 'warning' : ''" :icon="Timer">
@@ -63,11 +63,12 @@
       :filter-expr="dataQuery.filterExpr.value"
       @filter-applied="onFilterApplied"
       @filter-cleared="onFilterCleared"
-      @all-filters-cleared="dataQuery.clearAllFilters"
+      @all-filters-cleared="handleClearAllFilters"
     />
 
     <!-- Data table + inline edit status bar + context menu -->
     <DataTableView
+      ref="tableViewRef"
       :rows="dataQuery.rows.value"
       :data-columns="dataQuery.dataColumns.value"
       :pk-columns="dataQuery.pkColumns.value"
@@ -82,7 +83,7 @@
       :is-date-only-column="dataQuery.isDateOnlyColumn"
       :get-row-key="dataQuery.getRowKey"
       :is-column-filtered="filterPanelRef?.isColumnFiltered || (() => false)"
-      :handle-sort="dataQuery.handleSort"
+      :handle-sort="handleSortGuarded"
       :load-data="dataQuery.loadData"
       @open-column-filter="onOpenColumnFilter"
       @edit-row="openEditDialog"
@@ -93,10 +94,8 @@
       :current-page="dataQuery.currentPage.value"
       :page-size="dataQuery.pageSize.value"
       :total="dataQuery.total.value"
-      @update:current-page="dataQuery.currentPage.value = $event"
-      @update:page-size="dataQuery.pageSize.value = $event"
-      @page-change="dataQuery.onPageChange"
-      @size-change="dataQuery.onSizeChange"
+      @update:current-page="onUpdateCurrentPage"
+      @update:page-size="onUpdatePageSize"
     />
   </div>
 
@@ -130,7 +129,7 @@
               v-else-if="dataQuery.isDateColumn(col.name)"
               v-model="editRowData[col.name]"
               type="datetime"
-              value-format="YYYY-MM-DDTHH:mm:ss"
+              value-format="YYYY-MM-DD HH:mm:ss"
               :placeholder="editRowData[col.name] === null ? 'NULL' : ''"
               style="flex: 1;"
             />
@@ -169,58 +168,6 @@
     </template>
   </el-dialog>
 
-  <!-- Insert dialog -->
-  <el-dialog
-    v-model="insertDialogVisible"
-    :title="'新增 - ' + tableName"
-    width="720px"
-    :draggable="true"
-    destroy-on-close
-    class="classical-dialog"
-  >
-    <div style="max-height: 480px; overflow-y: auto; padding-right: 8px;">
-      <el-form :model="insertRowData" label-width="auto" size="default">
-        <el-form-item
-          v-for="col in dataQuery.dataColumns.value"
-          :key="col.name"
-          :label="col.name"
-          :title="col.comment"
-        >
-          <el-date-picker
-            v-if="dataQuery.isDateOnlyColumn(col.name)"
-            v-model="insertRowData[col.name]"
-            type="date"
-            value-format="YYYY-MM-DD"
-          />
-          <el-date-picker
-            v-else-if="dataQuery.isDateColumn(col.name)"
-            v-model="insertRowData[col.name]"
-            type="datetime"
-            value-format="YYYY-MM-DDTHH:mm:ss"
-          />
-          <el-input
-            v-else-if="dataQuery.isBinaryColumn(col.name)"
-            disabled
-            type="textarea"
-            autosize
-            placeholder="二进制/LOB 列不支持在此编辑，请使用 SQL 编辑器"
-          />
-          <el-input
-            v-else
-            v-model="insertRowData[col.name]"
-            type="textarea"
-            autosize
-            :placeholder="col.type"
-          />
-        </el-form-item>
-      </el-form>
-    </div>
-    <template #footer>
-      <el-button @click="insertDialogVisible = false">取消</el-button>
-      <el-button type="primary" :loading="inserting" @click="insertData">提交</el-button>
-    </template>
-  </el-dialog>
-
   <!-- Import preview dialog -->
   <ImportPreviewDialog
     v-model="importPreviewVisible"
@@ -229,7 +176,7 @@
     :table-name="tableName"
     :db-columns="dbColumns"
     :import-format="importFormat"
-    :on-import-success="dataQuery.loadData"
+    :on-import-success="reloadAfterImport"
     ref="importDialogRef"
     @confirm-import-data="handleCsvJsonImport"
   />
@@ -238,7 +185,7 @@
 <script lang="ts" setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import { ArrowDown, Filter, Grid, InfoFilled, Refresh, Timer } from '@element-plus/icons-vue'
-import { ElLoading, ElMessage } from 'element-plus'
+import { ElLoading, ElMessage, ElMessageBox } from 'element-plus'
 import * as XLSX from 'xlsx'
 import ImportPreviewDialog from '@/components/data/ImportPreviewDialog.vue'
 import http from '@/api/index'
@@ -288,12 +235,63 @@ function onExport(format: ExportFormat) {
 
 // ===== Filter panel wiring =====
 const filterPanelRef = useTemplateRef<InstanceType<typeof DataFilterPanel>>('filterPanelRef')
+const tableViewRef = useTemplateRef<InstanceType<typeof DataTableView>>('tableViewRef')
+
+/** 存在未保存的内联修改时先确认，避免刷新/翻页/排序等重载把修改静默丢弃 */
+async function confirmDiscardPendingInline(): Promise<boolean> {
+  if (!tableViewRef.value?.hasPendingInlineChanges?.()) return true
+  try {
+    await ElMessageBox.confirm(
+      '当前存在未保存的内联修改，继续操作将丢弃这些修改，是否继续？',
+      '未保存的修改',
+      { type: 'warning', confirmButtonText: '继续', cancelButtonText: '取消' }
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function reloadDataWithGuard() {
+  if (!(await confirmDiscardPendingInline())) return
+  await dataQuery.loadData()
+}
+
+async function reloadAfterImport() {
+  if (!(await confirmDiscardPendingInline())) return
+  await dataQuery.loadData()
+}
+
+async function handleClearAllFilters() {
+  if (!(await confirmDiscardPendingInline())) return
+  dataQuery.clearAllFilters()
+}
+
+async function handleSortGuarded(colName: string) {
+  if (!(await confirmDiscardPendingInline())) return
+  dataQuery.handleSort(colName)
+}
+
+async function onUpdateCurrentPage(page: number) {
+  if (page === dataQuery.currentPage.value) return
+  if (!(await confirmDiscardPendingInline())) return
+  dataQuery.currentPage.value = page
+  dataQuery.onPageChange()
+}
+
+async function onUpdatePageSize(size: number) {
+  if (size === dataQuery.pageSize.value) return
+  if (!(await confirmDiscardPendingInline())) return
+  dataQuery.pageSize.value = size
+  dataQuery.onSizeChange()
+}
 
 function onOpenColumnFilter(col: DataColumn, triggerEl: HTMLElement) {
   filterPanelRef.value?.openColumnFilter(col, triggerEl)
 }
 
-function onFilterApplied(payload: { colName: string; condition: string }) {
+async function onFilterApplied(payload: { colName: string; condition: string }) {
+  if (!(await confirmDiscardPendingInline())) return
   // First remove any existing condition for the same column (to support "modify filter")
   if (payload.colName && dataQuery.filterExpr.value.trim()) {
     const effectiveDbType = dataQuery.effectiveDbType.value
@@ -322,7 +320,8 @@ function onFilterApplied(payload: { colName: string; condition: string }) {
   dataQuery.loadData()
 }
 
-function onFilterCleared(colName: string) {
+async function onFilterCleared(colName: string) {
+  if (!(await confirmDiscardPendingInline())) return
   // Remove conditions referencing this column from filterExpr
   const effectiveDbType = dataQuery.effectiveDbType.value
   const quotedColName = quoteId(colName, effectiveDbType)
@@ -355,7 +354,8 @@ function handleAutoRefresh(seconds: string) {
   }
   if (sec > 0) {
     autoRefreshTimer = setInterval(() => {
-      if (!dataQuery.loading.value) {
+      // 有未保存的内联修改时跳过自动刷新，避免正在编辑的数据被冲掉
+      if (!dataQuery.loading.value && !tableViewRef.value?.hasPendingInlineChanges?.()) {
         dataQuery.loadData()
       }
     }, sec * 1000)
@@ -401,6 +401,10 @@ async function saveData() {
   const whereCols = (pkCols.length > 0 ? pkCols : Object.keys(origin)).filter(
     (key) => !isBinaryOrLobColumnType(colTypes[key]),
   )
+  if (pkCols.length > 0 && whereCols.length < pkCols.length) {
+    ElMessage({ message: '主键包含二进制/LOB 列，无法定位要修改的行，请使用 SQL 编辑器修改', type: 'error' })
+    return
+  }
   if (whereCols.length === 0) {
     ElMessage({ message: '该行没有可用于定位的非二进制字段，无法保存', type: 'error' })
     return
@@ -422,58 +426,15 @@ async function saveData() {
     } else {
       ElMessage({ message: '保存成功', type: 'success' })
       editDialogVisible.value = false
-      await dataQuery.loadData()
+      if (await confirmDiscardPendingInline()) {
+        await dataQuery.loadData()
+      }
     }
   } catch (err) {
     console.error('[DataBrowser] 保存失败:', err)
     ElMessage({ message: '保存失败', type: 'error' })
   } finally {
     saving.value = false
-  }
-}
-
-// ===== Insert dialog =====
-const insertDialogVisible = ref(false)
-const insertRowData = ref<Record<string, any>>({})
-const inserting = ref(false)
-
-async function insertData() {
-  const row = insertRowData.value
-  const dbType = dataQuery.effectiveDbType.value
-  const cols = Object.keys(row).filter((k) => row[k] !== null && row[k] !== undefined)
-  if (cols.length === 0) {
-    ElMessage({ message: '请至少填写一个字段', type: 'warning' })
-    return
-  }
-  const colList = cols.map((k) => quoteId(k, dbType)).join(', ')
-  const colTypes: Record<string, string> = {}
-  dataQuery.dataColumns.value.forEach((c) => {
-    colTypes[c.name] = c.type
-  })
-  const valList = cols.map((k) => fmtVal(row[k], dbType, colTypes[k])).join(', ')
-  const sql = 'INSERT INTO ' + quoteId(tableName, dbType) + ' (' + colList + ') VALUES (' + valList + ')'
-
-  inserting.value = true
-  try {
-    const params = new URLSearchParams()
-    params.append('connId', connId)
-    params.append('schema', schema)
-    params.append('sql', sql)
-    const resp = await http.post('/execSQL', params)
-    const respData = resp.data.data
-    if (respData && respData.msg) {
-      console.error('[DataBrowser] 新增失败 - 后端返回:', respData.msg)
-      ElMessage({ message: '操作失败，请检查数据', type: 'error' })
-    } else {
-      ElMessage({ message: '新增成功', type: 'success' })
-      insertDialogVisible.value = false
-      await dataQuery.loadData()
-    }
-  } catch (err) {
-    console.error('[DataBrowser] 新增失败:', err)
-    ElMessage({ message: '新增失败', type: 'error' })
-  } finally {
-    inserting.value = false
   }
 }
 
@@ -691,11 +652,18 @@ async function handleCsvJsonImport({ data, mode }: { data: Record<string, any>[]
           sqlStatements.push('INSERT INTO ' + quoteId(tableName, dbType) + ' (' + colList + ') VALUES (' + valList + ')')
         } else {
           const setClauses = cols.map((k) => quoteId(k, dbType) + ' = ' + fmtVal(row[k], dbType, colTypes[k])).join(', ')
-          const pkCols = (dataQuery.pkColumns.value.length > 0 ? dataQuery.pkColumns.value : cols.slice(0, 1)).filter(
-            (k) => !isBinaryOrLobColumnType(colTypes[k]),
-          )
+          const realPk = dataQuery.pkColumns.value
+          const pkCols = (realPk.length > 0 ? realPk : cols).filter((k) => !isBinaryOrLobColumnType(colTypes[k]))
+          // 有主键时必须全部映射且非二进制；无主键表用全部映射列定位
+          if (pkCols.length === 0 || (realPk.length > 0 && pkCols.length < realPk.length) || pkCols.some((k) => row[k] === undefined)) {
+            errorCount++
+            continue
+          }
           const whereClauses = pkCols.map((k) => buildWhereCondition(k, row[k], dbType, colTypes[k])).join(' AND ')
-          if (!whereClauses) continue
+          if (!whereClauses) {
+            errorCount++
+            continue
+          }
           sqlStatements.push('UPDATE ' + quoteId(tableName, dbType) + ' SET ' + setClauses + ' WHERE ' + whereClauses)
         }
       }
@@ -720,7 +688,9 @@ async function handleCsvJsonImport({ data, mode }: { data: Record<string, any>[]
     } else {
       ElMessage({ message: `导入完成: ${successCount} 成功, ${errorCount} 失败`, type: 'warning' })
     }
-    await dataQuery.loadData()
+    if (await confirmDiscardPendingInline()) {
+      await dataQuery.loadData()
+    }
   }
 }
 
